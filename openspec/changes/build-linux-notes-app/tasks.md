@@ -2,17 +2,17 @@
 
 ## 1. Project scaffold and content guards
 
-- [ ] 1.1 Install Tauri Linux build prerequisites (WebKitGTK 4.1 dev, build tools) and verify `pkg-config --modversion webkit2gtk-4.1` succeeds
-- [ ] 1.2 Scaffold a Tauri 2 project with Svelte 5 + TypeScript + Vite, app identifier `de.trstnjmn.biblestudynotes`, neutral app name/icon, and `appimage` bundle target; verify `npm run build` and `cargo check` pass
-- [ ] 1.3 Add `.gitignore` entries for `/Examples/`, build outputs, local SQLite data, generated updater keys, and temporary test files; verify `git check-ignore Examples/nwt_X.epub` reports it ignored and `git status` shows no publication files
-- [ ] 1.4 Add a content-cleanliness check script that scans tracked files and bundled app resources for `Examples/`, `.epub`, `.rtf`, `.jwpub`, and generated Bible SQLite files; verify it passes on the clean repo and fails on a temporary fake `.epub`
-- [ ] 1.5 Write README foundational sections: non-affiliation notice, personal non-commercial use boundary, local-only processing, external-search link-out disclosure, note that jw.org terms may change, Linux prerequisites, and development commands; verify every documented command runs as written
+- [x] 1.1 Install Tauri Linux build prerequisites (WebKitGTK 4.1 dev, build tools) and verify `pkg-config --modversion webkit2gtk-4.1` succeeds
+- [x] 1.2 Scaffold a Tauri 2 project with Svelte 5 + TypeScript + Vite, app identifier `de.trstnjmn.biblestudynotes`, neutral app name/icon, and `appimage` bundle target; verify `npm run build` and `cargo check` pass
+- [x] 1.3 Add `.gitignore` entries for `/Examples/`, build outputs, local SQLite data, generated updater keys, and temporary test files; verify `git check-ignore Examples/nwt_X.epub` reports it ignored and `git status` shows no publication files
+- [x] 1.4 Add a content-cleanliness check script that scans tracked files and bundled app resources for `Examples/`, `.epub`, `.rtf`, `.jwpub`, and generated Bible SQLite files; verify it passes on the clean repo and fails on a temporary fake `.epub`
+- [x] 1.5 Write README foundational sections: non-affiliation notice, personal non-commercial use boundary, local-only processing, external-search link-out disclosure, note that jw.org terms may change, Linux prerequisites, and development commands; verify every documented command runs as written
 
 ## 2. Local storage, settings registry, and reset
 
-- [ ] 2.1 Implement SQLite initialization in the app data directory with versioned migrations for `notes` (including `body_json` and `body_text`), `settings`, `bible_meta`, `bible_verses`, `reading_state`, and local search indexes; verify Rust tests create a fresh database, reopen it, and set `PRAGMA user_version`
-- [ ] 2.2 Implement Rust note commands for create, list, get, update, delete, note search, category filtering, and category validation (`Allgemein`, `Arbeitsheft`, `Kongress`); verify tests cover rich-text round-trip, derived plain-text snippets, deletion, German characters, and invalid category rejection
-- [ ] 2.3 Implement a typed settings registry with defaults, validation, persistence, and schema migration for all documented keys; verify tests cover defaults (external search off, preview on, trigger length 3, sidebar width 312 px, autosave on), invalid stored values falling back safely, and restart persistence
+- [x] 2.1 Implement SQLite initialization in the app data directory with versioned migrations for `notes` (including `body_json` and `body_text`), `settings`, `bible_meta`, `bible_verses`, `reading_state`, and local search indexes; verify Rust tests create a fresh database, reopen it, and set `PRAGMA user_version`
+- [x] 2.2 Implement Rust note commands for create, list, get, update, delete, note search, category filtering, and category validation (`Allgemein`, `Arbeitsheft`, `Kongress`); verify tests cover rich-text round-trip, derived plain-text snippets, deletion, German characters, and invalid category rejection
+- [x] 2.3 Implement a typed settings registry with defaults, validation, persistence, and schema migration for all documented keys; verify tests cover defaults (external search off, preview on, trigger length 3, sidebar width 312 px, autosave on), invalid stored values falling back safely, and restart persistence
 - [ ] 2.4 Implement a transactional local-data reset command that clears notes, settings, workbook notes, Bible database, and reading state and returns the app to a fresh state; verify tests cover success and rollback on failure
 
 ## 3. App shell, navigation, and adaptive layouts
@@ -85,8 +85,8 @@
 ## 10. Import: NWT, MWB, and paste
 
 - [ ] 10.1 Implement the Rust NWT EPUB parser (container/OPF/spine via `zip` and XML parsing, `chapterN_verseM` anchors, footnote/navigation/page-number cleanup, multi-paragraph verse assembly); verify tests with generated synthetic EPUBs extract expected books/chapters/verses
-- [ ] 10.2 Implement two-phase NWT staging: preview extracts metadata (title, language, edition/year when present), validates 66 books / 1,189 chapters / 31,194 verses, returns preview data without writes, and commit writes staged data in one transaction with replacement and rollback; verify tests for valid, corrupt, incomplete, cancel/expiry, transaction rollback, and re-import replacement
-- [ ] 10.3 Build the NWT import preview UI (metadata, scope `66 Bücher · 1.189 Kapitel · 31.194 Verse`, validation result, `Importieren`/`Abbrechen`, replacement warning, progress, readiness, missing-metadata `unbekannt`) and first-run prompt plus Settings action; verify flow tests for confirm, cancel, invalid file error, and success states
+- [ ] 10.2 Implement two-phase NWT staging: preview extracts metadata (title, language, edition/year when present), validates 66 books and 1,189 chapters as hard requirements and derives the verse count with a plausibility check (no hard-coded verse total), returns preview data without writes, and commit writes staged data in one transaction with replacement and rollback; verify tests for valid, corrupt, incomplete, cancel/expiry, transaction rollback, and re-import replacement
+- [ ] 10.3 Build the NWT import preview UI (metadata, detected scope `66 Bücher · 1.189 Kapitel · <verse count> Verse`, validation result, `Importieren`/`Abbrechen`, replacement warning, progress, readiness, missing-metadata `unbekannt`) and first-run prompt plus Settings action; verify flow tests for confirm, cancel, invalid file error, and success states
 - [ ] 10.4 Implement the MWB EPUB parser detecting weekly sections in spine documents, ignoring images, CSS, and `-extracted.xhtml` pages, and extracting week headings and main text; verify tests with generated synthetic workbook EPUBs
 - [ ] 10.5 Build the MWB preview UI with per-week checkboxes (all selected by default), deselect support, editable note titles, and confirm/cancel; verify tests cover selecting all, selecting a subset, edited title applied, cancel creating nothing, and no-detectable-weeks rejection
 - [ ] 10.6 Implement the transactional MWB commit creating one editable rich-text `Arbeitsheft` note per selected week and rolling back on failure; verify integration tests and that created notes can be edited and formatted like ordinary notes

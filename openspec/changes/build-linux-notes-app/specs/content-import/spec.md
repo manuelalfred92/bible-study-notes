@@ -7,18 +7,18 @@ Let users bring their own Bible and study publications into the app manually thr
 ## ADDED Requirements
 
 ### Requirement: Import NWT EPUB with validation
-The app SHALL let the user select a German NWT EPUB through a file picker and convert it into a local Bible database. Before changing data, the importer SHALL validate the extracted structure (66 books, 1,189 chapters, 31,194 verses). Only a fully validated file SHALL be committed transactionally, replacing existing NWT data; invalid or incomplete files SHALL be rejected while keeping previous data unchanged.
+The app SHALL let the user select a German NWT EPUB through a file picker and convert it into a local Bible database. Before changing data, the importer SHALL validate the extracted structure, requiring exactly 66 books and 1,189 chapters and deriving the verse count from the file with a plausibility check. Only a fully validated file SHALL be committed transactionally, replacing existing NWT data; invalid or incomplete files SHALL be rejected while keeping previous data unchanged.
 
 #### Scenario: Validate valid NWT EPUB
 - **WHEN** the user selects `nwt_X.epub` and the file contains the expected German NWT structure
-- **THEN** the importer extracts all 66 books, 1,189 chapters, and 31,194 verses and reports the file as valid in the import preview
+- **THEN** the importer extracts 66 books and 1,189 chapters, derives the verse count from the file, and reports the file as valid with its detected scope in the import preview
 
 #### Scenario: Invalid Bible file is rejected
 - **WHEN** the user selects a corrupted or unrelated EPUB as the NWT
 - **THEN** the app shows an error, imports no Bible data, and keeps any previously imported NWT unchanged
 
 #### Scenario: Incomplete structure is rejected
-- **WHEN** an EPUB parses but yields fewer books, chapters, or verses than expected
+- **WHEN** an EPUB parses but yields fewer than 66 books or fewer than 1,189 chapters, or a detected chapter contains no verses
 - **THEN** the app rejects the import with a message naming the mismatch and does not modify existing Bible data
 
 #### Scenario: Failed commit rolls back
@@ -30,7 +30,7 @@ Before importing an NWT EPUB, the app SHALL show a preview with the detected met
 
 #### Scenario: Preview shows metadata and scope
 - **WHEN** the user selects a valid NWT EPUB
-- **THEN** the preview shows the detected title, language, edition/year when available, and the scope `66 Bücher · 1.189 Kapitel · 31.194 Verse`, with options to confirm or cancel
+- **THEN** the preview shows the detected title, language, edition/year when available, and the detected scope (for example `66 Bücher · 1.189 Kapitel · 31.078 Verse`), with options to confirm or cancel
 
 #### Scenario: Cancel NWT import
 - **WHEN** the user chooses `Abbrechen` in the NWT preview

@@ -9,7 +9,7 @@ German-speaking Bible students need a private, offline notes app that supports r
 - Bootstrap a cross-platform-ready desktop codebase with **Tauri 2 (Rust core) and Svelte 5 + TypeScript UI**, targeting a Linux x64 **AppImage** first.
 - Store rich-text notes, categories, settings, reading state, and the local Bible in SQLite: `Allgemein`, `Arbeitsheft`, `Kongress`.
 - Require the user to import the German NWT (`nwt_X.epub`) manually on first run; validate and preview it before converting it on-device into a local Bible database.
-- Provide WYSIWYG rich-text notes (bold, italic, underline, lists, links/references, quote blocks) and text selection actions including copy and an optional external Google search on jw.org.
+- Provide WYSIWYG rich-text notes (bold, italic, underline, lists, inline Bible references, quote blocks) and text selection actions including copy and an optional external Google search on jw.org.
 - Recognize German Bible references in note text (e.g. `Joh 3,16`, `Johannes 3:16`, `1. Mose 1:1`, `Psalm 23`, ranges and lists), offer inline tip suggestions for small book-name typos without auto-correcting, and provide a guided picker: type three or more letters, choose a book when ambiguous (or continue directly on a unique match), choose a chapter from a number grid, then tap or drag-select verses to insert the reference and optionally the verse text as a quote.
 - Make recognized references in notes clickable/tappable to open the matching NWT text in a phone popup/bottom sheet or a tablet-landscape/desktop reading sidebar, configurable in Settings.
 - Provide a dedicated **Bibel** area with book/chapter navigation, continue-reading, local search, chapter reading, and verse selection with “In Notiz einfügen”.
