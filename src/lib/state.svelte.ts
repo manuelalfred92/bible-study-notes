@@ -37,6 +37,8 @@ export interface Backend {
   }): Promise<Note>;
   updateNote(id: string, input: { title?: string; bodyText?: string }): Promise<Note>;
   deleteNote(id: string): Promise<void>;
+  /** Löscht sämtliche lokalen Daten (Notizen, Entwürfe, Lesestatus). */
+  resetAll(): Promise<void>;
 }
 
 // --- Zustand ---------------------------------------------------------------
@@ -132,6 +134,11 @@ export function draftFor(id: string): NoteDraft {
   return drafts[id];
 }
 
+/** Verwirft alle Entwürfe (nach „Alle Daten löschen“). */
+export function clearAllDrafts(): void {
+  for (const key of Object.keys(drafts)) delete drafts[key];
+}
+
 export async function deleteSelectedNote(): Promise<void> {
   const id = ui.selectedNoteId;
   if (!id) return;
@@ -203,6 +210,10 @@ function memoryBackend(): Backend {
     },
     async deleteNote(id) {
       if (!store.delete(id)) throw new Error(`Eintrag nicht gefunden: ${id}`);
+    },
+    async resetAll() {
+      store.clear();
+      seq = 0;
     },
   };
 }

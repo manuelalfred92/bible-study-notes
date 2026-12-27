@@ -8,7 +8,7 @@
   import NoteListPane from "./NoteListPane.svelte";
   import NoteEditorPane from "./NoteEditorPane.svelte";
   import AreaPlaceholder from "./AreaPlaceholder.svelte";
-  import AppearanceSection from "./AppearanceSection.svelte";
+  import SettingsSection from "./SettingsSection.svelte";
 
   // Layout wird bei Resize/Orientierung neu berechnet (Task 3.1/3.5).
   onMount(() => watchLayout());
@@ -53,7 +53,7 @@
       <NoteEditorPane />
     {/if}
   {:else if ui.activeArea === "einstellungen"}
-    <AppearanceSection />
+    <SettingsSection />
   {:else}
     <AreaPlaceholder title={ui.activeArea} hint={areaHints[ui.activeArea] ?? ""} />
   {/if}

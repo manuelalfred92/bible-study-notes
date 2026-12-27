@@ -89,7 +89,7 @@
   <!-- Design ------------------------------------------------------------- -->
   <div class="set-group">
     <div class="set-group-head">Design</div>
-    <div class="set-row">
+    <div class="set-row" data-testid="setting-row-themeMode">
       <div class="set-row-main">
         <div class="set-row-title">Erscheinungsbild</div>
         <div class="set-row-desc">
@@ -137,7 +137,7 @@
       Klassische Farben
       <span class="group-note">Gilt für Hell und Dunkel</span>
     </div>
-    <div class="scheme-pad">
+    <div class="scheme-pad" data-testid="setting-row-colorScheme">
       <div class="scheme-grid" data-testid="scheme-grid">
         {#each SCHEME_IDS as id (id)}
           <button
@@ -175,7 +175,7 @@
         {/each}
       </div>
     </div>
-    <div class="set-row">
+    <div class="set-row" data-testid="setting-row-customAccent">
       <div class="set-row-main">
         <div class="set-row-title">Eigene Farbe</div>
         <div class="set-row-desc">
@@ -202,7 +202,7 @@
   <!-- Schrift --------------------------------------------------------------- -->
   <div class="set-group">
     <div class="set-group-head">Schrift</div>
-    <div class="set-row">
+    <div class="set-row" data-testid="setting-row-fontSize">
       <div class="set-row-main">
         <div class="set-row-title">Schriftgröße</div>
         <div class="set-row-desc">Gilt für Notizen und Bibeltext.</div>
@@ -222,7 +222,7 @@
       />
       <span class="font-size-value" data-testid="font-size-value">{appearance.fontSize}</span>
     </div>
-    <div class="set-row">
+    <div class="set-row" data-testid="setting-row-fontFamily">
       <div class="set-row-main">
         <div class="set-row-title">Schriftart</div>
       </div>
@@ -245,7 +245,7 @@
         </svg>
       </span>
     </div>
-    <div class="set-row">
+    <div class="set-row" data-testid="setting-row-lineSpacing">
       <div class="set-row-main">
         <div class="set-row-title">Zeilenabstand</div>
       </div>

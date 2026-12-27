@@ -10,6 +10,7 @@ mod db;
 mod model;
 mod notes;
 mod settings;
+mod status;
 
 use tauri::Manager;
 use thiserror::Error;
@@ -58,6 +59,7 @@ pub fn run() {
             settings::settings_get,
             settings::settings_set,
             data::data_reset_all,
+            status::app_status,
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der App");

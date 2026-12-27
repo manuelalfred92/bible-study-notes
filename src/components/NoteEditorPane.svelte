@@ -9,6 +9,7 @@
     setSelectedNoteId,
     setIsNewNote,
   } from "../lib/state.svelte";
+  import { settings } from "../lib/settings.svelte";
 
   /** Im compact-Layout zeigt der Editor einen Zurück-Button (Task 3.3). */
   let {
@@ -39,6 +40,19 @@
 
   let saving = $state(false);
   let saveError = $state("");
+  /**
+   * Ungespeicherte Änderungen (Task 5.4): relevant nur im Modus ohne
+   * „Automatisch speichern“ — dann zeigt der Editor einen Hinweis bis zum
+   * expliziten Speichern (Strg+S/Leeren des Entwurfs folgt mit Task 6.3).
+   */
+  let dirty = $state(false);
+
+  // Beim Wechsel von Notiz/Entwurf gilt der Inhalt wieder als gespeichert
+  // (oder es wurde noch nichts geschrieben).
+  $effect(() => {
+    void draftKey;
+    dirty = false;
+  });
 
   async function save(): Promise<void> {
     const key = draftKey;
@@ -53,7 +67,7 @@
       } else {
         const created = await backend.createNote({
           title: draft.title || "Ohne Titel",
-          category: ui.activeCategory ?? "Allgemein",
+          category: ui.activeCategory ?? settings.defaultCategory,
           bodyText: draft.bodyText,
         });
         // Entwurf vom Platzhalter "neu" auf die echte ID umziehen und
@@ -66,6 +80,7 @@
         setIsNewNote(false);
       }
       await refreshNotes();
+      dirty = false;
     } catch (err) {
       saveError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -94,6 +109,11 @@
         </button>
       {/if}
       <span class="crumb">{selected?.category ?? ui.activeCategory ?? "Neue Notiz"}</span>
+      {#if !settings.autosave && dirty}
+        <span class="unsaved-hint" role="status" data-testid="editor-unsaved">
+          Ungespeicherte Änderungen
+        </span>
+      {/if}
       <button
         type="button"
         class="btn-save"
@@ -115,6 +135,7 @@
           value={drafts[draftKey ?? ""]?.title ?? ""}
           oninput={(e) => {
             draftFor(draftKey ?? "").title = (e.currentTarget as HTMLInputElement).value;
+            dirty = true;
           }}
           data-testid="editor-title"
         />
@@ -126,6 +147,7 @@
           value={drafts[draftKey ?? ""]?.bodyText ?? ""}
           oninput={(e) => {
             draftFor(draftKey ?? "").bodyText = (e.currentTarget as HTMLTextAreaElement).value;
+            dirty = true;
           }}
           data-testid="editor-body"
         ></textarea>
@@ -230,6 +252,15 @@
   .save-error {
     color: var(--danger);
     font-size: 13px;
+  }
+  /* Hinweis auf ungespeicherte Änderungen (Task 5.4, autosave aus). */
+  .unsaved-hint {
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .editor-empty {
     margin: auto;

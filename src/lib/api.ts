@@ -118,6 +118,19 @@ export function dataResetAll(): Promise<void> {
   return invoke("data_reset_all");
 }
 
+/** Lokaler Speicherstand (Task 5.5): Notizen, Bibel-Datenbank, Import-Daten. */
+export interface AppStatusInfo {
+  noteCount: number;
+  hasBible: boolean;
+  bibleImportedAt: string | null;
+  lastWorkbookImportAt: string | null;
+  appVersion: string;
+}
+
+export function appStatus(): Promise<AppStatusInfo> {
+  return invoke("app_status");
+}
+
 /**
  * Backend-Adapter für den geteilten App-State (state.svelte.ts).
  * Nutzt die echten Tauri-Befehle; im Browser ohne Tauri wirft der
@@ -160,5 +173,8 @@ export const tauriBackend: Backend = {
   },
   async deleteNote(id) {
     return notesDelete(id);
+  },
+  async resetAll() {
+    return dataResetAll();
   },
 };

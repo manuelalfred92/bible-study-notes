@@ -1,0 +1,490 @@
+/**
+ * Einstellungsbereich als Komponente (Task-Gruppe 5.1–5.6): Navigation,
+ * Suche mit Sprung auf die Zielseite, Kompakt-Kartenliste, sofort wirkende
+ * und persistierte Einstellungen, Import-/Update-Anbindung und das
+ * Löschen aller lokalen Daten.
+ *
+ * Muster wie AppShell.test.ts: jsdom + Testing Library, Modul-State wird
+ * in beforeEach zurückgesetzt, Viewport-Breiten per Resize-Event.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import AppShell from "./AppShell.svelte";
+import NoteEditorPane from "./NoteEditorPane.svelte";
+import SettingsSection from "./SettingsSection.svelte";
+import {
+  backend,
+  closeCompactEditor,
+  draftFor,
+  drafts,
+  notes,
+  refreshNotes,
+  selectNote,
+  setActiveArea,
+  setActiveCategory,
+  setSearchQuery,
+  setIsNewNote,
+  ui,
+} from "../lib/state.svelte";
+import {
+  initSettings,
+  resetSettings,
+  setBool,
+  setSetting,
+  settings,
+} from "../lib/settings.svelte";
+import { resetAppStatus } from "../lib/status.svelte";
+import { watchLayout } from "../lib/layout.svelte";
+import { setUpdatesAdapter } from "../lib/updates";
+import { APP_VERSION } from "../lib/version";
+
+/** Setzt die Viewport-Breite und stößt ein Resize-Anlassung aus. */
+function setViewport(width: number): void {
+  Object.defineProperty(window, "innerWidth", {
+    value: width,
+    configurable: true,
+    writable: true,
+  });
+  window.dispatchEvent(new Event("resize"));
+}
+
+async function seedNote(title: string, body: string): Promise<string> {
+  const note = await backend.createNote({
+    title,
+    category: "Allgemein",
+    bodyText: body,
+  });
+  await refreshNotes();
+  return note.id;
+}
+
+/** Die sieben Gruppen in Nav-Reihenfolge (settingsCatalog). */
+const GROUP_IDS = [
+  "darstellung",
+  "bibelstellen",
+  "notizen-editor",
+  "import",
+  "updates",
+  "daten",
+  "ueber",
+] as const;
+
+/** Gruppenseite je Gruppe (Testid der Wurzel der jeweiligen Komponente). */
+const GROUP_PAGES: Record<string, string> = {
+  darstellung: "appearance-section",
+  bibelstellen: "group-bibelstellen",
+  "notizen-editor": "group-notizen-editor",
+  import: "group-import",
+  updates: "group-updates",
+  daten: "group-daten",
+  ueber: "group-ueber",
+};
+
+beforeEach(async () => {
+  // Resize-Listener sicher registrieren (idempotent) und neu berechnen.
+  watchLayout();
+  // Modul-State zwischen Tests zurücksetzen (wie AppShell.test.ts).
+  setActiveArea("notizen");
+  setActiveCategory(null);
+  setSearchQuery("");
+  ui.listScrollTop = 0;
+  selectNote(null);
+  closeCompactEditor();
+  for (const key of Object.keys(drafts)) delete drafts[key];
+  notes.splice(0, notes.length);
+  // Auch den Backend-Speicher leeren, sonst sammeln sich Notizen
+  // über die Tests (refreshNotes holt sie zurück).
+  await backend.resetAll();
+  // Einstellungen frisch: Defaults aus dem ( geleerten) localStorage.
+  resetSettings();
+  localStorage.clear();
+  await initSettings();
+  resetAppStatus();
+  setUpdatesAdapter(null);
+});
+
+afterEach(() => {
+  cleanup();
+  setViewport(1440);
+  setUpdatesAdapter(null);
+});
+
+describe("Navigation und Struktur (Tasks 5.1, 5.2)", () => {
+  it("zeigt bei 1440px sieben Gruppen in der Seitennavigation, Darstellung als Vorgabe", () => {
+    setViewport(1440);
+    render(SettingsSection);
+    const root = screen.getByTestId("settings-section");
+    expect(root.getAttribute("data-active-group")).toBe("darstellung");
+    expect(screen.getByTestId("appearance-section")).toBeTruthy();
+    for (const id of GROUP_IDS) {
+      expect(screen.getByTestId(`side-${id}`), `side-${id}`).toBeTruthy();
+    }
+    expect(screen.getByTestId("side-darstellung").getAttribute("aria-current")).toBe("page");
+    // Offline-Hinweis der Mockup-Seitenleiste.
+    expect(document.querySelector(".offline-card")?.textContent).toContain("Alles lokal");
+  });
+
+  it("schaltet über die Seitennavigation alle sieben Gruppenseiten", async () => {
+    setViewport(1440);
+    render(SettingsSection);
+    for (const id of GROUP_IDS) {
+      await fireEvent.click(screen.getByTestId(`side-${id}`));
+      expect(screen.getByTestId(GROUP_PAGES[id]), `Seite ${id}`).toBeTruthy();
+      expect(screen.getByTestId("settings-section").getAttribute("data-active-group")).toBe(id);
+      expect(screen.getByTestId(`side-${id}`).getAttribute("aria-current")).toBe("page");
+    }
+  });
+
+  it("„Zurück zu den Notizen“ verlässt den Bereich und erhält Notiz und Entwurf", async () => {
+    setViewport(1440);
+    const id = await seedNote("Beibehalten", "Inhalt");
+    selectNote(id);
+    draftFor(id).bodyText = "Mein Entwurf";
+    setActiveArea("einstellungen");
+    render(AppShell);
+    expect(screen.getByTestId("settings-section")).toBeTruthy();
+    await fireEvent.click(screen.getByTestId("settings-back-label"));
+    expect(ui.activeArea).toBe("notizen");
+    expect(ui.selectedNoteId).toBe(id);
+    expect(drafts[id].bodyText).toBe("Mein Entwurf");
+    const body = screen.getByTestId("editor-body") as HTMLTextAreaElement;
+    expect(body.value).toBe("Mein Entwurf");
+  });
+
+  it("springt aus der Suche auf die Zielseite und markiert die Zeile", async () => {
+    setViewport(1440);
+    render(SettingsSection);
+    const search = screen.getByTestId("settings-search") as HTMLInputElement;
+    search.value = "Tippfehler";
+    await fireEvent.input(search);
+    expect(screen.getByTestId("settings-search-results")).toBeTruthy();
+    await fireEvent.click(screen.getByTestId("search-result-typoSuggestions"));
+    await vi.waitFor(() => {
+      expect(
+        screen.getByTestId("settings-section").getAttribute("data-active-group"),
+      ).toBe("bibelstellen");
+    });
+    expect(screen.getByTestId("group-bibelstellen")).toBeTruthy();
+    const row = document.querySelector('[data-testid="setting-row-typoSuggestions"]');
+    expect(row?.classList.contains("row-highlight")).toBe(true);
+    // Suchfeld wurde geleert, Trefferliste ist verschwunden.
+    expect(screen.queryByTestId("settings-search-results")).toBeNull();
+    expect((screen.getByTestId("settings-search") as HTMLInputElement).value).toBe("");
+  });
+
+  it("zeigt bei leerem Treffer den Hinweis und lässt das Feld bearbeiten", async () => {
+    setViewport(1440);
+    render(SettingsSection);
+    const search = screen.getByTestId("settings-search") as HTMLInputElement;
+    search.value = "xyzqq";
+    await fireEvent.input(search);
+    const empty = screen.getByTestId("settings-search-empty");
+    expect(empty.textContent).toContain("xyzqq");
+    search.value = "xyzqq 2";
+    await fireEvent.input(search);
+    expect(screen.getByTestId("settings-search-empty")).toBeTruthy();
+    expect((screen.getByTestId("settings-search") as HTMLInputElement).value).toBe("xyzqq 2");
+  });
+});
+
+describe("Kompakt-Layout (Task 5.1)", () => {
+  it("zeigt bei 390px die Kartenliste aller sieben Gruppen", () => {
+    setViewport(390);
+    render(SettingsSection);
+    for (const id of GROUP_IDS) {
+      expect(screen.getByTestId(`phone-card-${id}`), `phone-card-${id}`).toBeTruthy();
+    }
+    expect(document.querySelector(".appbar-title")?.textContent).toBe("Einstellungen");
+    // Vorschau-Werte der Darstellungskarte (Mockup: akteller Farbschema-Name).
+    expect(screen.getByTestId("phone-card-darstellung").textContent).toContain("Klassisch Grün");
+    expect(screen.queryByTestId("settings-back-label")).toBeNull();
+  });
+
+  it("führt Karte → Untertext → Zurück → Kartenliste → Zurück → Notizen", async () => {
+    setViewport(390);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("phone-head-bibelstellen"));
+    expect(screen.getByTestId("group-bibelstellen")).toBeTruthy();
+    expect(screen.queryByTestId("phone-card-bibelstellen")).toBeNull();
+    expect(document.querySelector(".appbar-title")?.textContent).toBe("Bibelstellen");
+    expect(screen.getByTestId("settings-back").getAttribute("aria-label")).toContain(
+      "Bibelstellen",
+    );
+    await fireEvent.click(screen.getByTestId("settings-back"));
+    expect(screen.getByTestId("phone-card-bibelstellen")).toBeTruthy();
+    expect(screen.queryByTestId("group-bibelstellen")).toBeNull();
+    await fireEvent.click(screen.getByTestId("settings-back"));
+    expect(ui.activeArea).toBe("notizen");
+  });
+
+  it("sucht im Kompaktmodus und springt in die Gruppe", async () => {
+    setViewport(390);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("settings-search-toggle"));
+    const search = screen.getByTestId("settings-search") as HTMLInputElement;
+    search.value = "Tippfehler";
+    await fireEvent.input(search);
+    expect(screen.getByTestId("settings-search-results")).toBeTruthy();
+    await fireEvent.click(screen.getByTestId("search-result-typoSuggestions"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("group-bibelstellen")).toBeTruthy();
+    });
+    const row = document.querySelector('[data-testid="setting-row-typoSuggestions"]');
+    expect(row?.classList.contains("row-highlight")).toBe(true);
+  });
+});
+
+describe("Sofortige Wirkung und Persistenz (Tasks 5.3, 5.4)", () => {
+  it("Schalter in Bibelstellen wirkt sofort und landet im localStorage", async () => {
+    setViewport(1440);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-bibelstellen"));
+    const toggle = screen.getByTestId("toggle-typoSuggestions");
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await fireEvent.click(toggle);
+    expect(settings.typoSuggestions).toBe(false);
+    expect(screen.getByTestId("toggle-typoSuggestions").getAttribute("aria-checked")).toBe("false");
+    await vi.waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem("bnotes.settings.v1") ?? "{}");
+      expect(stored.typoSuggestions).toBe(false);
+    });
+  });
+
+  it("Breiten-Slider bleibt innerhalb von 240–480 px", async () => {
+    setViewport(1440);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-bibelstellen"));
+    const slider = screen.getByTestId("sidebar-width") as HTMLInputElement;
+    slider.value = "600";
+    await fireEvent.input(slider);
+    expect(settings.readerSidebarWidth).toBe(480);
+    expect(screen.getByTestId("sidebar-width-value").textContent).toBe("480 px");
+    slider.value = "100";
+    await fireEvent.input(slider);
+    expect(settings.readerSidebarWidth).toBe(240);
+    expect(screen.getByTestId("sidebar-width-value").textContent).toBe("240 px");
+  });
+
+  it("Standardkategorie gilt für neue Notizen", async () => {
+    setViewport(1440);
+    setSetting("defaultCategory", "Kongress");
+    setIsNewNote(true);
+    render(NoteEditorPane);
+    const title = screen.getByTestId("editor-title") as HTMLInputElement;
+    title.value = "Kongressnotiz";
+    await fireEvent.input(title);
+    await fireEvent.click(screen.getByTestId("editor-save"));
+    await vi.waitFor(() => {
+      expect(notes.length).toBe(1);
+    });
+    expect(notes[0].category).toBe("Kongress");
+  });
+
+  it("ohne Automatisch speichern erscheint der Hinweis auf ungespeicherte Änderungen", async () => {
+    setViewport(1440);
+    const id = await seedNote("Hinweis", "Inhalt");
+    selectNote(id);
+    setBool("autosave", false);
+    render(NoteEditorPane);
+    // Entwurf wurde aus dem Backend gefüllt — dann editing.
+    await vi.waitFor(() => {
+      expect((screen.getByTestId("editor-body") as HTMLTextAreaElement).value).toBe("Inhalt");
+    });
+    expect(screen.queryByTestId("editor-unsaved")).toBeNull();
+    const body = screen.getByTestId("editor-body") as HTMLTextAreaElement;
+    body.value = "Geändert";
+    await fireEvent.input(body);
+    const hint = screen.getByTestId("editor-unsaved");
+    expect(hint.getAttribute("role")).toBe("status");
+    await fireEvent.click(screen.getByTestId("editor-save"));
+    await vi.waitFor(() => {
+      expect(screen.queryByTestId("editor-unsaved")).toBeNull();
+    });
+  });
+
+  it("mit Automatisch speichern erscheint der Hinweis nie", async () => {
+    setViewport(1440);
+    const id = await seedNote("Ohne Hinweis", "Inhalt");
+    selectNote(id);
+    expect(settings.autosave).toBe(true);
+    render(NoteEditorPane);
+    await vi.waitFor(() => {
+      expect((screen.getByTestId("editor-body") as HTMLTextAreaElement).value).toBe("Inhalt");
+    });
+    const body = screen.getByTestId("editor-body") as HTMLTextAreaElement;
+    body.value = "Geändert";
+    await fireEvent.input(body);
+    expect(screen.queryByTestId("editor-unsaved")).toBeNull();
+  });
+
+  it("die externe Suche folgt der Auswahl-Werkzeugleiste und bleibt aus", async () => {
+    setViewport(1440);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-notizen-editor"));
+    // Standard: Werkzeugleiste an, externe Suche aus — Schalter bedienbar.
+    expect(screen.getByTestId("toggle-externalSearchEnabled").hasAttribute("disabled")).toBe(false);
+    // Read-only-Suchbegriff zeigt das Muster.
+    expect(screen.getByTestId("external-search-query").textContent).toContain("site:jw.org");
+    await fireEvent.click(screen.getByTestId("toggle-selectionToolbar"));
+    expect(settings.selectionToolbar).toBe(false);
+    // Ohne Werkzeugleiste sind beide externen Schalter deaktiviert.
+    expect(screen.getByTestId("toggle-externalSearchEnabled").hasAttribute("disabled")).toBe(true);
+    expect(screen.getByTestId("toggle-externalSearchDirectOpen").hasAttribute("disabled")).toBe(true);
+    const row = document.querySelector('[data-testid="setting-row-externalSearchEnabled"]');
+    expect(row?.classList.contains("row-disabled")).toBe(true);
+    // Wieder an → Schalter sind wieder bedienbar.
+    await fireEvent.click(screen.getByTestId("toggle-selectionToolbar"));
+    expect(screen.getByTestId("toggle-externalSearchEnabled").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("Vorschau vor jedem Import kippt sofort und persistiert", async () => {
+    setViewport(1440);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-notizen-editor"));
+    const toggle = screen.getByTestId("toggle-importPreview");
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await fireEvent.click(toggle);
+    expect(settings.importPreview).toBe(false);
+    expect(screen.getByTestId("toggle-importPreview").getAttribute("aria-checked")).toBe("false");
+    await vi.waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem("bnotes.settings.v1") ?? "{}");
+      expect(stored.importPreview).toBe(false);
+    });
+  });
+});
+
+describe("Import- und Update-Anbindung (Task 5.5)", () => {
+  it("führt die Import-Aktionen in den Import-Bereich", async () => {
+    setViewport(1440);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-import"));
+    for (const testid of ["goto-nwt-import", "goto-workbook-import", "goto-paste-text"]) {
+      setActiveArea("einstellungen");
+      await fireEvent.click(screen.getByTestId(testid));
+      expect(ui.activeArea, testid).toBe("import");
+    }
+  });
+
+  it("meldet bei der manuellen Prüfung den Status und blockiert nie", async () => {
+    setViewport(1440);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-updates"));
+    // Ohne Adapter gilt die App als aktuell.
+    await fireEvent.click(screen.getByTestId("check-updates"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("update-status").textContent).toContain("neueste Version");
+    });
+    // Ein Fehler bleibt eine Meldung, nie ein Blocker.
+    setUpdatesAdapter({
+      check: async () => {
+        throw new Error("offline");
+      },
+    });
+    await fireEvent.click(screen.getByTestId("check-updates"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("update-status").textContent).toContain("fehlgeschlagen");
+    });
+    expect(screen.getByTestId("update-status").classList.contains("err")).toBe(true);
+  });
+
+  it("zeigt die installierte Version und kippt die automatische Prüfung", async () => {
+    setViewport(1440);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-updates"));
+    expect(screen.getByTestId("app-version").textContent).toBe(APP_VERSION);
+    const toggle = screen.getByTestId("toggle-autoUpdateCheck");
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await fireEvent.click(toggle);
+    expect(settings.autoUpdateCheck).toBe(false);
+    expect(screen.getByTestId("toggle-autoUpdateCheck").getAttribute("aria-checked")).toBe("false");
+    await vi.waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem("bnotes.settings.v1") ?? "{}");
+      expect(stored.autoUpdateCheck).toBe(false);
+    });
+  });
+});
+
+describe("Daten & Datenschutz (Task 5.5)", () => {
+  it("zeigt Speicherstand, Privacy-Hinweis und die Löschliste", async () => {
+    setViewport(1440);
+    await seedNote("Eine", "Inhalt");
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-daten"));
+    expect(screen.getByTestId("storage-note-count").textContent).toContain("1 Notiz");
+    expect(screen.getByTestId("storage-bible-state").textContent).toContain("Nicht vorhanden");
+    // Whitespace normalisieren: der Fließtext bricht im Quelltext um.
+    const datenText = (screen.getByTestId("group-daten").textContent ?? "").replace(/\s+/g, " ");
+    expect(datenText).toContain("keine Telemetrie");
+    await fireEvent.click(screen.getByTestId("delete-all"));
+    const panel = screen.getByTestId("delete-confirm-panel");
+    for (const item of [
+      "Notizen",
+      "Einstellungen",
+      "Arbeitsheft-Notizen",
+      "Bibel-Datenbank",
+      "Lesestatus",
+    ]) {
+      expect(panel.textContent, item).toContain(item);
+    }
+  });
+
+  it("Abbrechen behält Notizen und Einstellungen", async () => {
+    setViewport(1440);
+    await seedNote("Bleiben", "Inhalt");
+    setBool("autosave", false);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-daten"));
+    await fireEvent.click(screen.getByTestId("delete-all"));
+    expect(screen.getByTestId("delete-confirm-panel")).toBeTruthy();
+    await fireEvent.click(screen.getByTestId("delete-cancel"));
+    expect(screen.queryByTestId("delete-confirm-panel")).toBeNull();
+    expect(notes.length).toBe(1);
+    expect(settings.autosave).toBe(false);
+  });
+
+  it("Endgültig löschen setzt alles zurück und meldet den frischen Zustand", async () => {
+    setViewport(1440);
+    await seedNote("Weg", "Inhalt");
+    setBool("autosave", false);
+    setSetting("readerSidebarWidth", 400);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-daten"));
+    await fireEvent.click(screen.getByTestId("delete-all"));
+    await fireEvent.click(screen.getByTestId("delete-confirm"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("delete-done")).toBeTruthy();
+    });
+    expect(notes.length).toBe(0);
+    expect(settings.autosave).toBe(true);
+    expect(settings.readerSidebarWidth).toBe(312);
+    expect(Object.keys(drafts).length).toBe(0);
+    expect(localStorage.getItem("bnotes.settings.v1")).toBeNull();
+    expect(screen.getByTestId("delete-done").textContent).toContain("neu importiert");
+  });
+
+  it("Export-Aktionen verweisen vorerst auf das Backup-Aufgabenpaket", async () => {
+    setViewport(1440);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-daten"));
+    await fireEvent.click(screen.getByTestId("backup-export"));
+    expect(screen.getByTestId("data-action-message").textContent).toContain("Backup");
+  });
+});
+
+describe("Über (Task 5.5)", () => {
+  it("zeigt Name, Version, Lizenz, Repository und den Unabhängigkeits-Hinweis", async () => {
+    setViewport(1440);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-ueber"));
+    const ueber = screen.getByTestId("group-ueber");
+    expect(ueber.textContent).toContain("Bible Study Notes");
+    expect(screen.getByTestId("about-version").textContent).toBe(APP_VERSION);
+    expect(ueber.textContent).toContain("Lizenz");
+    const link = screen.getByTestId("repo-link") as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("https://github.com/trstnjmn/bible-study-notes");
+    // Whitespace normalisieren: der Hinweis bricht im Quelltext um.
+    const noticeText = (screen.getByTestId("non-affiliation-notice").textContent ?? "").replace(/\s+/g, " ");
+    expect(noticeText).toContain("nicht mit dem Watch Tower Bible and Tract Society");
+    expect(noticeText).toContain("Jehovas Zeugen");
+  });
+});

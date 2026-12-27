@@ -1,0 +1,83 @@
+/**
+ * Einstellungskatalog-Suche (Task 5.2): filtering über Titel, Beschreibung
+ * und Schlagworte, umlaut-/ß-tolerant, leere Anfrage ohne Treffer.
+ */
+import { describe, expect, it } from "vitest";
+import {
+  fold,
+  groupLabel,
+  groupsBySection,
+  searchSettings,
+  SETTINGS_CATALOG,
+  SETTINGS_GROUPS,
+} from "./settingsCatalog";
+
+describe("SETTINGS_GROUPS", () => {
+  it("enthält genau die sieben Gruppen der Spec", () => {
+    expect(SETTINGS_GROUPS.map((g) => g.id)).toEqual([
+      "darstellung",
+      "bibelstellen",
+      "notizen-editor",
+      "import",
+      "updates",
+      "daten",
+      "ueber",
+    ]);
+  });
+
+  it("groupsBySection bildet die Mockup-Abschnitte ab und verliert nichts", () => {
+    const sections = groupsBySection();
+    expect(sections.map((s) => s.name)).toEqual(["Darstellung", "Inhalte", "App"]);
+    const total = sections.reduce((sum, s) => sum + s.groups.length, 0);
+    expect(total).toBe(SETTINGS_GROUPS.length);
+  });
+});
+
+describe("searchSettings", () => {
+  it("findet „Tippfehler“ in der Bibelstellen-Gruppe", () => {
+    const hits = searchSettings("Tippfehler");
+    const keys = hits.map((h) => h.key);
+    expect(keys).toContain("typoSuggestions");
+    expect(keys).toContain("suggestionTriggerLength");
+    expect(hits.every((h) => h.group === "bibelstellen")).toBe(true);
+  });
+
+  it("ist Groß-/Kleinschreibung und Umlaute tolerant", () => {
+    expect(searchSettings("GOOGLE").map((h) => h.key)).toContain("externalSearchEnabled");
+    // Umlautlose Eingabe findet das Keyword „grün“ (fold: ü→u).
+    expect(searchSettings("grun").map((h) => h.key)).toContain("colorScheme");
+    // „ß“-Eingabe findet „Schriftgröße“ (fold: ß→ss).
+    expect(searchSettings("schriftgrosse").map((h) => h.key)).toContain("fontSize");
+  });
+
+  it("sucht in Beschreibung und Schlagworten, nicht nur im Titel", () => {
+    // „Konsultation“ steht nur in einer Beschreibung nicht da — „EPUB“ nur
+    // als Stichwort der Import-Zeilen.
+    expect(searchSettings("EPUB").map((h) => h.key)).toContain("nwtImport");
+    expect(searchSettings("ZIP").map((h) => h.key)).toContain("backupExport");
+  });
+
+  it("leere oder reine Leerzeichen-Anfrage liefert keine Treffer", () => {
+    expect(searchSettings("")).toEqual([]);
+    expect(searchSettings("   ")).toEqual([]);
+  });
+
+  it("unbekannte Anfrage liefert keine Treffer", () => {
+    expect(searchSettings("xyzqq")).toEqual([]);
+  });
+
+  it("deckt alle Katalogzeilen mit einem Gruppennamen ab", () => {
+    for (const entry of SETTINGS_CATALOG) {
+      expect(groupLabel(entry.group)).toBeTruthy();
+      expect(searchSettings(groupLabel(entry.group)).map((h) => h.key)).toContain(entry.key);
+    }
+  });
+});
+
+describe("fold", () => {
+  it("Faltet Umlaute und ß", () => {
+    expect(fold("Vorschläge")).toBe("vorschlage");
+    expect(fold("Straße")).toBe("strasse");
+    expect(fold("GRÜN")).toBe("grun");
+  });
+});
