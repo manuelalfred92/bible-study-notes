@@ -1,0 +1,427 @@
+<script lang="ts">
+  /**
+   * ProseMirror-basierter WYSIWYG-Editor für Notiztexte (Tasks 6.1, 6.4, 6.5).
+   *
+   * - Dokument-JSON (`body_json`) als Single Source of Truth; `onChange`
+   *   meldet jede Änderung nach oben (Entwurf/Autosave).
+   * - Werkzeugleiste mit Formatstatus (fett/kursiv/unterstrichen, H1/H2,
+   *   Listen, Zitat) — aktiver Zustand via Marks/Blocktyp-Abfrage.
+   * - Auswahl-Werkzeugleiste (Kopieren + Extensions-Slot für die externe
+   *   Suche) folgt Maus-, Touch- und Tastaturselektion über
+   *   `document:selectionchange`.
+   * - `bibleQuote`-Knoten: Caption aus Attributen, editierbarer Zitatabsatz.
+   */
+  import { onMount, onDestroy } from "svelte";
+  import { EditorState, type Command } from "prosemirror-state";
+  import { EditorView } from "prosemirror-view";
+  import { keymap } from "prosemirror-keymap";
+  import { baseKeymap, toggleMark, setBlockType, wrapIn, lift } from "prosemirror-commands";
+  import { history } from "prosemirror-history";
+  import {
+    inputRules,
+    wrappingInputRule,
+    textblockTypeInputRule,
+  } from "prosemirror-inputrules";
+  import {
+    noteSchema,
+    emptyDocJSON,
+    insertBibleQuote,
+    toggleListCommand,
+    isNodeActive,
+    headingLevelAt,
+    type DocJSON,
+  } from "../lib/richtext";
+  import { settings } from "../lib/settings.svelte";
+  import "../editor.css";
+
+  let {
+    value = null as DocJSON | null,
+    onChange = undefined as ((json: DocJSON) => void) | undefined,
+    placeholder = "Notiztext …",
+    testid = "rich-editor",
+    /**
+     * Werkzeugleisten-Position (Mockups): „top" = eigenständige Leiste über
+     * dem Text (Desktop/Medium), „bottom" = volle Leiste unten im Pane
+     * (Phone; via sticky am Scroll-Boden verankert).
+     */
+    toolbarPlacement = "top" as "top" | "bottom",
+  } = $props();
+
+  let mountEl = $state<HTMLDivElement>();
+  let isEmpty = $state(true);
+  /** Aktiver Formatzustand für die Werkzeugleiste (aria-pressed). */
+  let active = $state({
+    bold: false,
+    italic: false,
+    underline: false,
+    h1: false,
+    h2: false,
+    ul: false,
+    ol: false,
+    quote: false,
+  });
+  /** Auswahl-Werkzeugleiste (Task 6.5). */
+  let selBar = $state({ visible: false, x: 0, y: 0, text: "" });
+  let copied = $state(false);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  let view: EditorView | undefined;
+  /** Zuletzt gemeldetes/angewandtes Dokument — verhindert Echo-Schleifen. */
+  let lastEmitted = "";
+
+  function docIsEmpty(): boolean {
+    if (!view) return true;
+    const json = view.state.doc.toJSON();
+    const content = (json as { content?: unknown[] }).content ?? [];
+    return (
+      content.length === 0 ||
+      (content.length === 1 &&
+        (content[0] as { type?: string }).type === "paragraph" &&
+        !(content[0] as { content?: unknown[] }).content)
+    );
+  }
+
+  function refreshActive(): void {
+    if (!view) return;
+    const st = view.state;
+    const markActive = (name: string): boolean => {
+      const mark = st.schema.marks[name];
+      if (!mark) return false;
+      const sel = st.selection;
+      // Hinweis: $from/$to dürfen in .svelte-Dateien nicht destrukturiert
+      // werden ($-Präfix ist Svelte vorbehalten) — daher Property-Zugriff.
+      if (sel.empty) {
+        // MarkType.isInSet liefert das Mark oder undefined.
+        return mark.isInSet(st.storedMarks ?? sel.$from.marks()) !== undefined;
+      }
+      return st.doc.rangeHasMark(sel.$from.pos, sel.$to.pos, mark);
+    };
+    const level = headingLevelAt(st);
+    active = {
+      bold: markActive("strong"),
+      italic: markActive("em"),
+      underline: markActive("underline"),
+      h1: level === 1,
+      h2: level === 2,
+      ul: isNodeActive(st, "bullet_list"),
+      ol: isNodeActive(st, "ordered_list"),
+      quote: isNodeActive(st, "blockquote"),
+    };
+    isEmpty = docIsEmpty();
+  }
+
+  function emitChange(): void {
+    if (!view) return;
+    const json = view.state.doc.toJSON() as DocJSON;
+    lastEmitted = JSON.stringify(json);
+    onChange?.(json);
+    refreshActive();
+  }
+
+  /**Extern übergebenes Dokument übernehmen (Notizwechsel, Laden). */
+  function applyValue(next: DocJSON | null): void {
+    if (!view) return;
+    const json = next ?? emptyDocJSON();
+    const serialized = JSON.stringify(json);
+    if (serialized === lastEmitted) return; // eigene Änderung, kein Echo
+    let doc;
+    try {
+      doc = noteSchema.nodeFromJSON(json);
+    } catch {
+      doc = noteSchema.nodeFromJSON(emptyDocJSON());
+    }
+    view.updateState(EditorState.create({ doc, schema: noteSchema }));
+    lastEmitted = serialized;
+    refreshActive();
+  }
+
+  function run(command: Command): void {
+    if (!view) return;
+    command(view.state, view.dispatch, view);
+    view.focus();
+    refreshActive();
+  }
+
+  /** Überschrift ein-/ausschalten (level 1/2). */
+  function toggleHeading(level: number): void {
+    if (!view) return;
+    const st = view.state;
+    const heading = st.schema.nodes.heading;
+    const paragraph = st.schema.nodes.paragraph;
+    if (!heading || !paragraph) return;
+    const cmd =
+      headingLevelAt(st) === level
+        ? setBlockType(paragraph)
+        : setBlockType(heading, { level });
+    run(cmd);
+  }
+
+  /** Zitatblock ein-/ausschalten („ “ aus der Mockup-Toolbar). */
+  function toggleQuote(): void {
+    if (!view) return;
+    const st = view.state;
+    const blockquote = st.schema.nodes.blockquote;
+    if (!blockquote) return;
+    run(isNodeActive(st, "blockquote") ? lift : wrapIn(blockquote));
+  }
+
+  // --- Auswahl-Werkzeugleiste (Task 6.5) -----------------------------------
+  function hideSelBar(): void {
+    if (selBar.visible) selBar = { visible: false, x: 0, y: 0, text: "" };
+  }
+
+  function onSelectionChange(): void {
+    if (!view) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+      hideSelBar();
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    let node: Node | null = range.commonAncestorContainer;
+    if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+    if (!node || !view.dom.contains(node)) {
+      hideSelBar(); // Tap außerhalb des Editors
+      return;
+    }
+    const text = sel.toString();
+    if (!text) {
+      hideSelBar();
+      return;
+    }
+    // jsdom (und einige Polyfills) kennen Range.getBoundingClientRect nicht.
+    const rect =
+      typeof range.getBoundingClientRect === "function"
+        ? range.getBoundingClientRect()
+        : { left: 0, top: 0, width: 0, height: 0 };
+    const x = Math.min(Math.max(rect.left + rect.width / 2, 90), window.innerWidth - 90);
+    selBar = { visible: true, x, y: Math.max(rect.top, 44), text };
+    refreshActive();
+  }
+
+  async function copySelection(): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(selBar.text);
+      copied = true;
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => (copied = false), 1600);
+    } catch {
+      // Ohne Clipboard-Berechtigung bleibt die Auswahl erhalten.
+    }
+  }
+
+  function onKeydown(e: KeyboardEvent): void {
+    if (e.key === "Escape") hideSelBar();
+  }
+
+  onMount(() => {
+    if (!mountEl) return;
+    let doc;
+    try {
+      doc = noteSchema.nodeFromJSON(value ?? emptyDocJSON());
+    } catch {
+      doc = noteSchema.nodeFromJSON(emptyDocJSON());
+    }
+    lastEmitted = JSON.stringify(value ?? emptyDocJSON());
+    const rules = [
+      inputRules({
+        rules: [
+          // `> ` → Zitatblock; `# `–`### ` → Überschriften. Listen werden
+          // bewusst nur per Toolbar geschaltet (verschachtelte List-Struktur).
+          wrappingInputRule(/^\s*>\s$/, noteSchema.nodes.blockquote),
+          textblockTypeInputRule(/^(#{1,3})\s$/, noteSchema.nodes.heading, (m) => ({
+            level: m[1].length,
+          })),
+        ],
+      }),
+    ];
+    view = new EditorView(mountEl, {
+      state: EditorState.create({
+        doc,
+        schema: noteSchema,
+        plugins: [history(), keymap(baseKeymap), ...rules],
+      }),
+      attributes: {
+        role: "textbox",
+        "aria-multiline": "true",
+        "aria-label": "Notiztext",
+        "data-testid": testid,
+      },
+    });
+    // Jede Transaktion (Tasten, Toolbar, Paste) über emitChange melden.
+    const baseDispatch = view.dispatch.bind(view);
+    view.dispatch = (...args: Parameters<EditorView["dispatch"]>) => {
+      baseDispatch(...args);
+      emitChange();
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    document.addEventListener("keydown", onKeydown);
+    refreshActive();
+  });
+
+  onDestroy(() => {
+    document.removeEventListener("selectionchange", onSelectionChange);
+    document.removeEventListener("keydown", onKeydown);
+    clearTimeout(copyTimer);
+    view?.destroy();
+    view = undefined;
+  });
+
+  // Externe Wertänderung (Notizwechsel/-laden) übernehmen.
+  $effect(() => {
+    const v = value;
+    if (view) applyValue(v);
+  });
+</script>
+
+<div class={["editor-root", toolbarPlacement === "bottom" && "toolbar-bottom"]}>
+  <div class="editor-toolbar" role="toolbar" aria-label="Formatieren" data-testid="editor-toolbar">
+    <button
+      type="button"
+      class={["tool-btn", active.bold && "active"]}
+      aria-pressed={active.bold}
+      aria-label="Fett"
+      title="Fett (Strg+B)"
+      data-testid="fmt-bold"
+      onclick={() => run(toggleMark(noteSchema.marks.strong))}
+    ><b>B</b></button>
+    <button
+      type="button"
+      class={["tool-btn", active.italic && "active"]}
+      aria-pressed={active.italic}
+      aria-label="Kursiv"
+      title="Kursiv (Strg+I)"
+      data-testid="fmt-italic"
+      onclick={() => run(toggleMark(noteSchema.marks.em))}
+    ><i>I</i></button>
+    <button
+      type="button"
+      class={["tool-btn", active.underline && "active"]}
+      aria-pressed={active.underline}
+      aria-label="Unterstrichen"
+      title="Unterstrichen"
+      data-testid="fmt-underline"
+      onclick={() => run(toggleMark(noteSchema.marks.underline))}
+    ><u>U</u></button>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <button
+      type="button"
+      class={["tool-btn", active.h1 && "active"]}
+      aria-pressed={active.h1}
+      aria-label="Überschrift 1"
+      data-testid="fmt-h1"
+      style="font-size:11px;font-weight:800"
+      onclick={() => toggleHeading(1)}
+    >H1</button>
+    <button
+      type="button"
+      class={["tool-btn", active.h2 && "active"]}
+      aria-pressed={active.h2}
+      aria-label="Überschrift 2"
+      data-testid="fmt-h2"
+      style="font-size:12px;font-weight:700"
+      onclick={() => toggleHeading(2)}
+    >H2</button>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <button
+      type="button"
+      class={["tool-btn", active.ul && "active"]}
+      aria-pressed={active.ul}
+      aria-label="Aufzählungsliste"
+      data-testid="fmt-ul"
+      onclick={() => run(toggleListCommand("bullet_list"))}
+    >
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13" /><circle cx="3.5" cy="6" r="1" /><circle cx="3.5" cy="12" r="1" /><circle cx="3.5" cy="18" r="1" /></svg>
+    </button>
+    <button
+      type="button"
+      class={["tool-btn", active.ol && "active"]}
+      aria-pressed={active.ol}
+      aria-label="Nummerierte Liste"
+      data-testid="fmt-ol"
+      style="font-size:11px"
+      onclick={() => run(toggleListCommand("ordered_list"))}
+    >1.</button>
+    <button
+      type="button"
+      class={["tool-btn tool-quote", active.quote && "active"]}
+      aria-pressed={active.quote}
+      aria-label="Zitat"
+      data-testid="fmt-quote"
+      onclick={toggleQuote}
+    >„ “</button>
+    <span class="spacer" style="flex:1"></span>
+    <button
+      type="button"
+      class="tool-btn insert-bible"
+      aria-label="Bibelstelle einfügen"
+      title="Bibelstelle einfügen"
+      data-testid="insert-bible-quote"
+      onclick={() => run(insertBibleQuote("Neue Bibelstelle"))}
+    >
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-2-1.5-4.5-2-8-2v14c3.5 0 6 .5 8 2 2-1.5 4.5-2 8-2V4c-3.5 0-6 .5-8 2Z" /><path d="M12 6v14M8 11h8" /></svg>
+      <span class="insert-label insert-label-full">Bibelstelle einfügen</span>
+      <span class="insert-label insert-label-short">Bibelstelle</span>
+    </button>
+  </div>
+  <!-- ProseMirror rendert in diese Fläche (attribute: role=textbox). -->
+  <div
+    class={["editor-mount", isEmpty && "is-empty"]}
+    bind:this={mountEl}
+    style={`--ph: "${placeholder}";`}
+  ></div>
+</div>
+
+{#if selBar.visible && settings.selectionToolbar}
+  <div
+    class="selection-toolbar"
+    style="left:{selBar.x}px;top:{selBar.y - 8}px;transform:translate(-50%,-100%)"
+    role="toolbar"
+    aria-label="Textauswahl"
+    data-testid="selection-toolbar"
+  >
+    <button type="button" data-testid="sel-copy" onclick={copySelection}>
+      {copied ? "Kopiert ✓" : "Kopieren"}
+    </button>
+    {#if settings.externalSearchEnabled}
+      <!-- Extensions-Slot: externe Suche (Task 9.x verdrahtet die Aktion).
+           Spec: der Slot erscheint nur, wenn die Option aktiviert ist. -->
+      <span data-testid="sel-external-slot">
+        <button
+          type="button"
+          data-testid="sel-external-search"
+          aria-label="Auf jw.org suchen"
+        >Auf jw.org suchen</button>
+      </span>
+    {/if}
+  </div>
+{/if}
+
+<style>
+  .editor-root {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  /* Phone-Leiste unten (Mockup phone-editor): volle Breite, oben begrenzt.
+     Sticky am Scroll-Boden, damit sie beim Scrollen sichtbar bleibt. */
+  .editor-root.toolbar-bottom .editor-toolbar {
+    order: 2;
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    margin-bottom: 0;
+  }
+  .insert-label {
+    font-weight: 650;
+  }
+  .insert-label-short {
+    display: none;
+  }
+  .editor-root.toolbar-bottom .insert-label-full {
+    display: none;
+  }
+  .editor-root.toolbar-bottom .insert-label-short {
+    display: inline;
+  }
+</style>

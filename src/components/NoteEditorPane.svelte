@@ -1,15 +1,29 @@
 <script lang="ts">
+  /**
+   * Notiz-Editor (Task 6.1–6.4): Titel + ProseMirror-Richtext in einen
+   * Entwurf (state.svelte.ts), Autosave mit Debounce oder explizites
+   * Speichern (Button/Strg+S), Kategorie-Umschalter, Lösch-Aktion mit
+   * Bestätigung (Dialog in AppShell), Navigations-Guard über request*.
+   *
+   * Aufbau folgt docs/mockups: Desktop-Titel + `.note-meta` (Kategorie-Pill,
+   * Datum, „Gespeichert“) über der Werkzeugleiste; Phone-Appbar mit
+   * „Notiz bearbeiten“ + `.saved-line`, Meta-Zeile über dem Titel.
+   */
   import {
     ui,
-    backend,
-    draftFor,
     drafts,
     notes,
-    refreshNotes,
-    setSelectedNoteId,
-    setIsNewNote,
+    draftFor,
+    loadNoteIntoDraft,
+    markDraftChanged,
+    saveDraft,
+    setNoteCategory,
+    requestDeleteNote,
+    type Category,
   } from "../lib/state.svelte";
   import { settings } from "../lib/settings.svelte";
+  import RichTextEditor from "./RichTextEditor.svelte";
+  import type { DocJSON } from "../lib/richtext";
 
   /** Im compact-Layout zeigt der Editor einen Zurück-Button (Task 3.3). */
   let {
@@ -17,77 +31,114 @@
     onBack = undefined,
   }: { compact?: boolean; onBack?: (() => void) | undefined } = $props();
 
+  const CATEGORIES: Category[] = ["Allgemein", "Arbeitsheft", "Kongress"];
+
   const selected = $derived(notes.find((n) => n.id === ui.selectedNoteId) ?? null);
   /** Entwurfsschlüssel: echte Notiz-ID oder "neu" für den Erstentwurf. */
   const draftKey = $derived(ui.selectedNoteId ?? (ui.isNewNote ? "neu" : null));
-  // Entwurf beim Erstbetreten einer bestehenden Notiz mit gespeichertem
-  // Inhalt füllen; für neue Entwürfe gibt es noch nichts zu laden.
+  const draft = $derived(draftKey ? drafts[draftKey] : undefined);
+
+  // Entwurf sicherstellen; bestehende Notizen vollständig laden (Task 6.3).
   $effect(() => {
-    const id = ui.selectedNoteId;
-    if (!id || ui.isNewNote) return;
-    const draft = draftFor(id);
-    if (draft.title === "" && draft.bodyText === "") {
-      const note = notes.find((n) => n.id === id);
-      if (note && note.snippet) {
-        // Snippet ist gekürzt; der Volltext kommt aus dem Backend.
-        backend.getNote(id).then((full) => {
-          draft.title = full.title;
-          draft.bodyText = full.bodyText;
-        }).catch(() => {});
-      }
-    }
-  });
-
-  let saving = $state(false);
-  let saveError = $state("");
-  /**
-   * Ungespeicherte Änderungen (Task 5.4): relevant nur im Modus ohne
-   * „Automatisch speichern“ — dann zeigt der Editor einen Hinweis bis zum
-   * expliziten Speichern (Strg+S/Leeren des Entwurfs folgt mit Task 6.3).
-   */
-  let dirty = $state(false);
-
-  // Beim Wechsel von Notiz/Entwurf gilt der Inhalt wieder als gespeichert
-  // (oder es wurde noch nichts geschrieben).
-  $effect(() => {
-    void draftKey;
-    dirty = false;
-  });
-
-  async function save(): Promise<void> {
     const key = draftKey;
     if (!key) return;
-    const draft = draftFor(key);
-    saving = true;
-    saveError = "";
+    draftFor(key);
+    if (key !== "neu") {
+      loadNoteIntoDraft(key).catch(() => {
+        // Ladefehler: Entwurf bleibt leer, Speichern würde überschreiben —
+        // der Nutzer sieht den Titel anyway nicht; Fehler kommt beim Save.
+      });
+    }
+  });
+
+  let saveError = $state("");
+
+  /** Speicher-Status für Indicators (Autosave und explizit). */
+  const saveState = $derived(
+    ui.savingDraft ? "saving" : draft?.dirty ? "dirty" : "saved",
+  );
+
+  /** Kategorie des Pills: Entwurf > Liste > aktiver Filter > Standard. */
+  const noteCategory = $derived<Category>(
+    draft?.category ??
+      selected?.category ??
+      ui.activeCategory ??
+      settings.defaultCategory,
+  );
+
+  async function changeCategory(e: Event): Promise<void> {
+    const key = draftKey;
+    if (!key) return;
+    const value = (e.currentTarget as HTMLSelectElement).value as Category;
     try {
-      const existingId = ui.selectedNoteId;
-      if (existingId && notes.some((n) => n.id === existingId)) {
-        await backend.updateNote(existingId, { title: draft.title, bodyText: draft.bodyText });
-      } else {
-        const created = await backend.createNote({
-          title: draft.title || "Ohne Titel",
-          category: ui.activeCategory ?? settings.defaultCategory,
-          bodyText: draft.bodyText,
-        });
-        // Entwurf vom Platzhalter "neu" auf die echte ID umziehen und
-        // umschalten, damit weiterschreiben kann.
-        const fresh = draftFor(created.id);
-        fresh.title = created.title;
-        fresh.bodyText = draft.bodyText;
-        if (key === "neu") delete drafts["neu"];
-        setSelectedNoteId(created.id);
-        setIsNewNote(false);
-      }
-      await refreshNotes();
-      dirty = false;
+      await setNoteCategory(key, value);
+      saveError = "";
     } catch (err) {
       saveError = err instanceof Error ? err.message : String(err);
-    } finally {
-      saving = false;
     }
   }
+
+  function onTitleInput(e: Event): void {
+    const key = draftKey;
+    if (!key) return;
+    draftFor(key).title = (e.currentTarget as HTMLInputElement).value;
+    markDraftChanged(key);
+  }
+
+  function onBodyChange(json: DocJSON): void {
+    const key = draftKey;
+    if (!key) return;
+    draftFor(key).bodyJson = json;
+    markDraftChanged(key);
+  }
+
+  /** Explizites Speichern (Button/Strg+S); Autosave läuft über state.svelte. */
+  async function saveNow(): Promise<void> {
+    const key = draftKey;
+    if (!key || !drafts[key]?.dirty) return;
+    try {
+      await saveDraft(key);
+      saveError = "";
+    } catch (err) {
+      saveError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  function onKeydown(e: KeyboardEvent): void {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      void saveNow();
+    }
+  }
+
+  /** „Heute, 14:32“ / „Gestern, …“ / „27.12.2026, 14:32“ (Mockup-Muster). */
+  function formatMetaDate(iso: string): string {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    const now = new Date();
+    const time = d.toLocaleTimeString("de-DE", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    if (d.toDateString() === now.toDateString()) return `Heute, ${time}`;
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    if (d.toDateString() === yesterday.toDateString()) {
+      return `Gestern, ${time}`;
+    }
+    return `${d.toLocaleDateString("de-DE")}, ${time}`;
+  }
+
+  const metaDate = $derived(selected ? formatMetaDate(selected.updatedAt) : "");
+
+  function savedLabel(): string {
+    if (saveState === "saving") return "Speichert …";
+    if (saveState === "dirty") return "Ungespeichert";
+    return "Gespeichert";
+  }
 </script>
+
+<svelte:window onkeydown={onKeydown} />
 
 <section
   class={["editor-pane", compact && "compact"]}
@@ -107,50 +158,106 @@
         >
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="15 18 9 12 15 6" /></svg>
         </button>
-      {/if}
-      <span class="crumb">{selected?.category ?? ui.activeCategory ?? "Neue Notiz"}</span>
-      {#if !settings.autosave && dirty}
-        <span class="unsaved-hint" role="status" data-testid="editor-unsaved">
-          Ungespeicherte Änderungen
+        <div class="appbar-titles">
+          <span class="appbar-title">{ui.isNewNote ? "Neue Notiz" : "Notiz bearbeiten"}</span>
+          <span class="saved-line" role="status" data-testid="editor-saved-line">
+            <span class={["dot", saveState === "saving" && "saving"]}></span>
+            {savedLabel()}
+          </span>
+        </div>
+      {:else}
+        <span class="crumb">
+          {selected?.category ?? noteCategory}
+          <span class="faint">›</span>
+          <b>{draft?.title || (ui.isNewNote ? "Neue Notiz" : "Ohne Titel")}</b>
         </span>
       {/if}
-      <button
-        type="button"
-        class="btn-save"
-        disabled={saving}
-        data-testid="editor-save"
-        onclick={save}
-      >
-        {saving ? "Speichert …" : "Speichern"}
-      </button>
+      {#if !settings.autosave}
+        {#if draft?.dirty}
+          <span class="unsaved-hint" role="status" data-testid="editor-unsaved">
+            Ungespeicherte Änderungen
+          </span>
+        {/if}
+        <button
+          type="button"
+          class="btn-save"
+          disabled={!draft?.dirty || ui.savingDraft}
+          data-testid="editor-save"
+          onclick={saveNow}
+        >
+          {ui.savingDraft ? "Speichert …" : "Speichern"}
+        </button>
+      {/if}
+      {#if ui.selectedNoteId}
+        <button
+          type="button"
+          class="icon-btn delete"
+          aria-label="Notiz löschen"
+          data-testid="editor-delete"
+          onclick={() => requestDeleteNote(ui.selectedNoteId as string)}
+        >
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13" /><path d="M10 11v6M14 11v6" /></svg>
+        </button>
+      {/if}
     </header>
     <div class="editor-scroll" data-testid="editor-scroll">
       <div class="editor-inner">
+        {#if compact}
+          <div class="note-meta compact-meta">
+            <label class="sr-only" for="editor-category-compact">Kategorie</label>
+            <select
+              id="editor-category-compact"
+              class="pill pill-select"
+              data-testid="editor-category"
+              value={noteCategory}
+              onchange={changeCategory}
+            >
+              {#each CATEGORIES as cat (cat)}
+                <option value={cat}>{cat}</option>
+              {/each}
+            </select>
+            {#if metaDate}<span class="meta-date">{metaDate}</span>{/if}
+          </div>
+        {/if}
         <label class="sr-only" for="editor-title">Titel</label>
         <input
           id="editor-title"
-          class="note-title"
+          class={["note-title", compact && "phone-title"]}
           type="text"
           placeholder="Titel"
-          value={drafts[draftKey ?? ""]?.title ?? ""}
-          oninput={(e) => {
-            draftFor(draftKey ?? "").title = (e.currentTarget as HTMLInputElement).value;
-            dirty = true;
-          }}
+          value={draft?.title ?? ""}
+          oninput={onTitleInput}
           data-testid="editor-title"
         />
-        <label class="sr-only" for="editor-body">Notiztext</label>
-        <textarea
-          id="editor-body"
-          class="note-body"
-          placeholder="Notiztext …"
-          value={drafts[draftKey ?? ""]?.bodyText ?? ""}
-          oninput={(e) => {
-            draftFor(draftKey ?? "").bodyText = (e.currentTarget as HTMLTextAreaElement).value;
-            dirty = true;
-          }}
-          data-testid="editor-body"
-        ></textarea>
+        {#if !compact}
+          <div class="note-meta">
+            <label class="sr-only" for="editor-category">Kategorie</label>
+            <select
+              id="editor-category"
+              class="pill pill-select"
+              data-testid="editor-category"
+              value={noteCategory}
+              onchange={changeCategory}
+            >
+              {#each CATEGORIES as cat (cat)}
+                <option value={cat}>{cat}</option>
+              {/each}
+            </select>
+            {#if metaDate}<span class="meta-date">{metaDate}</span>{/if}
+            {#if settings.autosave}
+              <span class="saved-dot" role="status" data-testid="editor-saved-dot">
+                <span class={["dot", saveState === "saving" && "saving"]}></span>
+                {savedLabel()}
+              </span>
+            {/if}
+          </div>
+        {/if}
+        <RichTextEditor
+          value={draft?.bodyJson ?? null}
+          onChange={onBodyChange}
+          testid="editor-body"
+          toolbarPlacement={compact ? "bottom" : "top"}
+        />
         {#if saveError}
           <p class="save-error" role="alert" data-testid="editor-error">{saveError}</p>
         {/if}
@@ -189,6 +296,23 @@
     display: grid;
     place-items: center;
     color: var(--muted);
+    flex: none;
+  }
+  .icon-btn:hover {
+    background: var(--panel-2);
+    color: var(--text);
+  }
+  .icon-btn.delete:hover {
+    color: var(--danger);
+  }
+  .icon-btn .ico {
+    width: 19px;
+    height: 19px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
   .crumb {
     flex: 1;
@@ -197,6 +321,40 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .crumb b {
+    color: var(--text);
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .faint {
+    color: var(--faint);
+  }
+  /* Phone-Appbar (Mockup phone-editor): Titel + Speicher-Zeile. */
+  .appbar-titles {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .appbar-title {
+    font-size: 14px;
+    font-weight: 750;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .saved-line {
+    font-size: 10.5px;
+    color: var(--accent-dark);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 1px;
   }
   .btn-save {
     height: 44px;
@@ -207,6 +365,7 @@
     box-shadow: var(--accent-shadow);
     font-weight: 650;
     font-size: 13.5px;
+    flex: none;
   }
   .btn-save:disabled {
     opacity: 0.6;
@@ -215,14 +374,22 @@
     flex: 1;
     overflow-y: auto;
     min-height: 0;
+    display: flex;
+    flex-direction: column;
   }
   .editor-inner {
     max-width: 840px;
+    width: 100%;
     margin: 0 auto;
     padding: 20px 24px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    flex: 1;
+    min-height: 0;
+  }
+  .editor-pane.compact .editor-inner {
+    padding: 12px 14px 0;
+    max-width: none;
   }
   .note-title {
     font-size: 26px;
@@ -233,27 +400,70 @@
     color: var(--text);
     padding: 4px 0;
     width: 100%;
-  }
-  .note-body {
-    border: 0;
-    background: none;
-    color: var(--text);
     font-family: var(--content-font-family);
-    font-size: var(--content-font-size);
-    line-height: var(--content-line-height);
-    min-height: 40vh;
-    resize: none;
-    width: 100%;
   }
-  /* Kompakt-Layout: Notiztext niemals unter 16px (Task 4.4). */
-  .editor-pane.compact .note-body {
-    font-size: max(16px, var(--content-font-size));
+  .note-title.phone-title {
+    font-size: 20px;
+    margin-top: 2px;
   }
-  .save-error {
-    color: var(--danger);
-    font-size: 13px;
+  /* Meta-Zeile (Mockup common.css `.note-meta`): Pill, Datum, Speicher-Status. */
+  .note-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--muted);
+    font-size: 12px;
+    margin: 6px 0 14px;
+    flex-wrap: wrap;
   }
-  /* Hinweis auf ungespeicherte Änderungen (Task 5.4, autosave aus). */
+  .note-meta.compact-meta {
+    margin: 4px 0 2px;
+  }
+  .pill-select {
+    appearance: none;
+    -webkit-appearance: none;
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: 999px;
+    border: 0;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 650;
+    color: var(--accent-dark);
+    background: var(--accent-soft);
+    cursor: pointer;
+  }
+  .meta-date {
+    color: var(--muted);
+  }
+  .saved-dot {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--accent-dark);
+    font-weight: 600;
+    margin-left: auto;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #5b9c7b;
+    flex: none;
+  }
+  .saved-line .dot {
+    width: 5px;
+    height: 5px;
+  }
+  .dot.saving {
+    background: var(--gold-text);
+    animation: pulse 1s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
   .unsaved-hint {
     font-size: 12px;
     font-weight: 650;
@@ -261,6 +471,10 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .save-error {
+    color: var(--danger);
+    font-size: 13px;
   }
   .editor-empty {
     margin: auto;

@@ -199,17 +199,19 @@ pub fn create_note(
     input: NoteCreateInput,
 ) -> Result<Note, AppError> {
     let title = validate_title(&input.title)?;
+    let title_fold = fold_text(&title);
     let source_kind = validate_source_kind(input.source_kind.as_deref())?;
     let body_text = extract_body_text(&input.body_json);
     let body_text_fold = fold_text(&body_text);
     let id = Uuid::new_v4().to_string();
     let now = now_rfc3339();
     conn.execute(
-        "INSERT INTO notes (id, title, body_json, body_text, body_text_fold, category, source_kind, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO notes (id, title, title_fold, body_json, body_text, body_text_fold, category, source_kind, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             id,
             title,
+            title_fold,
             input.body_json.to_string(),
             body_text,
             body_text_fold,
@@ -263,9 +265,13 @@ pub fn list_notes(
         sql.push_str(&format!(" AND category = ?{}", params.len()));
     }
     if has_query {
-        params.push(format!("%{}%", fold_text(query.as_deref().unwrap().trim())));
+        // Suche durchsucht Titel UND Text (Spec: notes) — beide Falt-Spalten.
+        let like = format!("%{}%", fold_text(query.as_deref().unwrap().trim()));
+        params.push(like.clone());
+        params.push(like);
         sql.push_str(&format!(
-            " AND body_text_fold LIKE ?{} ESCAPE '\\'",
+            " AND (body_text_fold LIKE ?{} ESCAPE '\\' OR title_fold LIKE ?{} ESCAPE '\\')",
+            params.len() - 1,
             params.len()
         ));
     }
@@ -286,6 +292,43 @@ pub fn notes_list(
 ) -> Result<Vec<NoteSummary>, AppError> {
     let conn = db.0.lock().map_err(|_| AppError::Locked)?;
     list_notes(&conn, category, query)
+}
+
+/// Notiz-Zähler pro Kategorie für die Filter-Chips (Spec: notes —
+/// Kategorie-Zähler). Optional mit demselben Suchfilter wie die Liste,
+/// damit die Zähler zum sichtbaren Trefferstand passen.
+pub fn category_counts(
+    conn: &rusqlite::Connection,
+    query: Option<&str>,
+) -> Result<std::collections::HashMap<String, i64>, AppError> {
+    let has_query = query.map(|q| !q.trim().is_empty()).unwrap_or(false);
+    let mut sql = String::from("SELECT category, COUNT(*) FROM notes WHERE 1=1");
+    let mut params: Vec<String> = Vec::new();
+    if has_query {
+        let like = format!("%{}%", fold_text(query.unwrap().trim()));
+        params.push(like.clone());
+        params.push(like);
+        sql.push_str(
+            " AND (body_text_fold LIKE ?1 ESCAPE '\\' OR title_fold LIKE ?2 ESCAPE '\\')",
+        );
+    }
+    sql.push_str(" GROUP BY category");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows: Vec<(String, i64)> = stmt
+        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows.into_iter().collect())
+}
+
+#[tauri::command]
+pub fn notes_category_counts(
+    db: tauri::State<Db>,
+    query: Option<String>,
+) -> Result<std::collections::HashMap<String, i64>, AppError> {
+    let conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    category_counts(&conn, query.as_deref())
 }
 
 /// Liest eine Notiz (Volltext). Interne Funktion.
@@ -330,9 +373,10 @@ pub fn update_note(
     };
 
     let now = now_rfc3339();
+    let title_fold = fold_text(&title);
     conn.execute(
-        "UPDATE notes SET title = ?1, body_json = ?2, body_text = ?3, body_text_fold = ?4, category = ?5, updated_at = ?6 WHERE id = ?7",
-        params![title, body_json, body_text, body_text_fold, category.as_str(), now, id],
+        "UPDATE notes SET title = ?1, title_fold = ?2, body_json = ?3, body_text = ?4, body_text_fold = ?5, category = ?6, updated_at = ?7 WHERE id = ?8",
+        params![title, title_fold, body_json, body_text, body_text_fold, category.as_str(), now, id],
     )?;
     get_note(conn, id)
 }
@@ -548,5 +592,70 @@ mod tests {
         assert_eq!(search[0].title, "A");
         // Unbekannte Kategorie: Fehler, nicht stiller Leerfilter.
         assert!(list_notes(&conn, Some("Sonstiges".into()), None).is_err());
+    }
+
+    #[test]
+    fn search_matches_title_and_body() {
+        let db = test_db();
+        let conn = db.0.lock().unwrap();
+        create_note(
+            &conn,
+            NoteCreateInput {
+                title: "Grüße aus Psalm 37".into(),
+                body_json: doc("Geduld und Zuversicht"),
+                category: Category::Allgemein,
+                source_kind: None,
+            },
+        )
+        .unwrap();
+        // Titeltreffer mit Umlaut-Faltung („grusse" findet „Grüße").
+        let hits = list_notes(&conn, None, Some("grusse".into())).unwrap();
+        assert_eq!(hits.len(), 1);
+        // Texttreffer.
+        let hits = list_notes(&conn, None, Some("zuversicht".into())).unwrap();
+        assert_eq!(hits.len(), 1);
+        // Titel + Text together in one query.
+        let hits = list_notes(&conn, None, Some("psalm".into())).unwrap();
+        assert_eq!(hits.len(), 1);
+        // Kein Treffer → leer.
+        assert!(list_notes(&conn, None, Some("anaconda".into())).unwrap().is_empty());
+    }
+
+    #[test]
+    fn category_counts_per_category_and_query() {
+        let db = test_db();
+        let conn = db.0.lock().unwrap();
+        let mut kongress_id = String::new();
+        for (title, body, cat) in [
+            ("A", "Psalm 23", Category::Allgemein),
+            ("B", "Römer 8", Category::Allgemein),
+            ("C", "Psalm 1", Category::Kongress),
+        ] {
+            let created = create_note(
+                &conn,
+                NoteCreateInput {
+                    title: title.into(),
+                    body_json: doc(body),
+                    category: cat,
+                    source_kind: None,
+                },
+            )
+            .unwrap();
+            if cat == Category::Kongress {
+                kongress_id = created.id;
+            }
+        }
+        let counts = category_counts(&conn, None).unwrap();
+        assert_eq!(counts.get("Allgemein"), Some(&2));
+        assert_eq!(counts.get("Kongress"), Some(&1));
+        assert_eq!(counts.get("Arbeitsheft"), None);
+        // Suchfilter wirkt auf die Zähler (Titel UND Text).
+        let counts = category_counts(&conn, Some("psalm")).unwrap();
+        assert_eq!(counts.get("Allgemein"), Some(&1));
+        assert_eq!(counts.get("Kongress"), Some(&1));
+        // Nach Löschen aktualisieren sich die Zähler.
+        delete_note(&conn, &kongress_id).unwrap();
+        let counts = category_counts(&conn, None).unwrap();
+        assert_eq!(counts.get("Kongress"), None);
     }
 }

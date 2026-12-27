@@ -10,6 +10,7 @@ import sidebarNavSrc from "./SidebarNav.svelte?raw";
 import tabStripSrc from "./TabStrip.svelte?raw";
 import {
   backend,
+  cancelAutosave,
   closeCompactEditor,
   drafts,
   notes,
@@ -20,6 +21,7 @@ import {
   setSearchQuery,
   ui,
 } from "../lib/state.svelte";
+import { initSettings, resetSettings, setBool } from "../lib/settings.svelte";
 
 /** Setzt die Viewport-Breite und stößt ein Resize-Anlassung aus. */
 function setViewport(width: number): void {
@@ -31,10 +33,12 @@ function setViewport(width: number): void {
   window.dispatchEvent(new Event("resize"));
 }
 
-// app.css wird per fs gelesen: Vites CSS-Modul-Handling stummt ?raw-Importe
-// von CSS-Dateien im Test-Bundle auf leere Module ab. Vitest läuft stets vom
-// Projektroot aus, daher ist process.cwd() hier deterministisch.
+// app.css und editor.css werden per fs gelesen: Vites CSS-Modul-Handling
+// stummt ?raw-Importe von CSS-Dateien im Test-Bundle auf leere Module ab.
+// Vitest läuft stets vom Projektroot aus, daher ist process.cwd() hier
+// deterministisch.
 const appCss = readFileSync(resolve(process.cwd(), "src/app.css"), "utf-8");
+const editorCss = readFileSync(resolve(process.cwd(), "src/editor.css"), "utf-8");
 
 /** Liest den Deklarationsblock einer CSS-Regel aus einem Komponenten-Quelltext. */
 function cssRule(src: string, selector: string): string {
@@ -64,7 +68,7 @@ async function seedNote(title: string, body: string): Promise<string> {
   return note.id;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   // Modul-State zwischen Tests zurücksetzen.
   setActiveArea("notizen");
   setActiveCategory(null);
@@ -74,10 +78,19 @@ beforeEach(() => {
   closeCompactEditor(); // compactEditorOpen = false, isNewNote = false
   for (const key of Object.keys(drafts)) delete drafts[key];
   notes.splice(0, notes.length);
+  // Backend-Speicher (In-Memory-Stub) ebenfalls leeren, sonst sammeln sich
+  // über das File hinweg Notizen an (Zähl-Assertionen).
+  await backend.resetAll();
+  // Einstellungen frisch (Defaults), damit Tests den Autosave-Schalter
+  // gefahrlos umschalten können.
+  resetSettings();
+  localStorage.clear();
+  await initSettings();
 });
 
 afterEach(() => {
   cleanup();
+  cancelAutosave();
   setViewport(1440);
 });
 
@@ -154,6 +167,7 @@ describe("AppShell Layouts (Tasks 3.1–3.3)", () => {
   });
 
   it("legt eine neue Notiz an und migriert den Entwurf nach dem Speichern (Task 3.3)", async () => {
+    setBool("autosave", false);
     setViewport(1440);
     render(AppShell);
     await fireEvent.click(screen.getByTestId("new-note"));
@@ -163,19 +177,28 @@ describe("AppShell Layouts (Tasks 3.1–3.3)", () => {
     const title = screen.getByTestId("editor-title") as HTMLInputElement;
     title.value = "Erstentwurf";
     await fireEvent.input(title);
-    const body = screen.getByTestId("editor-body") as HTMLTextAreaElement;
-    body.value = "Inhalt der neuen Notiz";
-    await fireEvent.input(body);
+    // Inhalt über die Toolbar: fügt einen bibleQuote-Knoten ein.
+    await fireEvent.click(screen.getByTestId("insert-bible-quote"));
+    expect(screen.getByTestId("editor-body").textContent).toContain("Neue Bibelstelle");
     await fireEvent.click(screen.getByTestId("editor-save"));
 
-    // save() ist async: auf das Erscheinen in der Liste warten.
-    expect(await screen.findByText("Erstentwurf")).toBeTruthy();
-    expect(ui.isNewNote).toBe(false);
+    // save() ist async: auf das Erscheinen in der Liste warten. Die Brocken-
+    // krume (`<b>` im Editor-Header) zeigen denselben Titel deshalb nicht per
+    // Textabfrage, sondern die Listenkarte anhand der frisch vergebenen ID.
+    await vi.waitFor(() => {
+      expect(ui.isNewNote).toBe(false);
+      expect(ui.selectedNoteId).toBeTruthy();
+      expect(screen.getByTestId(`note-card-${ui.selectedNoteId}`)).toBeTruthy();
+    });
     const id = ui.selectedNoteId;
     expect(id).toBeTruthy();
-    expect(drafts[id!]).toEqual({
+    expect(drafts[id!]).toMatchObject({
       title: "Erstentwurf",
-      bodyText: "Inhalt der neuen Notiz",
+      // Caption ist Attribut des bibleQuote-Knotens — der Zitatabsatz ist
+      // noch leer, daher bleibt bodyText leer (Spiegel des Dokuments).
+      bodyText: "",
+      dirty: false,
+      loaded: true,
     });
     expect(drafts["neu"]).toBeUndefined();
   });
@@ -183,15 +206,20 @@ describe("AppShell Layouts (Tasks 3.1–3.3)", () => {
 
 describe("Zustandserhalt über Layoutwechsel (Task 3.5)", () => {
   it("behält ausgewählte Notiz und Entwurf beim Wechsel von expanded nach compact", async () => {
+    setBool("autosave", false);
     const id = await seedNote("Behalt mich", "Erster Inhalt");
     setViewport(1440);
     const { unmount } = render(AppShell);
     await fireEvent.click(screen.getByTestId(`note-card-${id}`));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("editor-body").textContent).toContain("Erster Inhalt");
+    });
 
-    // Entwurf tippen.
-    const body = screen.getByTestId("editor-body") as HTMLTextAreaElement;
-    body.value = "Mein Entwurf";
-    await fireEvent.input(body);
+    // Entwurf tippen (Titel).
+    const title = screen.getByTestId("editor-title") as HTMLInputElement;
+    title.value = "Behalt mich — Entwurf";
+    await fireEvent.input(title);
+    expect(drafts[id].dirty).toBe(true);
 
     // Auf Phone-Breite verkleinern — Komponente bleibt gemountet.
     setViewport(390);
@@ -203,8 +231,10 @@ describe("Zustandserhalt über Layoutwechsel (Task 3.5)", () => {
     // compactEditorOpen wurde durch die Auswahl gesetzt → Editor bleibt offen.
     const editor = screen.getByTestId("note-editor");
     expect(editor.getAttribute("data-note-id")).toBe(id);
-    const bodyAfter = screen.getByTestId("editor-body") as HTMLTextAreaElement;
-    expect(bodyAfter.value).toBe("Mein Entwurf");
+    const titleAfter = screen.getByTestId("editor-title") as HTMLInputElement;
+    expect(titleAfter.value).toBe("Behalt mich — Entwurf");
+    // Der ungespeicherte Entwurf überlebt den Layoutwechsel.
+    expect(drafts[id].dirty).toBe(true);
 
     unmount();
   });
@@ -212,12 +242,13 @@ describe("Zustandserhalt über Layoutwechsel (Task 3.5)", () => {
   it("behält aktive Kategorie beim Wechsel der Pane-Anordnung", async () => {
     setViewport(1440);
     render(AppShell);
-    const kongress = screen.getByRole("button", { name: "Kongress" });
+    // Chips tragen eine Zählmarke („Kongress 2“), daher Teiltreffer per Regex.
+    const kongress = screen.getByRole("button", { name: /Kongress/ });
     await fireEvent.click(kongress);
     setViewport(768);
     const chips = screen.getByTestId("cat-chips");
     const active = chips.querySelector(".chip.active");
-    expect(active?.textContent).toBe("Kongress");
+    expect(active?.textContent).toContain("Kongress");
   });
 
   it("merkt und stellt die Listen-Scrollposition beim Pane-Wechsel wieder her", async () => {
@@ -273,7 +304,171 @@ describe("Touch- und Typografie-Regeln (Task 3.4)", () => {
     expect(appCss).toContain("--font-size: 16px");
     expect(appCss).toContain("overflow-wrap: anywhere");
     expect(appCss).toMatch(/:focus-visible\s*\{[^}]*outline/);
-    // Task 4.4: Im Kompaktmodus bleibt der Notiztext niemals unter 16px.
-    expect(noteEditorSrc).toContain("max(16px, var(--content-font-size))");
+    // Task 4.4: Im Kompaktmodus bleibt der Notiztext niemals unter 16px
+    // (Regel liegt in editor.css, weil ProseMirror außerhalb des
+    // Svelte-Scopings rendert).
+    expect(editorCss).toContain("max(16px, var(--content-font-size))");
+    expect(editorCss).toMatch(/\.editor-pane\.compact\s+\.ProseMirror/);
+  });
+});
+
+describe("Löschen mit Bestätigung (Task 6.2)", () => {
+  it("erst nach Bestätigung löschen; Abbrechen behält die Notiz", async () => {
+    setViewport(1440);
+    const id = await seedNote("Löschkandidat", "Inhalt");
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId(`note-card-${id}`));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("editor-body").textContent).toContain("Inhalt");
+    });
+
+    // Löschen-Klick öffnet nur die Bestätigung — nichts verschwindet.
+    await fireEvent.click(screen.getByTestId("editor-delete"));
+    expect(screen.getByTestId("delete-dialog")).toBeTruthy();
+    expect(screen.getByTestId("delete-dialog-sub").textContent).toContain("Löschkandidat");
+    expect(notes.length).toBe(1);
+    expect(screen.getByTestId(`note-card-${id}`)).toBeTruthy();
+
+    // Abbrechen: Dialog zu, Notiz bleibt.
+    await fireEvent.click(screen.getByTestId("delete-cancel"));
+    expect(screen.queryByTestId("delete-dialog")).toBeNull();
+    expect(ui.deleteConfirmId).toBeNull();
+    expect(notes.length).toBe(1);
+
+    // Erneut öffnen und bestätigen: Notiz verschwindet, Editor wird leer.
+    await fireEvent.click(screen.getByTestId("editor-delete"));
+    await fireEvent.click(screen.getByTestId("delete-confirm"));
+    await vi.waitFor(() => {
+      expect(notes.length).toBe(0);
+    });
+    expect(screen.queryByTestId("delete-dialog")).toBeNull();
+    expect(ui.selectedNoteId).toBeNull();
+    expect(drafts[id]).toBeUndefined();
+    expect(screen.getByTestId("editor-empty")).toBeTruthy();
+  });
+
+  it("der Lösch-Klick in der Liste öffnet denselben Dialog", async () => {
+    setViewport(1440);
+    const id = await seedNote("Listen-Löschen", "Inhalt");
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId(`note-delete-${id}`));
+    expect(ui.deleteConfirmId).toBe(id);
+    expect(screen.getByTestId("delete-dialog")).toBeTruthy();
+    await fireEvent.click(screen.getByTestId("delete-cancel"));
+    expect(notes.length).toBe(1);
+  });
+});
+
+describe("Navigations-Guard (Task 6.3)", () => {
+  beforeEach(() => {
+    // Guard greift nur ohne Automatik-Speichern (sonst wird geflusht).
+    setBool("autosave", false);
+  });
+
+  it("fragt bei ungespeicherten Änderungen; Abbrechen bleibt stehen", async () => {
+    const a = await seedNote("Notiz A", "Inhalt A");
+    const b = await seedNote("Notiz B", "Inhalt B");
+    setViewport(1440);
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId(`note-card-${a}`));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("editor-body").textContent).toContain("Inhalt A");
+    });
+    const title = screen.getByTestId("editor-title") as HTMLInputElement;
+    title.value = "Notiz A — geändert";
+    await fireEvent.input(title);
+
+    // Wechsel zu B löst den Guard aus — Auswahl bleibt auf A.
+    await fireEvent.click(screen.getByTestId(`note-card-${b}`));
+    expect(screen.getByTestId("save-guard")).toBeTruthy();
+    expect(ui.selectedNoteId).toBe(a);
+    await fireEvent.click(screen.getByTestId("guard-cancel"));
+    expect(screen.queryByTestId("save-guard")).toBeNull();
+    expect(ui.selectedNoteId).toBe(a);
+    expect(drafts[a].dirty).toBe(true);
+  });
+
+  it("Verwerfen wechselt ohne zu speichern", async () => {
+    const a = await seedNote("Notiz A", "Inhalt A");
+    const b = await seedNote("Notiz B", "Inhalt B");
+    setViewport(1440);
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId(`note-card-${a}`));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("editor-body").textContent).toContain("Inhalt A");
+    });
+    const title = screen.getByTestId("editor-title") as HTMLInputElement;
+    title.value = "Notiz A — verworfen";
+    await fireEvent.input(title);
+
+    await fireEvent.click(screen.getByTestId(`note-card-${b}`));
+    await fireEvent.click(screen.getByTestId("guard-discard"));
+    expect(ui.selectedNoteId).toBe(b);
+    // Backend unverändert, Entwurf bleibt ungespeichert in memory.
+    const full = await backend.getNote(a);
+    expect(full.title).toBe("Notiz A");
+    expect(drafts[a].dirty).toBe(true);
+  });
+
+  it("Speichern sichert und wechselt erst danach", async () => {
+    const a = await seedNote("Notiz A", "Inhalt A");
+    const b = await seedNote("Notiz B", "Inhalt B");
+    setViewport(1440);
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId(`note-card-${a}`));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("editor-body").textContent).toContain("Inhalt A");
+    });
+    const title = screen.getByTestId("editor-title") as HTMLInputElement;
+    title.value = "Notiz A — gesichert";
+    await fireEvent.input(title);
+
+    await fireEvent.click(screen.getByTestId(`note-card-${b}`));
+    await fireEvent.click(screen.getByTestId("guard-save"));
+    await vi.waitFor(() => {
+      expect(ui.selectedNoteId).toBe(b);
+    });
+    const full = await backend.getNote(a);
+    expect(full.title).toBe("Notiz A — gesichert");
+    expect(drafts[a].dirty).toBe(false);
+    expect(screen.queryByTestId("save-guard")).toBeNull();
+  });
+
+  it("schützt den Zurück-Button im Einzelpane und speichert vorher", async () => {
+    setViewport(390);
+    const id = await seedNote("Einzelpane", "Inhalt");
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId(`note-card-${id}`));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("editor-body").textContent).toContain("Inhalt");
+    });
+    const title = screen.getByTestId("editor-title") as HTMLInputElement;
+    title.value = "Einzelpane — geändert";
+    await fireEvent.input(title);
+
+    await fireEvent.click(screen.getByTestId("editor-back"));
+    expect(screen.getByTestId("save-guard")).toBeTruthy();
+    expect(screen.getByTestId("note-editor")).toBeTruthy(); // bleibt offen
+    await fireEvent.click(screen.getByTestId("guard-save"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("note-list")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("note-editor")).toBeNull();
+    const full = await backend.getNote(id);
+    expect(full.title).toBe("Einzelpane — geändert");
+  });
+
+  it("ohne Änderungen wird sofort navigiert (kein Dialog)", async () => {
+    const a = await seedNote("Notiz A", "Inhalt A");
+    const b = await seedNote("Notiz B", "Inhalt B");
+    setViewport(1440);
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId(`note-card-${a}`));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("editor-body").textContent).toContain("Inhalt A");
+    });
+    await fireEvent.click(screen.getByTestId(`note-card-${b}`));
+    expect(screen.queryByTestId("save-guard")).toBeNull();
+    expect(ui.selectedNoteId).toBe(b);
   });
 });

@@ -3,8 +3,10 @@
   import {
     ui,
     notes,
-    selectNote,
-    startNewNote,
+    categoryCounts,
+    requestSelectNote,
+    requestNewNote,
+    requestDeleteNote,
     refreshNotes,
     setActiveCategory,
     setSearchQuery,
@@ -13,6 +15,16 @@
 
   const categories: (Category | null)[] = [null, "Allgemein", "Arbeitsheft", "Kongress"];
   const label = (c: Category | null) => c ?? "Alle";
+
+  /** Anzahl je Chip; „Alle“ ist die Summe der Kategorien. */
+  function countFor(c: Category | null): number {
+    if (c === null) {
+      return categories
+        .slice(1)
+        .reduce((sum, k) => sum + (categoryCounts[k as Category] ?? 0), 0);
+    }
+    return categoryCounts[c] ?? 0;
+  }
 
   function chooseCategory(c: Category | null): void {
     setActiveCategory(c);
@@ -45,7 +57,7 @@
       class="icon-btn new-note"
       aria-label="Neue Notiz"
       data-testid="new-note"
-      onclick={() => startNewNote()}
+      onclick={() => requestNewNote()}
     >
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
     </button>
@@ -74,7 +86,7 @@
         aria-pressed={ui.activeCategory === cat}
         onclick={() => chooseCategory(cat)}
       >
-        {label(cat)}
+        {label(cat)} <span class="chip-count">{countFor(cat)}</span>
       </button>
     {/each}
   </div>
@@ -91,11 +103,20 @@
             type="button"
             class="note-card-hit"
             data-testid={`note-card-${note.id}`}
-            onclick={() => selectNote(note.id)}
+            onclick={() => requestSelectNote(note.id)}
           >
             <span class="note-card-title">{note.title}</span>
             <span class="note-card-snippet">{note.snippet}</span>
             <span class="mini-chip">{note.category}</span>
+          </button>
+          <button
+            type="button"
+            class="note-delete"
+            aria-label={`Notiz „${note.title}“ löschen`}
+            data-testid={`note-delete-${note.id}`}
+            onclick={() => requestDeleteNote(note.id)}
+          >
+            <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13" /><path d="M10 11v6M14 11v6" /></svg>
           </button>
         </article>
       {/each}
@@ -180,6 +201,11 @@
     background: var(--accent);
     color: var(--on-accent);
   }
+  .chip-count {
+    font-weight: 600;
+    opacity: 0.75;
+    margin-left: 3px;
+  }
   .list-scroll {
     flex: 1;
     overflow-y: auto;
@@ -193,6 +219,7 @@
     font-size: 13.5px;
   }
   .note-card {
+    position: relative;
     border: 1px solid transparent;
     border-radius: 14px;
     margin-bottom: 6px;
@@ -205,10 +232,41 @@
     width: 100%;
     text-align: left;
     padding: 11px 12px;
+    padding-right: 48px;
     display: flex;
     flex-direction: column;
     gap: 5px;
     border-radius: 14px;
+  }
+  .note-delete {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    color: var(--faint);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .note-card:hover .note-delete,
+  .note-card:focus-within .note-delete,
+  .note-delete:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .note-delete:hover {
+    color: var(--danger);
+    background: var(--panel-3);
+  }
+  /* Auf Touch-Geräten ohne Hover ist der Button immer erreichbar. */
+  @media (hover: none) {
+    .note-delete {
+      opacity: 1;
+      pointer-events: auto;
+    }
   }
   .note-card-title {
     font-size: 13.5px;

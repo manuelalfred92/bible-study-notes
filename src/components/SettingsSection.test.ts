@@ -14,6 +14,7 @@ import NoteEditorPane from "./NoteEditorPane.svelte";
 import SettingsSection from "./SettingsSection.svelte";
 import {
   backend,
+  cancelAutosave,
   closeCompactEditor,
   draftFor,
   drafts,
@@ -26,6 +27,7 @@ import {
   setIsNewNote,
   ui,
 } from "../lib/state.svelte";
+import { docJSONFromText } from "../lib/richtext";
 import {
   initSettings,
   resetSettings,
@@ -105,6 +107,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  cancelAutosave(); // Keine hängenden Debounce-Timer über Tests hinweg.
   setViewport(1440);
   setUpdatesAdapter(null);
 });
@@ -139,7 +142,12 @@ describe("Navigation und Struktur (Tasks 5.1, 5.2)", () => {
     setViewport(1440);
     const id = await seedNote("Beibehalten", "Inhalt");
     selectNote(id);
-    draftFor(id).bodyText = "Mein Entwurf";
+    // Entwurf bereits geladen und geändert (Titel + Rich-Text-Dokument).
+    const draft = draftFor(id);
+    draft.bodyText = "Mein Entwurf";
+    draft.bodyJson = docJSONFromText("Mein Entwurf");
+    draft.loaded = true;
+    draft.dirty = true;
     setActiveArea("einstellungen");
     render(AppShell);
     expect(screen.getByTestId("settings-section")).toBeTruthy();
@@ -147,8 +155,9 @@ describe("Navigation und Struktur (Tasks 5.1, 5.2)", () => {
     expect(ui.activeArea).toBe("notizen");
     expect(ui.selectedNoteId).toBe(id);
     expect(drafts[id].bodyText).toBe("Mein Entwurf");
-    const body = screen.getByTestId("editor-body") as HTMLTextAreaElement;
-    expect(body.value).toBe("Mein Entwurf");
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("editor-body").textContent).toContain("Mein Entwurf");
+    });
   });
 
   it("springt aus der Suche auf die Zielseite und markiert die Zeile", async () => {
@@ -268,6 +277,7 @@ describe("Sofortige Wirkung und Persistenz (Tasks 5.3, 5.4)", () => {
   it("Standardkategorie gilt für neue Notizen", async () => {
     setViewport(1440);
     setSetting("defaultCategory", "Kongress");
+    setBool("autosave", false); // Explizites Speichern: Button sichtbar.
     setIsNewNote(true);
     render(NoteEditorPane);
     const title = screen.getByTestId("editor-title") as HTMLInputElement;
@@ -288,12 +298,12 @@ describe("Sofortige Wirkung und Persistenz (Tasks 5.3, 5.4)", () => {
     render(NoteEditorPane);
     // Entwurf wurde aus dem Backend gefüllt — dann editing.
     await vi.waitFor(() => {
-      expect((screen.getByTestId("editor-body") as HTMLTextAreaElement).value).toBe("Inhalt");
+      expect(screen.getByTestId("editor-body").textContent).toContain("Inhalt");
     });
     expect(screen.queryByTestId("editor-unsaved")).toBeNull();
-    const body = screen.getByTestId("editor-body") as HTMLTextAreaElement;
-    body.value = "Geändert";
-    await fireEvent.input(body);
+    const title = screen.getByTestId("editor-title") as HTMLInputElement;
+    title.value = "Hinweis — geändert";
+    await fireEvent.input(title);
     const hint = screen.getByTestId("editor-unsaved");
     expect(hint.getAttribute("role")).toBe("status");
     await fireEvent.click(screen.getByTestId("editor-save"));
@@ -309,11 +319,11 @@ describe("Sofortige Wirkung und Persistenz (Tasks 5.3, 5.4)", () => {
     expect(settings.autosave).toBe(true);
     render(NoteEditorPane);
     await vi.waitFor(() => {
-      expect((screen.getByTestId("editor-body") as HTMLTextAreaElement).value).toBe("Inhalt");
+      expect(screen.getByTestId("editor-body").textContent).toContain("Inhalt");
     });
-    const body = screen.getByTestId("editor-body") as HTMLTextAreaElement;
-    body.value = "Geändert";
-    await fireEvent.input(body);
+    const title = screen.getByTestId("editor-title") as HTMLInputElement;
+    title.value = "Ohne Hinweis — geändert";
+    await fireEvent.input(title);
     expect(screen.queryByTestId("editor-unsaved")).toBeNull();
   });
 

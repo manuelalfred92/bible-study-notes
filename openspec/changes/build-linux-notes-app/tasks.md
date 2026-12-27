@@ -43,11 +43,11 @@
 
 ## 6. Rich-text notes and editor
 
-- [ ] 6.1 Integrate a ProseMirror-based WYSIWYG editor storing `body_json` and derived `body_text` with toolbar actions for bold, italic, underline, headings, bulleted and numbered lists, and quotes, reflecting active formatting state; verify tests apply formatting, render it formatted, persist it, and show active toolbar controls
-- [ ] 6.2 Build the note list with title, snippet, category badge, category counts/filter, note search, empty states, selected highlighting, create action, and delete confirmation; verify tests cover create/edit/delete, search body text, category counts, filter behavior, and empty states
-- [ ] 6.3 Implement autosave with debounce and explicit-save mode: dirty indicator, save button or `Ctrl+S`/`Cmd+S`, navigation/closing guard with save/discard/cancel; verify tests cover automatic persistence, explicit save, unsaved prompt, and no data loss on layout change
-- [ ] 6.4 Implement the structured `bibleQuote` node with reference, translation (`NWT`), and style attributes rendered as caption plus editable quote content; verify tests insert, edit text inside, delete the quote, and check the caption survives editing without raw markup
-- [ ] 6.5 Implement the note selection toolbar for mouse, touch handles, and keyboard selection with `Kopieren` and a disabled-by-setting extension slot for external search; verify tests show the toolbar on selection, copy text, hide on collapse/outside tap, and hide completely when `Auswahl-Werkzeugleiste` is off
+- [x] 6.1 Integrate a ProseMirror-based WYSIWYG editor storing `body_json` and derived `body_text` with toolbar actions for bold, italic, underline, headings, bulleted and numbered lists, and quotes, reflecting active formatting state; verify tests apply formatting, render it formatted, persist it, and show active toolbar controls
+- [x] 6.2 Build the note list with title, snippet, category badge, category counts/filter, note search, empty states, selected highlighting, create action, and delete confirmation; verify tests cover create/edit/delete, search body text, category counts, filter behavior, and empty states
+- [x] 6.3 Implement autosave with debounce and explicit-save mode: dirty indicator, save button or `Ctrl+S`/`Cmd+S`, navigation/closing guard with save/discard/cancel; verify tests cover automatic persistence, explicit save, unsaved prompt, and no data loss on layout change
+- [x] 6.4 Implement the structured `bibleQuote` node with reference, translation (`NWT`), and style attributes rendered as caption plus editable quote content; verify tests insert, edit text inside, delete the quote, and check the caption survives editing without raw markup
+- [x] 6.5 Implement the note selection toolbar for mouse, touch handles, and keyboard selection with `Kopieren` and a disabled-by-setting extension slot for external search; verify tests show the toolbar on selection, copy text, hide on collapse/outside tap, and hide completely when `Auswahl-Werkzeugleiste` is off
 
 ## 7. German Bible reference engine, typo suggestions, and picker
 

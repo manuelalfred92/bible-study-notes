@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use rusqlite::Connection;
 
 /// Aktueller Schema-Stand; neue Migrationen erhöhen die Zahl um 1.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS notes (
@@ -80,16 +80,42 @@ impl Db {
 
 /// Wendet alle ausstehenden Migrationen an. Idempotent und transaktional.
 pub fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
-    let version: i32 = conn.pragma_query_value(None, "user_version", |row| {
+    let mut version: i32 = conn.pragma_query_value(None, "user_version", |row| {
         row.get(0)
     })?;
     if version < 1 {
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA_V1)?;
+        // Nur auf 1 setzen: danach läuft die v2-Migration ganz normal an,
+        // damit frische Datenbanken denselben Weg wie Altbestände nehmen.
+        tx.execute("PRAGMA user_version = 1", [])?;
+        tx.commit()?;
+        version = 1;
+    }
+    if version < 2 {
+        // v2: `title_fold` — die Suche durchsuchtTitel UND Text (Spec: notes).
+        // Das Falten (NFD, ß→ss) macht Rust; SQLite hat kein Äquivalent.
+        let tx = conn.transaction()?;
+        tx.execute(
+            "ALTER TABLE notes ADD COLUMN title_fold TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+        let mut stmt = tx.prepare("SELECT id, title FROM notes")?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .filter_map(Result::ok)
+            .collect();
+        drop(stmt);
+        for (id, title) in rows {
+            let folded = crate::notes::fold_text(&title);
+            tx.execute(
+                "UPDATE notes SET title_fold = ?1 WHERE id = ?2",
+                rusqlite::params![folded, id],
+            )?;
+        }
         tx.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), [])?;
         tx.commit()?;
     }
-    // Zukünftige Migrationen: `if version < 2 { … }` usw.
     Ok(())
 }
 
@@ -153,6 +179,40 @@ mod tests {
                 })
                 .unwrap();
             assert_eq!(title, "Test");
+            let version: i32 = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn migration_v2_backfills_title_fold() {
+        let path = temp_db_path("v2-backfill");
+        let _ = std::fs::remove_file(&path);
+        {
+            // Altbestand simulieren: v1-Schema ohne title_fold, Version 1.
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute(
+                "INSERT INTO notes (id, title, body_json, body_text, body_text_fold, category, source_kind, created_at, updated_at)
+                 VALUES ('old1', 'Grüße ß', '{}', 'x', 'x', 'Allgemein', 'manual', 't', 't')",
+                [],
+            )
+            .unwrap();
+        }
+        {
+            let db = Db::open(&path).unwrap();
+            let conn = db.0.lock().unwrap();
+            let fold: String = conn
+                .query_row("SELECT title_fold FROM notes WHERE id='old1'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            // „Grüße ß" → ß→ss, Umlaut fällt, Kleinschreibung: "grusse ss".
+            assert_eq!(fold, "grusse ss");
             let version: i32 = conn
                 .pragma_query_value(None, "user_version", |row| row.get(0))
                 .unwrap();

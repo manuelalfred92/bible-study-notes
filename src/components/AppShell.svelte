@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ui, closeCompactEditor } from "../lib/state.svelte";
+  import { ui, requestCloseCompactEditor } from "../lib/state.svelte";
   import { currentLayout, watchLayout } from "../lib/layout.svelte";
   import SidebarNav from "./SidebarNav.svelte";
   import TabStrip from "./TabStrip.svelte";
@@ -9,6 +9,8 @@
   import NoteEditorPane from "./NoteEditorPane.svelte";
   import AreaPlaceholder from "./AreaPlaceholder.svelte";
   import SettingsSection from "./SettingsSection.svelte";
+  import SaveGuardDialog from "./SaveGuardDialog.svelte";
+  import DeleteNoteDialog from "./DeleteNoteDialog.svelte";
 
   // Layout wird bei Resize/Orientierung neu berechnet (Task 3.1/3.5).
   onMount(() => watchLayout());
@@ -44,7 +46,7 @@
   {#if ui.activeArea === "notizen"}
     {#if layout === "compact"}
       {#if ui.compactEditorOpen}
-        <NoteEditorPane compact={true} onBack={closeCompactEditor} />
+        <NoteEditorPane compact={true} onBack={requestCloseCompactEditor} />
       {:else}
         <NoteListPane />
       {/if}
@@ -57,6 +59,10 @@
   {:else}
     <AreaPlaceholder title={ui.activeArea} hint={areaHints[ui.activeArea] ?? ""} />
   {/if}
+
+  <!-- Globale Dialoge: Navigations-Guard und Lösch-Bestätigung (Task 6.2/6.3). -->
+  <SaveGuardDialog />
+  <DeleteNoteDialog />
 </div>
 
 <style>

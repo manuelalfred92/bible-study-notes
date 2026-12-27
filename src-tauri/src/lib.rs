@@ -56,6 +56,7 @@ pub fn run() {
             notes::notes_get,
             notes::notes_update,
             notes::notes_delete,
+            notes::notes_category_counts,
             settings::settings_get,
             settings::settings_set,
             data::data_reset_all,

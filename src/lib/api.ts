@@ -114,6 +114,13 @@ export function notesDelete(id: string): Promise<void> {
   return invoke("notes_delete", { id });
 }
 
+/** Notiz-Zähler pro Kategorie für die Filter-Chips (Task 6.2). */
+export function notesCategoryCounts(
+  query: string | null,
+): Promise<Partial<Record<Category, number>>> {
+  return invoke("notes_category_counts", { query });
+}
+
 export function dataResetAll(): Promise<void> {
   return invoke("data_reset_all");
 }
@@ -143,38 +150,38 @@ export const tauriBackend: Backend = {
   async getNote(id) {
     return notesGet(id);
   },
-  async createNote({ title, category, bodyText }) {
-    // Browser-Entwurf (bodyText) → ProseMirror-Doc-Hülle; der echte
-    // Rich-Text-Editor (Aufgabenpaket 6) liefert bodyJson direkt.
-    const bodyJson = {
-      type: "doc",
-      content: bodyText
-        ? [{ type: "paragraph", content: [{ type: "text", text: bodyText }] }]
-        : [],
-    };
-    return notesCreate({ title, bodyJson, category });
+  async createNote({ title, category, bodyText, bodyJson }) {
+    // Rich-Text-Editor (Task 6) liefert bodyJson direkt; der Klartext-
+    // Fallback (Import/Paste) wird in eine Doc-Hülle gewickelt.
+    return notesCreate({ title, bodyJson: bodyJson ?? docShell(bodyText), category });
   },
   async updateNote(id, input) {
     const bodyJson =
-      input.bodyText === undefined
-        ? undefined
-        : {
-            type: "doc",
-            content: input.bodyText
-              ? [
-                  {
-                    type: "paragraph",
-                    content: [{ type: "text", text: input.bodyText }],
-                  },
-                ]
-              : [],
-          };
-    return notesUpdate(id, { title: input.title, bodyJson });
+      input.bodyJson ??
+      (input.bodyText === undefined ? undefined : docShell(input.bodyText));
+    return notesUpdate(id, {
+      title: input.title,
+      bodyJson,
+      category: input.category,
+    });
   },
   async deleteNote(id) {
     return notesDelete(id);
+  },
+  async categoryCounts(query) {
+    return notesCategoryCounts(query);
   },
   async resetAll() {
     return dataResetAll();
   },
 };
+
+/** Klartext → minimale ProseMirror-Doc-JSON (Ein-Paragraph-Hülle). */
+function docShell(bodyText: string): unknown {
+  return {
+    type: "doc",
+    content: bodyText
+      ? [{ type: "paragraph", content: [{ type: "text", text: bodyText }] }]
+      : [],
+  };
+}

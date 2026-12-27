@@ -1,0 +1,248 @@
+/* Globale Stile für den Rich-Text-Editor (Task 6.1/6.4/6.5).
+   ProseMirror erzeugt DOM außerhalb von Svelte-Scoping — daher global.
+   Optik orientiert sich an docs/mockups (common.css: quote-block, tool-btn). */
+
+/* --- Editierfläche -------------------------------------------------------- */
+.ProseMirror {
+  outline: none;
+  min-height: 40vh;
+  font-family: var(--content-font-family);
+  font-size: var(--content-font-size);
+  line-height: var(--content-line-height);
+  color: var(--text);
+  caret-color: var(--accent);
+}
+.ProseMirror p {
+  margin: 0 0 0.75em;
+}
+.ProseMirror h1,
+.ProseMirror h2,
+.ProseMirror h3 {
+  letter-spacing: -0.02em;
+  color: var(--text);
+  margin: 0.9em 0 0.4em;
+}
+.ProseMirror h1 {
+  font-size: 1.5em;
+  font-weight: 800;
+}
+.ProseMirror h2 {
+  font-size: 1.25em;
+  font-weight: 750;
+}
+.ProseMirror h3 {
+  font-size: 1.1em;
+  font-weight: 700;
+}
+.ProseMirror ul,
+.ProseMirror ol {
+  margin: 0 0 0.75em;
+  padding-left: 1.4em;
+}
+.ProseMirror li > ul,
+.ProseMirror li > ol {
+  margin-bottom: 0;
+}
+.ProseMirror blockquote {
+  margin: 0 0 0.75em;
+  padding: 2px 0 2px 14px;
+  border-left: 3px solid var(--line-strong);
+  color: var(--muted);
+}
+
+/** Platzhalter: nur wenn das Dokument komplett leer ist (Klasse am Wrapper).
+   Der Text kommt aus der --ph-Variable (Prop `placeholder` am Wrapper). */
+.editor-mount.is-empty .ProseMirror > p:only-child::before {
+  content: var(--ph, "Notiztext …");
+  color: var(--faint);
+  pointer-events: none;
+}
+
+/* Kompakt-Layout: Notiztext niemals unter 16px (Task 4.4). */
+.editor-pane.compact .ProseMirror {
+  font-size: max(16px, var(--content-font-size));
+}
+
+/* --- Structured quote (bibleQuote, Task 6.4) ------------------------------ */
+.ProseMirror .quote-block {
+  margin: 0 0 0.9em;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-soft-2);
+}
+.ProseMirror .quote-ref {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--accent-dark);
+  margin-bottom: 4px;
+  user-select: none;
+}
+.ProseMirror .quote-block p {
+  margin: 0;
+  font-size: 0.95em;
+  line-height: 1.62;
+  color: var(--text);
+  font-style: italic;
+}
+.ProseMirror .quote-block p::before {
+  content: "„";
+}
+.ProseMirror .quote-block p::after {
+  content: "“";
+}
+
+/* --- Formatierungs-Werkzeugleiste (Task 6.1) ------------------------------
+   Desktop/Medium (Mockup common.css `.toolbar`): eigenständige, abgerundete
+   Leiste über dem Text. Phone (Mockup `.phone-toolbar`): volle Leiste unten
+   im Editor-Pane (sticky am Scroll-Boden). */
+.editor-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 5px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  margin-bottom: 20px;
+  flex: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.editor-toolbar::-webkit-scrollbar {
+  display: none;
+}
+.editor-toolbar .tool-btn {
+  height: 30px;
+  min-width: 30px;
+  padding: 0 7px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  flex: none;
+}
+.editor-toolbar .tool-btn:hover {
+  background: var(--panel-3);
+  color: var(--text);
+}
+.editor-toolbar .tool-btn.active {
+  background: var(--panel);
+  color: var(--accent-dark);
+  box-shadow: var(--shadow-soft);
+}
+.dark .editor-toolbar .tool-btn.active {
+  background: var(--panel-3);
+  color: var(--accent-dark);
+}
+.editor-toolbar .tool-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.editor-toolbar .tool-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--line-strong);
+  margin: 0 5px;
+  flex: none;
+}
+.editor-toolbar .ico {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.editor-toolbar .tool-quote {
+  font-family: Georgia, serif;
+  font-size: 14px;
+}
+/* „Bibelstelle einfügen“: Text wie im Mockup dezent rechts (Desktop),
+   unten (Phone) als Haupt-Button mit Kurzlabel. */
+.editor-toolbar .insert-bible {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+}
+.editor-toolbar .insert-label-full {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--faint);
+  white-space: nowrap;
+}
+/* Phone-Variante (Mockup phone-editor.html `.phone-toolbar`). */
+.editor-root.toolbar-bottom .editor-toolbar {
+  height: 46px;
+  padding: 0 10px;
+  background: var(--panel);
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  margin-bottom: 0;
+}
+.editor-root.toolbar-bottom .tool-btn {
+  min-width: 34px;
+  height: 34px;
+  border-radius: 9px;
+}
+.editor-root.toolbar-bottom .insert-bible {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: 10px;
+  height: 34px;
+  padding: 0 11px;
+  box-shadow: var(--accent-shadow);
+  font-size: 12.5px;
+}
+.editor-root.toolbar-bottom .insert-bible:hover {
+  background: var(--accent-dark);
+  color: var(--on-accent);
+}
+.editor-root.toolbar-bottom .insert-label-full {
+  color: inherit;
+}
+
+/* --- Auswahl-Werkzeugleiste (Task 6.5) ------------------------------------ */
+.selection-toolbar {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+}
+.selection-toolbar button {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.selection-toolbar button:hover {
+  background: var(--panel-2);
+}
+.selection-toolbar button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
