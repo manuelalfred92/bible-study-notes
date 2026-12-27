@@ -1,0 +1,64 @@
+//! Bible Study Notes — Rust-Kern.
+//!
+//! Local-first: SQLite-Speicher, typisierte Einstellungen, Notizen-CRUD,
+//! Referenz-Engine, Import und Updates. Kein Netzwerkzugriff außer dem
+//! optionalen GitHub-Update-Check und dem Browser-Übergabe-Link-out der
+//! externen Suche. Keine gebündelten JW-Inhalte.
+
+mod data;
+mod db;
+mod model;
+mod notes;
+mod settings;
+
+use tauri::Manager;
+use thiserror::Error;
+
+pub use db::Db;
+
+/// App-Fehler; serialisiert als UI-tauglicher deutscher Text.
+#[derive(Debug, Error)]
+pub enum AppError {
+    #[error("Eintrag nicht gefunden: {0}")]
+    NotFound(String),
+    #[error("Ungültige Eingabe: {0}")]
+    InvalidInput(String),
+    #[error("Unbekannte Einstellung: {0}")]
+    UnknownSetting(String),
+    #[error("Datenbank ist gesperrt")]
+    Locked,
+    #[error("Datenbankfehler: {0}")]
+    Db(#[from] rusqlite::Error),
+    #[error("Dateifehler: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+impl serde::Serialize for AppError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            let db = Db::open(&dir.join("bible-study-notes.db"))?;
+            app.manage(db);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            notes::notes_create,
+            notes::notes_list,
+            notes::notes_get,
+            notes::notes_update,
+            notes::notes_delete,
+            settings::settings_get,
+            settings::settings_set,
+            data::data_reset_all,
+        ])
+        .run(tauri::generate_context!())
+        .expect("Fehler beim Starten der App");
+}

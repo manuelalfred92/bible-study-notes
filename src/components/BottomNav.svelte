@@ -1,0 +1,38 @@
+<script lang="ts">
+  import NavItems from "./NavItems.svelte";
+</script>
+
+<!-- Untere Navigationsleiste für compact-Layout (<600px), Task 3.2.
+     Zielgrößen >= 44×44 px (Task 3.4). -->
+<nav class="bottom-nav" aria-label="Hauptnavigation" data-testid="bottom-nav">
+  <NavItems />
+</nav>
+
+<style>
+  .bottom-nav {
+    grid-area: nav;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+    display: flex;
+    align-items: stretch;
+    justify-content: space-around;
+    padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
+    flex: none;
+  }
+  :global(.nav-item) {
+    min-width: 44px;
+    min-height: 44px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 4px 8px;
+    border-radius: 12px;
+    color: var(--faint);
+    font-size: 11px;
+    font-weight: 650;
+  }
+  :global(.nav-item.active) {
+    color: var(--accent-dark);
+  }
+</style>

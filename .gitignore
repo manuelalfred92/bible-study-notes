@@ -1,0 +1,38 @@
+# Node / Frontend
+node_modules/
+dist/
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# Machine-local build toolchain config (see scripts/setup-linux-deps.sh)
+src-tauri/.cargo/config.toml
+
+# User-supplied publication files and local data — never commit these
+/Examples/
+# Lokale UI-Mockups (Design-Referenz, nicht Quellcode)
+/docs/
+*.epub
+*.jwpub
+*.rtf
+*.rtf.zip
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+bible.db*
+
+# Generated updater signing keys — private keys only in GitHub secrets
+*.key
+*.key.pub
+updater-signing*
+
+# Temporary test files
+/tmp-test/
+*.tmp
+
+# OS noise
+.DS_Store
+Thumbs.db

@@ -1,0 +1,175 @@
+//! SQLite-Initialisierung mit versionierten Migrationen (`PRAGMA user_version`).
+//! Die Datenbank liegt im App-Datenverzeichnis; es werden keine Inhalte
+//! gebündelt — die lokale Bibel entsteht erst durch den NWT-Import.
+
+use std::path::Path;
+use std::sync::Mutex;
+use rusqlite::Connection;
+
+/// Aktueller Schema-Stand; neue Migrationen erhöhen die Zahl um 1.
+pub const SCHEMA_VERSION: i32 = 1;
+
+const SCHEMA_V1: &str = r#"
+CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    body_json TEXT NOT NULL,
+    body_text TEXT NOT NULL,
+    body_text_fold TEXT NOT NULL,
+    category TEXT NOT NULL CHECK (category IN ('Allgemein', 'Arbeitsheft', 'Kongress')),
+    source_kind TEXT NOT NULL DEFAULT 'manual'
+        CHECK (source_kind IN ('manual', 'paste', 'workbook')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notes_category ON notes(category);
+CREATE INDEX IF NOT EXISTS idx_notes_updated_at ON notes(updated_at);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bible_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS bible_verses (
+    book INTEGER NOT NULL,
+    chapter INTEGER NOT NULL,
+    verse INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    text_fold TEXT NOT NULL,
+    PRIMARY KEY (book, chapter, verse)
+);
+CREATE INDEX IF NOT EXISTS idx_bible_verses_fold ON bible_verses(text_fold);
+
+CREATE TABLE IF NOT EXISTS reading_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    book INTEGER,
+    chapter INTEGER,
+    verse INTEGER,
+    updated_at TEXT
+);
+"#;
+
+pub struct Db(pub Mutex<Connection>);
+
+impl Db {
+    /// Öffnet (oder legt) die Datenbank unter `path` und migriert sie.
+    pub fn open(path: &Path) -> rusqlite::Result<Self> {
+        let conn = Connection::open(path)?;
+        Self::init(conn)
+    }
+
+    /// Nur für Tests: Datenbank im Speicher ohne Datei.
+    pub fn open_in_memory() -> rusqlite::Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        Self::init(conn)
+    }
+
+    fn init(conn: Connection) -> rusqlite::Result<Self> {
+        let mut conn = conn;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        migrate(&mut conn)?;
+        Ok(Db(Mutex::new(conn)))
+    }
+}
+
+/// Wendet alle ausstehenden Migrationen an. Idempotent und transaktional.
+pub fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
+    let version: i32 = conn.pragma_query_value(None, "user_version", |row| {
+        row.get(0)
+    })?;
+    if version < 1 {
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V1)?;
+        tx.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), [])?;
+        tx.commit()?;
+    }
+    // Zukünftige Migrationen: `if version < 2 { … }` usw.
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::params;
+
+    fn temp_db_path(name: &str) -> std::path::PathBuf {
+        let mut path = std::env::temp_dir();
+        path.push(format!("bns-db-test-{}-{}.db", name, std::process::id()));
+        path
+    }
+
+    #[test]
+    fn fresh_db_has_all_tables_and_version() {
+        let db = Db::open_in_memory().unwrap();
+        let conn = db.0.lock().unwrap();
+        for table in [
+            "notes",
+            "settings",
+            "bible_meta",
+            "bible_verses",
+            "reading_state",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    params![table],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "Tabelle {table} fehlt");
+        }
+        let version: i32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn reopen_preserves_data_and_version() {
+        let path = temp_db_path("reopen");
+        let _ = std::fs::remove_file(&path);
+        {
+            let db = Db::open(&path).unwrap();
+            let conn = db.0.lock().unwrap();
+            conn.execute(
+                "INSERT INTO notes (id, title, body_json, body_text, body_text_fold, category, source_kind, created_at, updated_at)
+                 VALUES ('n1', 'Test', '{\"type\":\"doc\"}', 'Test', 'test', 'Allgemein', 'manual', 't', 't')",
+                [],
+            )
+            .unwrap();
+        } // Verbindung schließen
+        {
+            let db = Db::open(&path).unwrap();
+            let conn = db.0.lock().unwrap();
+            let title: String = conn
+                .query_row("SELECT title FROM notes WHERE id='n1'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(title, "Test");
+            let version: i32 = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn migrate_is_idempotent() {
+        let db = Db::open_in_memory().unwrap();
+        let mut conn = db.0.lock().unwrap();
+        migrate(&mut conn).unwrap();
+        migrate(&mut conn).unwrap();
+        let version: i32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+}
