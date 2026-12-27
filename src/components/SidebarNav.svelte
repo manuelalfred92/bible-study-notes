@@ -39,7 +39,7 @@
     height: 38px;
     border-radius: 12px;
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
     display: grid;
     place-items: center;
     flex: none;

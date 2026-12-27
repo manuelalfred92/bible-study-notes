@@ -134,8 +134,8 @@
   }
   .new-note {
     background: var(--accent);
-    color: #fff;
-    box-shadow: 0 3px 10px rgba(47, 107, 79, 0.22);
+    color: var(--on-accent);
+    box-shadow: var(--accent-shadow);
   }
   .search-box {
     margin: 4px 14px 10px;
@@ -178,7 +178,7 @@
   }
   .chip.active {
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
   }
   .list-scroll {
     flex: 1;

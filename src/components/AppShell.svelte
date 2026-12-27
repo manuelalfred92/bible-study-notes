@@ -8,6 +8,7 @@
   import NoteListPane from "./NoteListPane.svelte";
   import NoteEditorPane from "./NoteEditorPane.svelte";
   import AreaPlaceholder from "./AreaPlaceholder.svelte";
+  import AppearanceSection from "./AppearanceSection.svelte";
 
   // Layout wird bei Resize/Orientierung neu berechnet (Task 3.1/3.5).
   onMount(() => watchLayout());
@@ -17,7 +18,6 @@
   const areaHints: Record<string, string> = {
     bibel: "Die lokale Bibel-Datenbank entsteht durch Import einer selbst bereitgestellten Datei.",
     import: "Import von Arbeitsheft-Dateien und Text-Einfügen folgen hier.",
-    einstellungen: "Darstellung, Bibelstellen, Notizen & Editor und mehr folgen hier.",
   };
 </script>
 
@@ -52,6 +52,8 @@
       <NoteListPane />
       <NoteEditorPane />
     {/if}
+  {:else if ui.activeArea === "einstellungen"}
+    <AppearanceSection />
   {:else}
     <AreaPlaceholder title={ui.activeArea} hint={areaHints[ui.activeArea] ?? ""} />
   {/if}

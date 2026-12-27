@@ -75,7 +75,7 @@
 </script>
 
 <section
-  class="editor-pane"
+  class={["editor-pane", compact && "compact"]}
   aria-label="Notiz-Editor"
   data-testid="note-editor"
   data-note-id={ui.selectedNoteId ?? ""}
@@ -181,7 +181,8 @@
     padding: 0 16px;
     border-radius: 12px;
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
+    box-shadow: var(--accent-shadow);
     font-weight: 650;
     font-size: 13.5px;
   }
@@ -215,11 +216,16 @@
     border: 0;
     background: none;
     color: var(--text);
-    font: inherit;
+    font-family: var(--content-font-family);
+    font-size: var(--content-font-size);
+    line-height: var(--content-line-height);
     min-height: 40vh;
     resize: none;
     width: 100%;
-    line-height: 1.65;
+  }
+  /* Kompakt-Layout: Notiztext niemals unter 16px (Task 4.4). */
+  .editor-pane.compact .note-body {
+    font-size: max(16px, var(--content-font-size));
   }
   .save-error {
     color: var(--danger);

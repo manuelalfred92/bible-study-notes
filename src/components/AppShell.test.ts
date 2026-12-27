@@ -123,9 +123,9 @@ describe("AppShell Layouts (Tasks 3.1–3.3)", () => {
     await fireEvent.click(einstellungen);
     expect(ui.activeArea).toBe("einstellungen");
     expect(einstellungen.getAttribute("aria-current")).toBe("page");
-    // Notiz-Pane weichen dem Bereichs-Platzhalter.
+    // Notiz-Pane weichen dem Darstellungsbereich (Task 4).
     expect(screen.queryByTestId("note-list")).toBeNull();
-    expect(screen.getByText("einstellungen")).toBeTruthy();
+    expect(screen.getByTestId("appearance-section")).toBeTruthy();
   });
 
   it("öffnet im compact-Layout den Editor mit Zurück-Steuerung (Task 3.3)", async () => {
@@ -273,5 +273,7 @@ describe("Touch- und Typografie-Regeln (Task 3.4)", () => {
     expect(appCss).toContain("--font-size: 16px");
     expect(appCss).toContain("overflow-wrap: anywhere");
     expect(appCss).toMatch(/:focus-visible\s*\{[^}]*outline/);
+    // Task 4.4: Im Kompaktmodus bleibt der Notiztext niemals unter 16px.
+    expect(noteEditorSrc).toContain("max(16px, var(--content-font-size))");
   });
 });
