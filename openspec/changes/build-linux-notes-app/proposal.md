@@ -2,31 +2,39 @@
 
 ## Why
 
-German-speaking Bible students need a private, offline notes app that recognizes Bible references while typing and shows the German New World Translation (NWT) text immediately. Study material such as the meeting workbook and convention program must be importable into notes without shipping or redistributing any JW content. The first deliverable is a testable Linux desktop AppImage; the app is distributed as free software on GitHub and keeps itself up to date.
+German-speaking Bible students need a private, offline notes app that supports rich-text notes, recognizes Bible references while typing, and shows the German New World Translation (NWT) text immediately. Study material such as the meeting workbook and convention program must be importable into notes without shipping or redistributing any JW content. A dedicated Bible reading area lets users read and navigate the locally imported NWT without opening a note. The first deliverable is a testable Linux desktop AppImage; the app is distributed as free software on GitHub and keeps itself up to date.
 
 ## What Changes
 
-- Bootstrap a new cross-platform-ready desktop codebase with **Tauri 2 (Rust core) and Svelte + TypeScript UI**, targeting a Linux x64 **AppImage** first.
-- Store notes and categories locally in SQLite: `Allgemein`, `Arbeitsheft`, `Kongress`.
-- Require the user to import the German NWT (`nwt_X.epub`) manually on first run; convert it on-device into a local Bible database.
-- Detect German Bible references in note text (e.g. `Joh 3,16`, `Johannes 3:16`, `1. Mose 1:1`, `Psalm 23`, ranges and lists) and show a reading card with the NWT verse text.
-- Support manual EPUB import for the meeting workbook (`MWB`) as editable notes.
-- Provide plain-text paste as the universal fallback for publications without EPUB (e.g. convention program `CA`); reference detection also works on pasted text.
-- Export and import user data via a versioned `.bnotes` backup and Markdown export; raw imported EPUB source files and the local Bible database are excluded from exports.
-- Ship no JW content in the repository, build artifacts, tests, or releases; ignore `Examples/` locally and use only synthetic test fixtures.
-- Design an adaptive, touch-friendly UI from the start for **desktop, tablet, and mobile** viewport classes (three-pane desktop, two-pane tablet, single-pane phone navigation), even though the first packaged target is Linux desktop.
+- Bootstrap a cross-platform-ready desktop codebase with **Tauri 2 (Rust core) and Svelte 5 + TypeScript UI**, targeting a Linux x64 **AppImage** first.
+- Store rich-text notes, categories, settings, reading state, and the local Bible in SQLite: `Allgemein`, `Arbeitsheft`, `Kongress`.
+- Require the user to import the German NWT (`nwt_X.epub`) manually on first run; validate and preview it before converting it on-device into a local Bible database.
+- Provide WYSIWYG rich-text notes (bold, italic, underline, lists, links/references, quote blocks) and text selection actions including copy and an optional external Google search on jw.org.
+- Recognize German Bible references in note text (e.g. `Joh 3,16`, `Johannes 3:16`, `1. Mose 1:1`, `Psalm 23`, ranges and lists), offer inline tip suggestions for small book-name typos without auto-correcting, and provide a guided picker: type three or more letters, choose a book when ambiguous (or continue directly on a unique match), choose a chapter from a number grid, then tap or drag-select verses to insert the reference and optionally the verse text as a quote.
+- Make recognized references in notes clickable/tappable to open the matching NWT text in a phone popup/bottom sheet or a tablet-landscape/desktop reading sidebar, configurable in Settings.
+- Provide a dedicated **Bibel** area with book/chapter navigation, continue-reading, local search, chapter reading, and verse selection with “In Notiz einfügen”.
+- Support light, dark, and system themes plus six classic color schemes and a custom accent color picker, applied across all layouts and components.
+- Support manual EPUB import for the meeting workbook (`MWB`) with a preview and selectable weekly sections, creating editable `Arbeitsheft` notes; plain-text paste remains the fallback for publications without EPUB.
+- Add a Settings area covering Darstellung, Bibelstellen, Notizen & Editor, Import, Updates, Daten & Datenschutz, and Über, including opt-in external search settings.
+- Export and import user data via a versioned `.bnotes` backup and Markdown; raw imported EPUB source files and the local Bible database are excluded from exports.
+- Ship no JW content in the repository, build artifacts, tests, mockups, or releases; ignore `Examples/` locally and use only synthetic test fixtures.
+- Design an adaptive, touch-friendly UI for **desktop, tablet, and phone** viewport classes, even though the first packaged target is Linux desktop.
 - Publish Linux builds through GitHub Releases and add signed auto-updates via the Tauri updater (automatic update check, user-confirmed install and restart).
 
 ## Capabilities
 
 ### New Capabilities
 
-- `notes`: Create, edit, delete, and locally persist notes with categories.
-- `bible-lookup`: Recognize German Bible references in notes and display the matching NWT text from the locally imported Bible.
-- `content-import`: Manually import NWT and MWB EPUB files and paste plain text into notes without leaving the device.
-- `content-policy`: Keep JW content out of the repository and release artifacts; restrict content intake to explicit user actions, store data locally, and keep exports free of imported JW source texts.
+- `notes`: Create, edit, delete, search, and locally persist rich-text notes with categories, inline references, quote blocks, and selection actions.
+- `bible-lookup`: Recognize German Bible references and typo suggestions, guide reference selection, insert references/quotes, and display matching NWT text in configured popup/sidebar reading surfaces.
+- `bible-reader`: Read and navigate the locally imported NWT in a dedicated Bible area with continue-reading, search, chapter view, and verse actions.
+- `appearance`: Light/dark/system themes, classic color schemes, custom accent colors, and typography settings applied consistently across the app.
+- `external-search`: Optional selected-text Google search on `jw.org` opened only in the system browser after explicit user action, with settings and privacy disclosures.
+- `settings`: A grouped, persistent, searchable settings area for appearance, Bible behavior, editor, import, data, and updates.
+- `content-import`: Manually import NWT and MWB EPUB files with previews and paste plain text into notes without leaving the device.
+- `content-policy`: Keep JW content out of the repository and release artifacts; restrict content intake to explicit user actions, store data locally, keep exports free of imported JW source texts, and keep external search link-out only.
 - `data-transfer`: Export and import user data via `.bnotes` backups and Markdown, with versioning and merge/replace behavior.
-- `adaptive-layout`: Responsive, touch-friendly layouts for phone, tablet, and desktop viewports, including touch targets, orientation/resize behavior, and mobile editor behavior.
+- `adaptive-layout`: Responsive, touch-friendly layouts for phone, tablet, and desktop viewports, including navigation, reading surface placement, touch targets, keyboard behavior, and editor behavior.
 - `auto-update`: Build Linux AppImage releases on GitHub and update installed apps from signed GitHub Releases.
 
 ### Modified Capabilities
@@ -35,7 +43,8 @@ None; this is a greenfield project.
 
 ## Impact
 
-- New repository layout: Tauri/Rust backend, Svelte/TypeScript frontend, Rust build-time/conversion CLI, OpenSpec specs, and GitHub Actions workflow.
-- New dependencies: Tauri 2 and updater plugins, Rust crates for SQLite, ZIP/XML parsing, and regex/Unicode normalization, Svelte tooling, and Playwright/Vitest or equivalent as needed.
+- New repository layout: Tauri/Rust backend, Svelte/TypeScript frontend, Rust reference/parser library, rich-text editor, and GitHub Actions workflow.
+- New dependencies: Tauri 2 and opener/updater/dialog/fs/process plugins, SQLite, ZIP/XML parsing, regex/Unicode normalization, a ProseMirror-based rich-text editor for Svelte, and test tooling.
 - Requires GitHub repository releases and signing secrets for the updater; no JW media or texts are committed or published.
-- Out of scope for this change: Windows, macOS, Android, and iOS packaging; mobile store deployment; JWPUB and RTF parsers; automatic downloads from jw.org; runtime LLM features; cloud sync.
+- External search is an opt-in link-out only: the app does not fetch, parse, cache, or embed Google/jw.org results or pages.
+- Out of scope for this change: Windows, macOS, Android, and iOS packaging; mobile store deployment; JWPUB and RTF parsers; automatic downloads from jw.org; embedded browser/webview; runtime LLM features; cloud sync.
