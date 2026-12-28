@@ -873,8 +873,19 @@ pub fn nwt_import_commit(
 // MWB (Arbeitsheft): Parser, Vorschau, Commit
 // ---------------------------------------------------------------------------
 
-/// Wochen-Erkennung aus Dateiname oder Überschrift („Woche 3", „week 12").
-fn detect_week(doc: &Document, path: &str) -> Option<(usize, String)> {
+/// Was ein Dokument über seine Wochen-Natur aussagt: entweder eine
+/// explizite Nummer („Woche 12", `week3.xhtml`) oder eine Datums-Range
+/// („4.–10. Januar"). Letztere haben keine Nummer; ihre ID ergibt sich
+/// aus der Dokumentreihenfolge im Spine.
+enum WeekMarker {
+    Numbered { number: usize, title: String },
+    DateRange { title: String },
+}
+
+/// Wochen-Erkennung aus Dateiname oder Überschrift („Woche 3", „week 12")
+/// oder aus einer Datums-Range-Überschrift („4.-10. Januar",
+/// „29. März–4. April").
+fn detect_week(doc: &Document, path: &str) -> Option<WeekMarker> {
     // Dateiname: week3 / woche-12 / kw_5.
     let stem = file_stem(path).to_ascii_lowercase();
     for prefix in ["week", "woche", "kw"] {
@@ -886,12 +897,18 @@ fn detect_week(doc: &Document, path: &str) -> Option<(usize, String)> {
                 .collect();
             if !digits.is_empty() {
                 if let Ok(n) = digits.parse::<usize>() {
-                    return Some((n, format!("Woche {n}")));
+                    return Some(WeekMarker::Numbered {
+                        number: n,
+                        title: format!("Woche {n}"),
+                    });
                 }
             }
         }
     }
-    // Überschrift: erstes title/h1/h2 mit Wochen-Nummer.
+    // Überschrift: erstes title/h1/h2 mit Wochen-Nummer oder Datums-Range.
+    // Die Dokumentreihenfolge setzt <title> vor <h1>, daher bekommen
+    // Range-Wochen den sauber geschriebenen Titel („4.-10. Januar")
+    // statt der Versalien-Überschrift („4.-10. JANUAR").
     for node in doc.descendants() {
         if !node.is_element() {
             continue;
@@ -899,11 +916,37 @@ fn detect_week(doc: &Document, path: &str) -> Option<(usize, String)> {
         if matches!(node.tag_name().name(), "title" | "h1" | "h2") {
             let text = element_text(node);
             if let Some(n) = week_number_from_text(&text) {
-                return Some((n, format!("Woche {n}")));
+                return Some(WeekMarker::Numbered {
+                    number: n,
+                    title: format!("Woche {n}"),
+                });
+            }
+            if is_date_range_week(&text) {
+                return Some(WeekMarker::DateRange { title: text });
             }
         }
     }
     None
+}
+
+/// Deutsche Monatsnamen (kleingeschrieben) für die Range-Erkennung.
+const MONTHS_DE: [&str; 12] = [
+    "januar", "februar", "märz", "april", "mai", "juni", "juli", "august",
+    "september", "oktober", "november", "dezember",
+];
+
+/// Wahr für Überschriften wie „4.-10. Januar" oder „29. März–4. April"
+/// (auch Versalien wie „22.-28. FEBRUAR"): der Text beginnt mit einer
+/// Ziffer und enthält einen Monatsnamen. Einleitungs-Seiten
+/// („Arbeitsheft, Januar–Februar 2027") und Sonderseiten beginnen nicht
+/// mit einer Ziffer und werden daher nicht als Woche gewertet.
+fn is_date_range_week(text: &str) -> bool {
+    let trimmed = text.trim();
+    if !trimmed.starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    MONTHS_DE.iter().any(|m| lower.contains(m))
 }
 
 /// Zieht die Wochen-Nummer aus einem Text („Woche 12", „week 3:", „KW 7").
@@ -1011,6 +1054,9 @@ fn collect_body_lines(node: roxmltree::Node, out: &mut Vec<String>) {
 /// `-extracted.xhtml`-Seiten werden ignoriert (Task 10.4).
 fn parse_mwb(structure: &EpubStructure) -> Result<Vec<StagedWeek>, AppError> {
     let mut weeks: Vec<StagedWeek> = Vec::new();
+    // Laufende Nummer für Range-Wochen (ohne explizite Nummer);
+    // Dokumentreihenfolge = Lesereihenfolge = Wochenreihenfolge.
+    let mut date_range_seq = 0usize;
     for doc_entry in &structure.spine {
         let lower_path = doc_entry.path.to_ascii_lowercase();
         if lower_path.contains("-extracted") {
@@ -1025,10 +1071,21 @@ fn parse_mwb(structure: &EpubStructure) -> Result<Vec<StagedWeek>, AppError> {
         let doc = Document::parse(&doc_entry.text).map_err(|e| {
             invalid(format!("{} ist kein gültiges XHTML: {e}", doc_entry.path))
         })?;
-        let Some((week_id, fallback_title)) = detect_week(&doc, &doc_entry.path) else {
+        let Some(marker) = detect_week(&doc, &doc_entry.path) else {
             continue;
         };
-        let title = heading_title(&doc).unwrap_or(fallback_title);
+        // Range-Wochen behalten ihren Titel aus der Überschrift (gemischte
+        // Schreibweise); nummerierte Wochen dürfen eine ausführlichere
+        // h1/h2-Überschrift bekommen.
+        let (week_id, title) = match marker {
+            WeekMarker::Numbered { number, title } => {
+                (number, heading_title(&doc).unwrap_or(title))
+            }
+            WeekMarker::DateRange { title } => {
+                date_range_seq += 1;
+                (date_range_seq, title)
+            }
+        };
         let body = document_body_text(&doc);
         weeks.push(StagedWeek {
             week_id,
@@ -1520,6 +1577,91 @@ mod tests {
         assert_eq!(preview.weeks[0].week_id, 1);
         assert_eq!(preview.weeks[1].week_id, 3);
         assert!(preview.weeks[0].title.contains("Woche 1"));
+    }
+
+    /// Synthetische EPUB-Seite mit eigenem Dokumenttitel (Range-Wochen
+    /// tragen ihre Range im `<title>`).
+    fn xhtml_titled(title: &str, body: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>{title}</title></head><body>{body}</body></html>"#
+        )
+    }
+
+    /// Synthetisches Arbeitsheft in Kapitel-Struktur mit Datums-Range-
+    /// Überschriften (ohne „Woche N"): Einleitung und Sonderseite werden
+    /// nicht als Woche gewertet, monatsübergreifende Range ohne Leerzeichen
+    /// und `-extracted`-Seiten korrekt behandelt. Nur generische Daten —
+    /// keine Publikationsinhalte.
+    fn mwb_date_range_epub() -> Vec<u8> {
+        let intro = xhtml_titled(
+            "Arbeitsheft, Juni–Juli 2027",
+            r#"<h1>Arbeitsheft, Juni–Juli 2027</h1><p>Einleitung ohne Range.</p>"#,
+        );
+        let week_a = xhtml_titled(
+            "3.-9. Juni",
+            r#"<h1>3.-9. JUNI</h1><p>Erster Abschnitt.</p><p>Zweiter Abschnitt.</p>"#,
+        );
+        let week_b = xhtml_titled(
+            "28. Juni–4. Juli",
+            r#"<h1>28. JUNI–4. JULI</h1><p>Nur ein Absatz.</p>"#,
+        );
+        let special = xhtml_titled(
+            "Programm für eine Sonderveranstaltung",
+            r#"<h1>Programm für eine Sonderveranstaltung</h1><p>Keine Range im Titel.</p>"#,
+        );
+        let extracted = xhtml_titled(
+            "3.-9. Juni",
+            r#"<h1>3.-9. JUNI</h1><p>Ableite-Seite, muss ignoriert werden.</p>"#,
+        );
+        build_epub(&[
+            ("META-INF/container.xml", &container_xml("OEBPS/content.opf")),
+            (
+                "OEBPS/content.opf",
+                // Kapitel-Dateinamen wie bei echten Arbeitsheften: keine
+                // „week/woche/kw"-Präfixe, die Erkennung läuft über die
+                // Überschrift.
+                &opf_xml(&[
+                    ("intro", "202706080.xhtml", "application/xhtml+xml"),
+                    ("a", "202706081.xhtml", "application/xhtml+xml"),
+                    ("b", "202706082.xhtml", "application/xhtml+xml"),
+                    ("special", "202706083.xhtml", "application/xhtml+xml"),
+                    ("ex", "202706081-extracted.xhtml", "application/xhtml+xml"),
+                ]),
+            ),
+            ("OEBPS/202706080.xhtml", &intro),
+            ("OEBPS/202706081.xhtml", &week_a),
+            ("OEBPS/202706082.xhtml", &week_b),
+            ("OEBPS/202706083.xhtml", &special),
+            ("OEBPS/202706081-extracted.xhtml", &extracted),
+        ])
+    }
+
+    #[test]
+    fn mwb_detects_date_range_weeks() {
+        let preview = mwb_preview_core(&mwb_date_range_epub()).unwrap();
+        // Einleitung + Sonderseite haben keine Range; extracted ignoriert.
+        // IDs laufen über die Dokumentreihenfolge, Titel stehen in
+        // gemischter Schreibweise aus dem <title> (nicht Versalien).
+        assert_eq!(preview.week_count, 2);
+        assert_eq!(preview.weeks[0].week_id, 1);
+        assert_eq!(preview.weeks[0].title, "3.-9. Juni");
+        assert_eq!(preview.weeks[1].week_id, 2);
+        assert_eq!(preview.weeks[1].title, "28. Juni–4. Juli");
+    }
+
+    #[test]
+    fn date_range_detection_boundaries() {
+        // Positiv: Range mit Bindestrich, mit Gedankenstrich, in Versalien.
+        assert!(is_date_range_week("4.-10. Januar"));
+        assert!(is_date_range_week("29. März–4. April"));
+        assert!(is_date_range_week("22.-28. FEBRUAR"));
+        // Negativ: Monatsnamen nur im Fließtext-Titel, Sonderseite,
+        // Nummerntext ohne Range.
+        assert!(!is_date_range_week("Arbeitsheft, Januar–Februar 2027"));
+        assert!(!is_date_range_week("Programm für eine Sonderveranstaltung 2027"));
+        assert!(!is_date_range_week("Woche 3 — Gideon"));
+        assert!(!is_date_range_week("Test"));
     }
 
     #[test]
