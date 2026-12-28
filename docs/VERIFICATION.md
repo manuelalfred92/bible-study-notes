@@ -112,10 +112,48 @@ Nutzerdaten**:
   Aufnahme — keine getrackten `Examples/`-Dateien, keine generierten Artefakte
   (AppImage liegt unter `target/`, ist gitignored).
 
+## Nachtrag: Visuelle Nachprüfung der Darstellung unter Xvfb
+
+Nach der obigen Aufnahme gelang die **fensterspezifische Bildfestellung**
+(`import -window <id>`) plus **XTEST-Eingaben** (Maus/Tastatur via
+`FakeInput`). Damit ließ sich die laufende App endlich echt pixelig prüfen —
+die bereits in 13.2 beschriebene Einschränkung (einfarbige Root-Fenster-
+Screenshots) war eine Fehlinterpretation: Das Root-Fenster bleibt leer, das
+App-Fenster selbst enthält aber korrekte Pixels.
+
+**Methode:** Extrahiertes AppRun unter `Xvfb :99` (1440×1100), Fenster an
+(0,0) verankert (sonst versetzen Root- und Fensterkoordinaten bei
+Zentrierung), Klicks/Tasten via XTEST, Capture pro Fenster; Hell/Dunkel
+vorgesetzt per `themeMode` in der Settings-DB. Nur synthetische Testnotiz,
+keine Publikationsinhalte, kein Netzwerk, keine echten Nutzerdaten.
+
+**Geprüfte Darstellung** (Screenshot-Sichtung, beide Modi):
+
+| Ansicht / Layout | Hell | Dunkel |
+| --- | --- | --- |
+| Notizen-Liste, expanded 1280 (Sidebar-Navi, 3 Spalten) | ✓ | ✓ |
+| Notizen-Liste, medium 768 (Tab-Strip, 2 Spalten) | ✓ | — |
+| Notizen-Liste, kompakt 390 (Bottom-Bar, 1 Spalte) | ✓ | — |
+| Editor 1280 (Toolbar, Titel, Kategorie, Statuszeile) | ✓ (leer) | ✓ (leer) |
+| Editor kompakt 390 (Toolbar + Bottom-Bar, Zurück-Pfeil) | — | ✓ |
+| Einstellungen 1280 (Gruppen, Hell/Dunkel/System, 6 Schemata, Typografie) | ✓ | ✓ |
+
+**Damit visuell bestätigt:** 3.1 (Breakpoints 390/768/1280 rendern),
+3.2 (Bottom-Bar / Tab-Strip / Sidebar-Navi je Layout), 3.3 (1/2/3-Spalten),
+4.5 teilweise (Kernansichten in Hell **und** Dunkel, drei Breiten). Der
+Fokus-Ring (3.4) ist als grüne Umrandung auf fokussierten Bedienelementen
+sichtlich.
+
+**Headless nicht erreichbar — verbleibende User-Schritte:** Lesepopup/-
+seitenleiste (benötigt importierte Bibel-DB), Akzent-Farbwähler,
+Selection-Toolbar (erfordert Textauswahl), Suchergebnisse (erfordert Notizen),
+Dialoge; sowie echtes Touch-, Keyboard- und Softkeyboard-Verhalten (3.4/3.6).
+
 ## Bewusst offene User-Schritte
 
-- **3.4 / 3.6 / 4.5:** manuelle Keyboard-/Touch- und Sichtprüfung auf echtem
-  Gerät bzw. Browser (bewusst nicht abgehakt).
+- **3.4 / 3.6 / 4.5:** Die Kern-Darstellung ist nun headless pixelgeprüft
+  (Nachtrag oben). Verbleiben: echte Touch-/Keyboard-/Softkeyboard-Checks und
+  die nicht headless erreichbaren Masken (Lesefläche, Farbwähler,
+  Selection-Toolbar, Suche, Dialoge) auf echtem Gerät bzw. Browser — bewusst
+  nicht abgehakt.
 - **GitHub-Secrets setzen + Release-Run erneut ausführen** (`docs/RELEASE.md`).
-- **Sichtprüfung der Darstellung** auf dem Desktop (Doppelklick auf das
-  AppImage; die App startet dort mit echter GPU-Darstellung).
