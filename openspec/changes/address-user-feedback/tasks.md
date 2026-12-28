@@ -47,5 +47,5 @@
 
 ## 9. Absicherung
 
-- [ ] 9.1 Gesamtsuite: `npx vitest run`, `cargo test`, `svelte-check`, `check:content`, `check:version` grün; kein Homoglyph in neuem deutschen Text
+- [x] 9.1 Gesamtsuite: `npx vitest run`, `cargo test`, `svelte-check`, `check:content`, `check:version` grün; kein Homoglyph in neuem deutschen Text
 - [ ] 9.2 Manuelle Prüfung auf echtem Gerät (Hell/Dunkel, 390/768/1024+, Hover, Drag) und Bestätigung durch Nutzer; GitHub-Issues #1–#11 je nach Erledigung schließen
