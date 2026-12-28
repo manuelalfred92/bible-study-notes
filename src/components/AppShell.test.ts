@@ -340,6 +340,15 @@ describe("Touch- und Typografie-Regeln (Task 3.4)", () => {
     expectDeclarations(noteListSrc, ".icon-btn", ["width: 30px", "height: 30px"]);
     expectDeclarations(noteListSrc, ".cat-trigger", ["width: 100%", "height: 44px"]);
     expectDeclarations(noteListSrc, ".cat-option", ["height: 44px"]);
+    // Task 5.1: Hover-Zustand der Notizkarten im Button-Stil (hell + dunkel).
+    expectDeclarations(noteListSrc, ".note-card:hover", [
+      "background: var(--panel-3)",
+      "border-color: var(--line)",
+    ]);
+    expectDeclarations(noteListSrc, ".note-card.active:hover", [
+      "background: var(--accent-soft)",
+      "border-color: var(--line-strong)",
+    ]);
     expectDeclarations(noteEditorSrc, ".icon-btn", ["width: 30px", "height: 30px"]);
     expectDeclarations(noteEditorSrc, ".btn-save", ["height: 28px"]);
     expectDeclarations(sidebarNavSrc, ".nav-item", ["height: 44px"]);

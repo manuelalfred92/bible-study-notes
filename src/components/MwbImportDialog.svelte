@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
    * MWB-Import-Dialog (Task 10.4, OpenSpec content-import): listet die
-   * erkannten Wochen mit Kontrollfeld (alle vorausgewählt) und editierbarem
+   * erkannten Wochen mit Kontrollfeld (alle vorausgewählt), einem
+   * „Alle auswählen/abwählen"-Schalter (Task 6.1) und editierbarem
    * Notiztitel. „Importieren" legt für jede ausgewählte Woche eine
    * bearbeitbare „Arbeitsheft"-Notiz an (ein Transakt). Bei deaktivierter
    * Vorschau-Einstellung zeigt derselbe Dialog die Kompakt-Bestätigung mit
@@ -38,6 +39,16 @@
   function toggleWeek(weekId: number, checked: boolean): void {
     const row = importFlow.mwbWeeks.find((w) => w.weekId === weekId);
     if (row) row.checked = checked;
+  }
+
+  /** Task 6.1: alle Wochen auf einmal an-/abwählen; Zähler läuft mit. */
+  const allSelected = $derived(
+    importFlow.mwbWeeks.length > 0 && selectedCount === importFlow.mwbWeeks.length,
+  );
+
+  function toggleAllWeeks(): void {
+    const target = !allSelected;
+    for (const week of importFlow.mwbWeeks) week.checked = target;
   }
 
   function setWeekTitle(weekId: number, title: string): void {
@@ -83,6 +94,17 @@
             Arbeitsheft-EPUB · {totalWeeks} {weekWord}
           </p>
         {:else}
+          <div class="week-toolbar">
+            <button
+              type="button"
+              class="select-all-btn"
+              data-testid="mwb-toggle-all"
+              aria-pressed={allSelected}
+              onclick={toggleAllWeeks}
+            >
+              {allSelected ? "Alle abwählen" : "Alle auswählen"}
+            </button>
+          </div>
           <div class="week-list" data-testid="mwb-week-list">
             {#each importFlow.mwbWeeks as week (week.weekId)}
               <div class="week-row" data-testid={`mwb-week-row-${week.weekId}`}>
@@ -219,6 +241,25 @@
     padding: 16px 22px;
     display: grid;
     gap: 12px;
+  }
+  .week-toolbar {
+    display: flex;
+    justify-content: flex-end;
+  }
+  .select-all-btn {
+    border: 1px solid var(--line-strong);
+    background: var(--panel);
+    color: var(--muted);
+    border-radius: 9px;
+    padding: 5px 12px;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 650;
+    cursor: pointer;
+  }
+  .select-all-btn:hover {
+    background: var(--panel-3);
+    color: var(--text);
   }
   .week-list {
     display: grid;

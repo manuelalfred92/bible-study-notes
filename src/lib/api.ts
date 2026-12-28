@@ -527,6 +527,57 @@ export async function mwbImportCommit(
 }
 
 // ---------------------------------------------------------------------------
+// Generischer EPUB-Import (Task 6.2/6.3, OpenSpec content-import): beliebige
+// eigene EPUBs, ein Dokument je Inhaltsdokument, Formatierung erhalten.
+// ---------------------------------------------------------------------------
+
+/** Ein Dokument der generischen Vorschau (spiegelt Rust `GenericDocPreview`). */
+export interface GenericDocPreview {
+  docId: number;
+  title: string;
+}
+
+/** Vorschau des generischen EPUB-Imports (spiegelt Rust `GenericPreview`). */
+export interface GenericPreview {
+  previewId: string;
+  docCount: number;
+  docs: GenericDocPreview[];
+}
+
+/** Ergebnis des generischen Commits (spiegelt Rust `GenericCommitResult`). */
+export interface GenericCommitResult {
+  noteCount: number;
+}
+
+const DESKTOP_ONLY_GENERIC =
+  "Der EPUB-Import ist nur in der Desktop-App verfügbar.";
+
+/** Parst ein beliebiges EPUB und erkennt die Inhaltsdokumente (ohne
+ * Schreibvorgänge). */
+export async function genericImportPreview(path: string): Promise<GenericPreview> {
+  if (!(await isTauri())) throw new Error(DESKTOP_ONLY_GENERIC);
+  return invoke("generic_import_preview", { path });
+}
+
+/**
+ * Legt für die ausgewählten Dokumente je eine Notiz an (ein Transakt) und
+ * wendet die gewählten Tags an. Rust `GenericDocCommit` nutzt snake_case-
+ * Felder (kein `rename_all`) — die Umstellung passiert hier.
+ */
+export async function genericImportCommit(
+  previewId: string,
+  docs: GenericDocPreview[],
+  tagIds: string[],
+): Promise<GenericCommitResult> {
+  if (!(await isTauri())) throw new Error(DESKTOP_ONLY_GENERIC);
+  return invoke("generic_import_commit", {
+    previewId,
+    docs: docs.map((d) => ({ doc_id: d.docId, title: d.title })),
+    tagIds,
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Daten-Transfer: .bnotes-Sicherung und Markdown-Export (Task-Gruppe 11,
 // OpenSpec data-transfer)
 // ---------------------------------------------------------------------------

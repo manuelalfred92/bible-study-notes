@@ -43,6 +43,22 @@ afterEach(() => {
   cleanup();
 });
 
+describe("Werkzeugleiste: Einfügen-Icon (Task 4.3)", () => {
+  it("zeigt ein Plus-Icon mit deutschem Label „Bibelstelle einfügen“", async () => {
+    render(RichTextEditor, { props: { value: docWithText("Text") } });
+    await waitMounted();
+    const btn = screen.getByTestId("insert-bible-quote");
+    expect(btn.getAttribute("aria-label")).toBe("Bibelstelle einfügen");
+    expect(btn.getAttribute("title")).toBe("Bibelstelle einfügen");
+    // Plus-Glyphe: zwei orthogonale Linien (kein Buch-Symbol mehr).
+    const paths = Array.from(btn.querySelectorAll("svg path")).map((p) =>
+      p.getAttribute("d"),
+    );
+    expect(paths).toContain("M12 5v14M5 12h14");
+    expect(btn.textContent).toContain("Bibelstelle einfügen");
+  });
+});
+
 describe("Inline-Markierung erkannter Bibelstellen (7.6)", () => {
   it("markiert Referenzen und trägt Buch-/Positions-Attribute", async () => {
     render(RichTextEditor, {

@@ -92,6 +92,8 @@ pub fn run() {
             epub::nwt_import_commit,
             epub::mwb_import_preview,
             epub::mwb_import_commit,
+            epub::generic_import_preview,
+            epub::generic_import_commit,
             backup::backup_export,
             backup::backup_import_preview,
             backup::backup_import_commit,

@@ -17,15 +17,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import ImportArea from "./ImportArea.svelte";
 import { open } from "@tauri-apps/plugin-dialog";
-import { backend, notes, refreshNotes } from "../lib/state.svelte";
+import { backend, notes, refreshNotes, refreshTags } from "../lib/state.svelte";
 import { resetSettings, setBool } from "../lib/settings.svelte";
 import { resetAppStatus } from "../lib/status.svelte";
 import { importFlow, resetImportFlow } from "../lib/importFlow.svelte";
 import {
+  genericImportCommit,
+  genericImportPreview,
   mwbImportCommit,
   mwbImportPreview,
   nwtImportCommit,
   nwtImportPreview,
+  type GenericPreview,
   type MwbPreview,
   type NwtPreview,
 } from "../lib/api";
@@ -42,6 +45,8 @@ vi.mock("../lib/api", async (importOriginal) => {
     nwtImportCommit: vi.fn(),
     mwbImportPreview: vi.fn(),
     mwbImportCommit: vi.fn(),
+    genericImportPreview: vi.fn(),
+    genericImportCommit: vi.fn(),
   };
 });
 
@@ -50,6 +55,8 @@ const nwtPreviewMock = vi.mocked(nwtImportPreview);
 const nwtCommitMock = vi.mocked(nwtImportCommit);
 const mwbPreviewMock = vi.mocked(mwbImportPreview);
 const mwbCommitMock = vi.mocked(mwbImportCommit);
+const genericPreviewMock = vi.mocked(genericImportPreview);
+const genericCommitMock = vi.mocked(genericImportCommit);
 
 /** Synthetische NWT-Vorschau (keine echten Publications-Metadaten). */
 const NWT_PREVIEW: NwtPreview = {
@@ -72,6 +79,16 @@ const MWB_PREVIEW: MwbPreview = {
     { weekId: 1, title: "Erster Beitrag (synthetisch)" },
     { weekId: 2, title: "Zweiter Beitrag (synthetisch)" },
     { weekId: 3, title: "Dritter Beitrag (synthetisch)" },
+  ],
+};
+
+/** Synthetische generische Vorschau mit zwei Dokumenten. */
+const GENERIC_PREVIEW: GenericPreview = {
+  previewId: "prev-generic-test",
+  docCount: 2,
+  docs: [
+    { docId: 1, title: "Einleitung (synthetisch)" },
+    { docId: 2, title: "Hauptteil (synthetisch)" },
   ],
 };
 
@@ -111,6 +128,8 @@ beforeEach(async () => {
   nwtCommitMock.mockReset();
   mwbPreviewMock.mockReset();
   mwbCommitMock.mockReset();
+  genericPreviewMock.mockReset();
+  genericCommitMock.mockReset();
 });
 
 afterEach(() => {
@@ -310,6 +329,43 @@ describe("MWB-Import (10.4)", () => {
     );
   });
 
+  it("„Alle abwählen“ wählt nichts, Einzelauswahl hält den Zähler synchron (6.1)", async () => {
+    chooseFile("/tmp/arbeitsheft");
+    mwbPreviewMock.mockResolvedValue(MWB_PREVIEW);
+    mwbCommitMock.mockResolvedValue({ noteCount: 1 });
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-mwb-btn"));
+    await screen.findByTestId("mwb-dialog");
+    const toggle = await screen.findByTestId("mwb-toggle-all");
+    // Alle vorausgewählt → Knopf bietet „Alle abwählen“ an.
+    expect(toggle.textContent?.trim()).toBe("Alle abwählen");
+
+    await fireEvent.click(toggle);
+    expect(screen.getByTestId("mwb-selected-count").textContent).toBe(
+      "0 von 3 Wochen ausgewählt",
+    );
+    expect(
+      (screen.getByTestId("mwb-week-check-1") as HTMLInputElement).checked,
+    ).toBe(false);
+    expect(screen.getByTestId("mwb-toggle-all").textContent?.trim()).toBe(
+      "Alle auswählen",
+    );
+
+    // Genau eine Woche wieder anwählen → Zähler „1 von Y“.
+    await fireEvent.click(
+      screen.getByTestId("mwb-week-check-2") as HTMLInputElement,
+    );
+    expect(screen.getByTestId("mwb-selected-count").textContent).toBe(
+      "1 von 3 Wochen ausgewählt",
+    );
+
+    await fireEvent.click(screen.getByTestId("mwb-import-confirm"));
+    expect(mwbCommitMock).toHaveBeenCalledWith("prev-mwb-test", [
+      { weekId: 2, title: "Zweiter Beitrag (synthetisch)" },
+    ]);
+  });
+
   it("leerer editierter Titel fällt auf den erkannten Wochen-Titel zurück", async () => {
     chooseFile("/tmp/arbeitsheft");
     mwbPreviewMock.mockResolvedValue(MWB_PREVIEW);
@@ -384,6 +440,125 @@ describe("MWB-Import (10.4)", () => {
     expect(banner.textContent).toContain("keine Wochen erkannt");
     expect(screen.queryByTestId("mwb-dialog")).toBeNull();
     expect(mwbCommitMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("Generischer EPUB-Import (6.2/6.3)", () => {
+  it("zeigt alle Dokumente vorausgewählt und editiert Titel", async () => {
+    chooseFile("/tmp/eigene-epub");
+    genericPreviewMock.mockResolvedValue(GENERIC_PREVIEW);
+    genericCommitMock.mockResolvedValue({ noteCount: 1 });
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-generic-btn"));
+    const dialog = await screen.findByTestId("generic-dialog");
+    expect(dialog).toBeTruthy();
+    expect(screen.getByTestId("generic-selected-count").textContent).toBe(
+      "2 von 2 Dokumente ausgewählt",
+    );
+
+    // Dokument 2 abwählen; Titel von Dokument 1 editieren.
+    const check2 = screen.getByTestId("generic-doc-check-2") as HTMLInputElement;
+    expect(check2.checked).toBe(true);
+    await fireEvent.click(check2);
+    const title1 = screen.getByTestId("generic-doc-title-1") as HTMLInputElement;
+    await typeInto(title1, "Mein Kapitel");
+    expect(screen.getByTestId("generic-selected-count").textContent).toBe(
+      "1 von 2 Dokumente ausgewählt",
+    );
+    expect(genericCommitMock).not.toHaveBeenCalled();
+
+    await fireEvent.click(screen.getByTestId("generic-import-confirm"));
+    expect(genericCommitMock).toHaveBeenCalledWith("prev-generic-test", [
+      { docId: 1, title: "Mein Kapitel" },
+    ], []);
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("generic-dialog")).toBeNull(),
+    );
+    expect(screen.getByTestId("import-success").textContent).toContain(
+      "1 Notiz importiert.",
+    );
+  });
+
+  it("wählt eine Kategorie und die Notizen tragen sie (6.3)", async () => {
+    // Kategorie über das In-Memory-Backend anlegen und in den State laden.
+    const tag = await backend.createTag("Bibliothek");
+    await refreshTags();
+
+    chooseFile("/tmp/eigene-epub");
+    genericPreviewMock.mockResolvedValue(GENERIC_PREVIEW);
+    genericCommitMock.mockResolvedValue({ noteCount: 2 });
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-generic-btn"));
+    await screen.findByTestId("generic-dialog");
+
+    // Kategorie-Knopf wählen; er wird als aktiv markiert.
+    const tagBtn = screen.getByTestId(`generic-tag-${tag.id}`);
+    expect(tagBtn.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(tagBtn);
+    expect(tagBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(genericCommitMock).not.toHaveBeenCalled();
+
+    // Erneuter Klick hebt die Auswahl wieder auf.
+    await fireEvent.click(tagBtn);
+    expect(tagBtn.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(tagBtn);
+
+    await fireEvent.click(screen.getByTestId("generic-import-confirm"));
+    // Beide Dokumente (alle vorausgewählt) mit der gewählten Kategorie-ID.
+    expect(genericCommitMock).toHaveBeenCalledWith("prev-generic-test", [
+      { docId: 1, title: "Einleitung (synthetisch)" },
+      { docId: 2, title: "Hauptteil (synthetisch)" },
+    ], [tag.id]);
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("generic-dialog")).toBeNull(),
+    );
+    expect(screen.getByTestId("import-success").textContent).toContain(
+      "2 Notizen importiert.",
+    );
+  });
+
+  it("ohne Auswahl bleibt „Importieren“ deaktiviert", async () => {
+    chooseFile("/tmp/eigene-epub");
+    genericPreviewMock.mockResolvedValue(GENERIC_PREVIEW);
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-generic-btn"));
+    await screen.findByTestId("generic-dialog");
+
+    await fireEvent.click(
+      screen.getByTestId("generic-doc-check-1") as HTMLInputElement,
+    );
+    await fireEvent.click(
+      screen.getByTestId("generic-doc-check-2") as HTMLInputElement,
+    );
+    const confirm = screen.getByTestId(
+      "generic-import-confirm",
+    ) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    expect(genericCommitMock).not.toHaveBeenCalled();
+  });
+
+  it("leerer editierter Titel fällt auf den erkannten Dokument-Titel zurück", async () => {
+    chooseFile("/tmp/eigene-epub");
+    genericPreviewMock.mockResolvedValue(GENERIC_PREVIEW);
+    genericCommitMock.mockResolvedValue({ noteCount: 1 });
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-generic-btn"));
+    await screen.findByTestId("generic-dialog");
+
+    await fireEvent.click(
+      screen.getByTestId("generic-doc-check-2") as HTMLInputElement,
+    );
+    const title1 = screen.getByTestId("generic-doc-title-1") as HTMLInputElement;
+    await typeInto(title1, "   ");
+
+    await fireEvent.click(screen.getByTestId("generic-import-confirm"));
+    expect(genericCommitMock).toHaveBeenCalledWith("prev-generic-test", [
+      { docId: 1, title: "Einleitung (synthetisch)" },
+    ], []);
   });
 });
 

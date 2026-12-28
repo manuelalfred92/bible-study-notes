@@ -17,16 +17,19 @@
  */
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  genericImportCommit,
+  genericImportPreview,
   mwbImportCommit,
   mwbImportPreview,
   nwtImportCommit,
   nwtImportPreview,
+  type GenericPreview,
   type MwbPreview,
   type NwtPreview,
 } from "./api";
 import { settings } from "./settings.svelte";
 import { refreshAppStatus } from "./status.svelte";
-import { backend, refreshNotes } from "./state.svelte";
+import { backend, refreshNotes, refreshTags } from "./state.svelte";
 import { docJSONFromText } from "./richtext";
 
 /** Offener Import-Dialog (null = keiner). */
@@ -35,12 +38,22 @@ export type ImportDialogKind =
   | "nwt-confirm"
   | "mwb-preview"
   | "mwb-confirm"
+  | "generic-preview"
+  | "generic-confirm"
   | "paste";
 
 /** Eine Woche der MWB-Auswahl: anwählbar, Titel im Dialog editierbar. */
 export interface MwbWeekRow {
   weekId: number;
   /** Editierbarer Notiztitel (Start: erkannter Wochen-Titel). */
+  title: string;
+  checked: boolean;
+}
+
+/** Ein Dokument des generischen EPUB-Imports (6.2/6.3). */
+export interface GenericDocRow {
+  docId: number;
+  /** Editierbarer Notiztitel (Start: erkannter Dokument-Titel). */
   title: string;
   checked: boolean;
 }
@@ -53,6 +66,12 @@ export const importFlow = $state({
   mwbPreview: null as MwbPreview | null,
   /** Editierbare MWB-Wochenzeilen (alle vorausgewählt). */
   mwbWeeks: [] as MwbWeekRow[],
+  /** Validierte generische EPUB-Vorschau (Task 6.2/6.3). */
+  genericPreview: null as GenericPreview | null,
+  /** Editierbare Dokumentzeilen (alle vorausgewählt). */
+  genericDocs: [] as GenericDocRow[],
+  /** Im Dialog gewählte Tags (IDs), die auf alle erzeugten Notizen kommen. */
+  genericTagIds: [] as string[],
   /** Wahr, während ein Commit/Anlegen läuft (Dialog zeigt Fortschritt). */
   busy: false,
   /** Fehlermeldung (Datei ungültig, Commit fehlgeschlagen …). */
@@ -81,6 +100,9 @@ export function closeImportDialog(): void {
   importFlow.nwtPreview = null;
   importFlow.mwbPreview = null;
   importFlow.mwbWeeks = [];
+  importFlow.genericPreview = null;
+  importFlow.genericDocs = [];
+  importFlow.genericTagIds = [];
 }
 
 /** Räumt Fehler-/Erfolgsbanner ab (nach Bereichswechsel oder Neustart). */
@@ -95,6 +117,9 @@ export function resetImportFlow(): void {
   importFlow.nwtPreview = null;
   importFlow.mwbPreview = null;
   importFlow.mwbWeeks = [];
+  importFlow.genericPreview = null;
+  importFlow.genericDocs = [];
+  importFlow.genericTagIds = [];
   importFlow.busy = false;
   importFlow.error = null;
   importFlow.success = null;
@@ -225,6 +250,94 @@ export async function confirmMwbImport(): Promise<void> {
     await refreshAppStatus();
     await refreshNotes();
   } catch (e) {
+    importFlow.error = errorMessage(e);
+  } finally {
+    importFlow.busy = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Generischer EPUB-Import (Task 6.2/6.3): beliebige eigene EPUBs, ein
+// Dokument je Inhaltsdokument, Formatierung bleibt erhalten, Tags wählbar.
+// ---------------------------------------------------------------------------
+
+/** Wählt eine beliebige EPUB-Datei, erkennt die Inhalte und öffnet Auswahl. */
+export async function startGenericImport(): Promise<void> {
+  importFlow.error = null;
+  importFlow.success = null;
+  let path: string | null;
+  try {
+    path = await open({
+      title: "EPUB-Datei wählen",
+      multiple: false,
+      directory: false,
+      filters: EPUB_FILTERS,
+    });
+  } catch {
+    return;
+  }
+  if (!path) return;
+  try {
+    const preview = await genericImportPreview(path);
+    if (preview.docCount === 0) {
+      importFlow.error =
+        "Die Datei enthält keine inhaltlichen Dokumente, die importiert werden könnten.";
+      return;
+    }
+    importFlow.genericPreview = preview;
+    importFlow.genericDocs = preview.docs.map((d) => ({
+      docId: d.docId,
+      title: d.title,
+      checked: true,
+    }));
+    importFlow.genericTagIds = [];
+    importFlow.dialog = settings.importPreview
+      ? "generic-preview"
+      : "generic-confirm";
+  } catch (e) {
+    importFlow.error = errorMessage(e);
+  }
+}
+
+/**
+ * Legt je ausgewähltem Dokument eine Notiz an (ein Transakt; Titel fallen
+ * auf den erkannten Dokument-Titel zurück) und wendet die gewählten Tags an.
+ */
+export async function confirmGenericImport(): Promise<void> {
+  const preview = importFlow.genericPreview;
+  if (!preview || importFlow.busy) return;
+  const docs = importFlow.genericDocs
+    .filter((d) => d.checked)
+    .map((d) => ({
+      docId: d.docId,
+      title: d.title.trim() ||
+        preview.docs.find((o) => o.docId === d.docId)?.title ||
+        d.title,
+    }));
+  if (docs.length === 0) {
+    importFlow.error = "Kein Dokument ausgewählt.";
+    return;
+  }
+  importFlow.busy = true;
+  importFlow.error = null;
+  try {
+    const result = await genericImportCommit(
+      preview.previewId,
+      docs,
+      importFlow.genericTagIds,
+    );
+    importFlow.dialog = null;
+    importFlow.genericPreview = null;
+    importFlow.genericDocs = [];
+    importFlow.genericTagIds = [];
+    importFlow.success =
+      result.noteCount === 1
+        ? "1 Notiz importiert."
+        : `${result.noteCount} Notizen importiert.`;
+    await refreshNotes();
+    await refreshTags();
+  } catch (e) {
+    // Fehler bleibt sichtbar; erneuter Versuch oder Abbrechen möglich.
     importFlow.error = errorMessage(e);
   } finally {
     importFlow.busy = false;

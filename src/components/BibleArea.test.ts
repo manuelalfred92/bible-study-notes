@@ -12,6 +12,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import BibleArea from "./BibleArea.svelte";
+import bibleAreaSrc from "./BibleArea.svelte?raw";
 import {
   backend,
   closeCompactEditor,
@@ -378,3 +379,35 @@ describe("Lokale Suche", () => {
     expect(empty.textContent).toContain("xyzqq");
   });
 });
+
+describe("„Weiterlesen“-Karte nutzt Akzent-Tokens (Task 5.2)", () => {
+  // jsdom wertet Svelte-Scoped-Styles nicht aus — die Regel wird an der
+  // CSS-Quelle geprüft (Muster aus AppShell.test.ts).
+  it("Verlauf, Schatten und Nebentexte leiten sich aus den Theme-Tokens ab", () => {
+    const card = cssRule(bibleAreaSrc, ".continue-card {");
+    expect(card, "Regel .continue-card gefunden").not.toBe("");
+    expect(card).toContain("var(--accent)");
+    expect(card).toContain("var(--accent-dark)");
+    expect(card).toContain("color: var(--on-accent)");
+    expect(card).toContain("var(--accent-shadow)");
+    // Keine unge-theme-te Festfarben mehr (app.css-Regel).
+    expect(card).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(card).not.toContain("rgba(");
+    for (const sel of [".cc-kicker", ".cc-meta", ".cc-go"]) {
+      const block = cssRule(bibleAreaSrc, `${sel} {`);
+      expect(block, `Regel ${sel} gefunden`).not.toBe("");
+      expect(block).toContain("color-mix(in srgb, var(--on-accent)");
+      expect(block).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+      expect(block).not.toContain("rgba(");
+    }
+  });
+});
+
+/** Liest den Deklarationsblock einer CSS-Regel (Muster AppShell.test.ts). */
+function cssRule(src: string, selector: string): string {
+  const start = src.indexOf(selector);
+  if (start === -1) return "";
+  const open = src.indexOf("{", start);
+  const close = src.indexOf("}", open);
+  return src.slice(open + 1, close);
+}

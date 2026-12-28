@@ -21,18 +21,18 @@
 
 - [ ] 4.1 Schema additiv erweitern: `link`-Mark, Textfarbe, -Hintergrund, -Größe, Ausrichtung, Einzüge; Defaults so dass bestehendes `body_json` unverändert parst; `src/lib/richtext.ts`-Spiegel aktualisieren; verify: Round-Trip-Test (alt + neu), Suche/Snippet stabil
 - [ ] 4.2 Toolbar-Controls für Undo/Redo, Einzüge, Link, Farbe, Größe, Hintergrund, Ausrichtung mit aktivem Zustand; verify: UI-Test pro Control (anwenden, aktif markiert, persistiert)
-- [ ] 4.3 „Bibelstelle einfügen"-Icon auf Plus wechseln, deutsches Label behalten; verify: UI-Test zeigt Plus-Icon + Label `Bibelstelle einfügen`
+- [x] 4.3 „Bibelstelle einfügen"-Icon auf Plus wechseln, deutsches Label behalten; verify: UI-Test zeigt Plus-Icon + Label `Bibelstelle einfügen`
 
 ## 5. UI-Feinschliff (#4, #11)
 
-- [ ] 5.1 Hover-Zustand für `.note-card` im Stil der Button-Hover (Hell + Dunkel); verify: Style-Assertion + manueller Hover-Check
-- [ ] 5.2 „Weiterlesen"-Karte in `BibleArea` auf Akzentfarben-Tokens umstellen (Hell + Dunkel, Kontrast); verify: Style-Test pro Farbschema + Dunkelmodus
+- [x] 5.1 Hover-Zustand für `.note-card` im Stil der Button-Hover (Hell + Dunkel); verify: Style-Assertion + manueller Hover-Check
+- [x] 5.2 „Weiterlesen"-Karte in `BibleArea` auf Akzentfarben-Tokens umstellen (Hell + Dunkel, Kontrast); verify: Style-Test pro Farbschema + Dunkelmodus
 
 ## 6. Import (#1, #2)
 
-- [ ] 6.1 „Alle auswählen / Alle abwählen" im `MwbImportDialog` + mitlaufender Zähler; verify: UI-Test abwählen→einzeln→Zähler `1 von Y`
-- [ ] 6.2 Generischen EPUB-Import-Pfad neben dem MWB-Pfad (Formatierung erhalten, keine Annahme der Arbeitsheft-Struktur); verify: Rust-Test mit synthetischer EPUB (Überschrift, Liste, fett) liefert strukturiertes `body_json`
-- [ ] 6.3 Beim generischen Import Tag auswählen und auf erzeugte Notizen anwenden; verify: UI-Test wählt Tag, Notizen tragen ihn
+- [x] 6.1 „Alle auswählen / Alle abwählen" im `MwbImportDialog` + mitlaufender Zähler; verify: UI-Test abwählen→einzeln→Zähler `1 von Y`
+- [x] 6.2 Generischen EPUB-Import-Pfad neben dem MWB-Pfad (Formatierung erhalten, keine Annahme der Arbeitsheft-Struktur); verify: Rust-Test mit synthetischer EPUB (Überschrift, Liste, fett) liefert strukturiertes `body_json`
+- [x] 6.3 Beim generischen Import Tag auswählen und auf erzeugte Notizen anwenden; verify: UI-Test wählt Tag, Notizen tragen ihn
 
 ## 7. Lese-Overlay + Navigation (#6, #7)
 

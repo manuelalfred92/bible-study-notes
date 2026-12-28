@@ -519,6 +519,16 @@
     background: var(--panel-2);
     border-color: var(--line);
   }
+  /* Hover im Stil der Button-/Menü-Hover (panel-3; aktive Karte mit
+     Akzent-Weichfläche) — die Tokens passen sich Hell + Dunkel an. */
+  .note-card:hover {
+    background: var(--panel-3);
+    border-color: var(--line);
+  }
+  .note-card.active:hover {
+    background: var(--accent-soft);
+    border-color: var(--line-strong);
+  }
   .note-card-hit {
     width: 100%;
     text-align: left;

@@ -635,15 +635,17 @@
   .continue-card {
     width: 100%;
     text-align: left;
-    background: linear-gradient(135deg, #337455 0%, #24533d 100%);
-    color: #fff;
+    /* Akzentfarben-Tokens statt Festgrün — folgt dem Farbschema
+       (Hell + Dunkel); onAccent/accentDark sind kontrastgeprüft. */
+    background: linear-gradient(135deg, var(--accent) 0%, var(--accent-dark) 100%);
+    color: var(--on-accent);
     border: 0;
     border-radius: 18px;
     padding: 14px 15px;
     display: flex;
     align-items: center;
     gap: 12px;
-    box-shadow: 0 7px 18px rgba(47, 107, 79, 0.24);
+    box-shadow: var(--accent-shadow);
     margin-bottom: 16px;
     cursor: pointer;
     font: inherit;
@@ -659,7 +661,7 @@
     font-weight: 750;
     letter-spacing: 0.09em;
     text-transform: uppercase;
-    color: rgba(255, 255, 255, 0.72);
+    color: color-mix(in srgb, var(--on-accent) 72%, transparent);
   }
   .cc-book {
     font-size: 20px;
@@ -669,14 +671,14 @@
   }
   .cc-meta {
     font-size: 10.5px;
-    color: rgba(255, 255, 255, 0.75);
+    color: color-mix(in srgb, var(--on-accent) 75%, transparent);
     margin-top: 2px;
   }
   .cc-go {
     width: 34px;
     height: 34px;
     border-radius: 50%;
-    background: rgba(255, 255, 255, 0.16);
+    background: color-mix(in srgb, var(--on-accent) 16%, transparent);
     display: grid;
     place-items: center;
     flex: none;

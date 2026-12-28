@@ -15,6 +15,11 @@
 //!   Notiz mit dem Tag „Arbeitsheft" (`source_kind: workbook`) an. Das Tag
 //!   wird bei Bedarf neu angelegt (Get-or-Create), auch wenn die Nutzerin
 //!   es zuvor gelöscht hat.
+//! - **Generisch (beliebige eigene EPUBs)**: jedes inhaltliche
+//!   Spine-Dokument wird zu einer bearbeitbaren Notiz (Formatierung über
+//!   `document_body_json` erhalten); Navigations-, Deckblatt- und
+//!   `-extracted`-Dokumente entfallen. Der Commit trägt die vom Nutzer
+//!   gewählten Tags auf (leer = ohne Tags).
 //!
 //! Original-Dateien werden nie kopiert; gelesen wird ausschließlich, was die
 //! Nutzerin/der Nutzer selbst über den Datewähler bereitstellt.
@@ -25,14 +30,16 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use roxmltree::Document;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zip::ZipArchive;
 
 use crate::books;
 use crate::db::Db;
-use crate::notes::{create_note_in_tx, fold_text as fold, now_rfc3339, NoteCreateInput};
+use crate::notes::{
+    create_note_in_tx, extract_body_text, fold_text as fold, now_rfc3339, NoteCreateInput,
+};
 use crate::tags::get_or_create_tag;
 use crate::AppError;
 
@@ -67,6 +74,10 @@ fn invalid(msg: String) -> AppError {
 struct ManifestItem {
     href: String,
     media_type: String,
+    /// EPUB3-`properties`-Attribute (z. B. „nav", „cover"); leer, wenn
+    /// keine Angaben gemacht wurden. Der generische Import nutzt es, um
+    /// Navigations- und Deckblatt-Dokumente zu überspringen.
+    properties: String,
 }
 
 struct Opf {
@@ -84,6 +95,8 @@ struct SpineDoc {
     path: String,
     media_type: String,
     text: String,
+    /// EPUB3-`properties` des Manifest-Eintrags (leer, wenn keine).
+    properties: String,
 }
 
 struct EpubStructure {
@@ -146,6 +159,10 @@ fn parse_opf(text: &str) -> Result<Opf, AppError> {
                             ManifestItem {
                                 href: href.to_string(),
                                 media_type: media.to_string(),
+                                properties: node
+                                    .attribute("properties")
+                                    .unwrap_or("")
+                                    .to_string(),
                             },
                         );
                     }
@@ -230,6 +247,7 @@ fn epub_structure(bytes: &[u8]) -> Result<EpubStructure, AppError> {
             path,
             media_type: item.media_type.clone(),
             text,
+            properties: item.properties.clone(),
         });
     }
     Ok(EpubStructure {
@@ -706,6 +724,15 @@ struct StagedWeek {
 enum Staged {
     Nwt(NwtStaged),
     Mwb(Vec<StagedWeek>),
+    Generic(Vec<StagedDoc>),
+}
+
+/// Ein Dokument des generischen EPUB-Imports (Vorschau → Commit).
+struct StagedDoc {
+    doc_id: usize,
+    title: String,
+    /// ProseMirror-Dokument-JSON (Formatierung erhalten).
+    body_json: serde_json::Value,
 }
 
 struct StagedEntry {
@@ -1548,6 +1575,233 @@ pub fn mwb_import_commit(
 }
 
 // ---------------------------------------------------------------------------
+// Generischer EPUB-Import (Task 6.2/6.3, OpenSpec content-import): beliebige
+// eigene EPUBs werden pro Dokument in eine bearbeitbare Notiz überführt.
+// Formatierung (Überschriften, Listen, stark/kursiv/unterstrichen) bleibt
+// über `document_body_json` erhalten; Navigations-, Deckblatt- und
+// `-extracted`-Dokumente entfallen. Der Commit wählt die Tags der Nutzerin
+// aus (leer = ohne Tags) und legt alle Notizen in EINER Transaktion an.
+// ---------------------------------------------------------------------------
+
+/// EPUB3-`properties`, die ein Dokument für den Import unbrauchbar machen
+/// (Navigation, Inhaltsverzeichnis, Deckblatt).
+fn is_non_content_properties(properties: &str) -> bool {
+    properties.split_whitespace().any(|p| {
+        matches!(
+            p.to_ascii_lowercase().as_str(),
+            "nav" | "toc" | "cover" | "scripted"
+        )
+    })
+}
+
+/// Titel für ein Dokument ohne Überschrift: der erste Fließtext, gekürzt.
+/// Dokumente ganz ohne Text werden übersprungen (None).
+fn fallback_title(body: &serde_json::Value) -> Option<String> {
+    const MAX_CHARS: usize = 100;
+    let text = extract_body_text(body);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() <= MAX_CHARS {
+        return Some(trimmed.to_string());
+    }
+    let mut cut: String = trimmed.chars().take(MAX_CHARS).collect();
+    cut.push('…');
+    Some(cut)
+}
+
+/// Parst alle inhaltlichen Spine-Dokumente zu staged Notizen (Reihenfolge:
+/// Lesereihenfolge). XHTML-Fehler einzelner Dokumente brechen den Import ab
+/// (klare Meldung mit Dateipfad), wie beim MWB-Import.
+fn parse_generic(structure: &EpubStructure) -> Result<Vec<StagedDoc>, AppError> {
+    let mut docs: Vec<StagedDoc> = Vec::new();
+    for entry in &structure.spine {
+        let lower_path = entry.path.to_ascii_lowercase();
+        if lower_path.contains("-extracted") {
+            continue; // Ableite-Seiten des EPUBs ignorieren.
+        }
+        if is_non_content_properties(&entry.properties) {
+            continue; // Navigation, Verzeichnis, Deckblatt …
+        }
+        if !matches!(
+            entry.media_type.as_str(),
+            "application/xhtml+xml" | "text/html"
+        ) {
+            continue; // Bilder, CSS, Skripte …
+        }
+        let doc = Document::parse(&entry.text).map_err(|e| {
+            invalid(format!("{} ist kein gültiges XHTML: {e}", entry.path))
+        })?;
+        let body_json = document_body_json(&doc);
+        // Dokumente ganz ohne Text (nur Bilder/Fußzeilen) sind leer →
+        // überspringen, auch wenn ein <title>-Element existiert. Ohne
+        // Überschrift wird der erste Fließtext (gekürzt) zum Titel.
+        let Some(fallback) = fallback_title(&body_json) else {
+            continue;
+        };
+        let title = heading_title(&doc).unwrap_or(fallback);
+        docs.push(StagedDoc {
+            doc_id: docs.len() + 1,
+            title,
+            body_json,
+        });
+    }
+    if docs.is_empty() {
+        return Err(invalid(
+            "Im EPUB wurden keine importierbaren Dokumente erkannt.".to_string(),
+        ));
+    }
+    Ok(docs)
+}
+
+/// Ein Dokument der generischen Vorschau (camelCase).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenericDocPreview {
+    pub doc_id: usize,
+    pub title: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenericPreview {
+    pub preview_id: String,
+    pub doc_count: usize,
+    pub docs: Vec<GenericDocPreview>,
+}
+
+pub(crate) fn generic_preview_core(bytes: &[u8]) -> Result<GenericPreview, AppError> {
+    let structure = epub_structure(bytes)?;
+    let docs = parse_generic(&structure)?;
+    let previews: Vec<GenericDocPreview> = docs
+        .iter()
+        .map(|d| GenericDocPreview {
+            doc_id: d.doc_id,
+            title: d.title.clone(),
+        })
+        .collect();
+    let id = stage_put(Staged::Generic(docs))?;
+    Ok(GenericPreview {
+        preview_id: id,
+        doc_count: previews.len(),
+        docs: previews,
+    })
+}
+
+/// Ein Dokument beim Commit (Titel ist vom Nutzer editierbar).
+#[derive(Debug, Deserialize)]
+pub struct GenericDocCommit {
+    pub doc_id: usize,
+    pub title: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenericCommitResult {
+    pub note_count: usize,
+}
+
+/// Kern des generischen Commits: eine Notiz je ausgewähltem Dokument, in
+/// EINER Transaktion (Rollback bei Fehlern). `tag_ids` sind die vom Nutzer
+/// gewählten Tags (IDs); unbekannte IDs werden abgelehnt, bevor Notizen
+/// entstehen.
+pub(crate) fn generic_commit_core(
+    conn: &mut rusqlite::Connection,
+    preview_id: &str,
+    docs: &[GenericDocCommit],
+    tag_ids: &[String],
+) -> Result<GenericCommitResult, AppError> {
+    if docs.is_empty() {
+        return Err(invalid("Kein Dokument ausgewählt.".into()));
+    }
+    let staged = stage_take(preview_id, STAGE_TTL)?;
+    let Staged::Generic(staged_docs) = staged else {
+        return Err(invalid(
+            "Diese Vorschau gehört nicht zum EPUB-Import.".into(),
+        ));
+    };
+    let tx = conn.transaction()?;
+    // Gewählte Tags validieren (klare Meldung statt FK-Abbruch) und
+    // Duplikate entfernen; Reihenfolge bleibt erhalten.
+    let mut resolved_tags: Vec<String> = Vec::new();
+    for id in tag_ids {
+        if resolved_tags.contains(id) {
+            continue;
+        }
+        let exists: Option<String> = tx
+            .query_row(
+                "SELECT id FROM tags WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(invalid(format!(
+                "Ein gewähltes Tag existiert nicht mehr (ID {id})."
+            )));
+        }
+        resolved_tags.push(id.clone());
+    }
+    let mut note_count = 0usize;
+    for sel in docs {
+        let Some(d) = staged_docs.iter().find(|d| d.doc_id == sel.doc_id) else {
+            return Err(invalid(format!(
+                "Dokument {} ist in dieser Vorschau nicht enthalten.",
+                sel.doc_id
+            )));
+        };
+        let title = sel.title.trim();
+        if title.is_empty() {
+            return Err(invalid(format!(
+                "Der Titel für Dokument {} darf nicht leer sein.",
+                d.doc_id
+            )));
+        }
+        let input = NoteCreateInput {
+            title: title.to_string(),
+            body_json: d.body_json.clone(),
+            // Quelle bleibt "manual": ein eigener Typ "epub" würde eine
+            // Migration der notes-Tabelle (CHECK-Constraint) brauchen —
+            // bisher ohne funktionalen Nutzen (Spec verlangt kein Herkunfts-
+            // feld für den generischen Import).
+            source_kind: Some("manual".to_string()),
+            tags: if resolved_tags.is_empty() {
+                None
+            } else {
+                Some(resolved_tags.clone())
+            },
+        };
+        create_note_in_tx(&tx, input)?;
+        note_count += 1;
+    }
+    tx.commit()?;
+    Ok(GenericCommitResult { note_count })
+}
+
+#[tauri::command]
+pub fn generic_import_preview(path: String) -> Result<GenericPreview, AppError> {
+    let bytes = read_epub_file(&path)?;
+    generic_preview_core(&bytes)
+}
+
+#[tauri::command]
+pub fn generic_import_commit(
+    db: tauri::State<Db>,
+    preview_id: String,
+    docs: Vec<GenericDocCommit>,
+    tag_ids: Option<Vec<String>>,
+) -> Result<GenericCommitResult, AppError> {
+    let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    generic_commit_core(
+        &mut conn,
+        &preview_id,
+        &docs,
+        &tag_ids.unwrap_or_default(),
+    )
+}
+
+// ---------------------------------------------------------------------------
 // Tests (synthetische EPUBs, keine echten Publikationsinhalte)
 // ---------------------------------------------------------------------------
 
@@ -2174,6 +2428,173 @@ mod tests {
         let mut conn = mem_conn();
         let err = mwb_commit_core(&mut conn, &preview.preview_id, &[]).unwrap_err();
         assert!(err.to_string().contains("Keine Woche"));
+    }
+
+    // -- Generischer EPUB-Import (Task 6.2/6.3) ------------------------------
+
+    /// OPF mit `properties`-Attributen pro Manifest-Eintrag (id, href,
+    /// media-type, properties); der Spine-relevanten XHTML-Einträge wegen
+    /// wird alles in den Spine aufgenommen (Ausfilterung macht der Parser).
+    fn opf_xml_with_props(items: &[(&str, &str, &str, &str)]) -> String {
+        let mut manifest = String::new();
+        let mut spine = String::new();
+        for (id, href, media, props) in items {
+            let props_attr = if props.is_empty() {
+                String::new()
+            } else {
+                format!(r#" properties="{props}""#)
+            };
+            manifest.push_str(&format!(
+                r#"<item id="{id}" href="{href}" media-type="{media}"{props_attr}/>"#
+            ));
+            spine.push_str(&format!(r#"<itemref idref="{id}"/>"#));
+        }
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Testausgabe</dc:title><dc:language>de</dc:language><dc:date>2024-05-01</dc:date></metadata><manifest>{manifest}</manifest><spine>{spine}</spine></package>"#
+        )
+    }
+
+    /// Synthetisches „Buch" mit drei inhaltlichen Dokumenten — eines mit
+    /// Überschrift (h1), eines ohne Überschrift aber eigenem `<title>`,
+    /// eines ganz ohne Kopf-Informationen (Titel aus dem Fließtext) — plus
+    /// Navigation, Deckblatt, leerer Seite und `-extracted`-Ableiter. Nur
+    /// die drei Inhaltsdokumente dürfen ergeben werden. Nur generische
+    /// Daten.
+    fn generic_epub() -> Vec<u8> {
+        let ch1 = xhtml(
+            r#"<h1>Introduction</h1><p>Text mit <strong>fett</strong> und Kursivtext.</p><ul><li>Erster Punkt</li><li>Zweiter Punkt</li></ul>"#,
+        );
+        let ch2 = xhtml_titled(
+            "Weite des Meeres",
+            r#"<p>Ein Absatz ohne Überschrift.</p>"#,
+        );
+        // Ohne Überschrift und ohne <title>: der erste Fließtext wird Titel.
+        let ch3 = r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head></head><body><p>Erster Absatz als Titel.</p></body></html>"#
+            .to_string();
+        let nav = xhtml(r#"<nav><ul><li>Introduction</li></ul></nav>"#);
+        let cover = xhtml(r#"<h1>Deckblatt</h1><p>Nur ein Hinweis.</p>"#);
+        let empty = xhtml(r#"<footer><p>Fußzeile ohne Inhalt</p></footer>"#);
+        let extracted = xhtml(r#"<h1>Introduction (extracted)</h1><p>Ableiter.</p>"#);
+        build_epub(&[
+            ("META-INF/container.xml", &container_xml("OEBPS/content.opf")),
+            (
+                "OEBPS/content.opf",
+                &opf_xml_with_props(&[
+                    ("nav", "nav.xhtml", "application/xhtml+xml", "nav"),
+                    ("cover", "cover.xhtml", "application/xhtml+xml", "cover"),
+                    ("ch1", "ch1.xhtml", "application/xhtml+xml", ""),
+                    ("ch2", "ch2.xhtml", "application/xhtml+xml", ""),
+                    ("ch3", "ch3.xhtml", "application/xhtml+xml", ""),
+                    ("empty", "empty.xhtml", "application/xhtml+xml", ""),
+                    ("ex", "ch1-extracted.xhtml", "application/xhtml+xml", ""),
+                    ("img", "cover.jpg", "image/jpeg", ""),
+                ]),
+            ),
+            ("OEBPS/nav.xhtml", &nav),
+            ("OEBPS/cover.xhtml", &cover),
+            ("OEBPS/ch1.xhtml", &ch1),
+            ("OEBPS/ch2.xhtml", &ch2),
+            ("OEBPS/ch3.xhtml", &ch3),
+            ("OEBPS/empty.xhtml", &empty),
+            ("OEBPS/ch1-extracted.xhtml", &extracted),
+            ("OEBPS/cover.jpg", "nicht ein Bild, aber egal"),
+        ])
+    }
+
+    #[test]
+    fn generic_preview_lists_only_content_docs() {
+        let preview = generic_preview_core(&generic_epub()).unwrap();
+        // Navigation, Deckblatt, leere Seite und Ableiter entfallen;
+        // Lesereihenfolge bleibt erhalten, IDs laufen fortlaufend.
+        assert_eq!(preview.doc_count, 3);
+        assert_eq!(preview.docs[0].doc_id, 1);
+        // Quelle 1: Überschrift (h1) gewinnt.
+        assert_eq!(preview.docs[0].title, "Introduction");
+        // Quelle 2: ohne Überschrift der Dokumenttitel (<title>).
+        assert_eq!(preview.docs[1].doc_id, 2);
+        assert_eq!(preview.docs[1].title, "Weite des Meeres");
+        // Quelle 3: ganz ohne Kopf-Informationen der erste Fließtext.
+        assert_eq!(preview.docs[2].doc_id, 3);
+        assert_eq!(preview.docs[2].title, "Erster Absatz als Titel.");
+    }
+
+    #[test]
+    fn generic_commit_keeps_formatting_and_applies_chosen_tags() {
+        let mut conn = mem_conn();
+        let bibliothek = get_or_create_tag(&conn, "Bibliothek").unwrap();
+        let preview = generic_preview_core(&generic_epub()).unwrap();
+        let docs = vec![
+            GenericDocCommit { doc_id: 1, title: "Introduction".into() },
+            GenericDocCommit { doc_id: 2, title: "Mein Kapitel-Titel".into() },
+        ];
+        let result =
+            generic_commit_core(&mut conn, &preview.preview_id, &docs, &[bibliothek.id.clone()])
+                .unwrap();
+        assert_eq!(result.note_count, 2);
+        // Beide Notizen tragen das gewählte Tag „Bibliothek" …
+        let tagged: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM note_tags nt JOIN tags t ON t.id = nt.tag_id WHERE t.name = 'Bibliothek'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tagged, 2);
+        // … und die Formatierung ist erhalten: fette Runs und Liste.
+        let body: String = conn
+            .query_row(
+                "SELECT body_json FROM notes WHERE title = 'Introduction'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let flat = json.to_string();
+        assert!(flat.contains(r#""type":"strong""#) || flat.contains(r#""type": "strong""#));
+        assert!(flat.contains("bullet_list") && flat.contains("list_item"));
+        assert!(flat.contains("fett") && flat.contains("Erster Punkt"));
+        // Editierbarer Titel wurde übernommen.
+        let titles: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT title FROM notes ORDER BY title").unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(titles, vec!["Introduction".to_string(), "Mein Kapitel-Titel".to_string()]);
+    }
+
+    #[test]
+    fn generic_commit_without_tags_creates_untagged_notes() {
+        let mut conn = mem_conn();
+        let preview = generic_preview_core(&generic_epub()).unwrap();
+        let docs = vec![GenericDocCommit { doc_id: 1, title: "Introduction".into() }];
+        let result = generic_commit_core(&mut conn, &preview.preview_id, &docs, &[]).unwrap();
+        assert_eq!(result.note_count, 1);
+        let links: i64 = conn
+            .query_row("SELECT COUNT(*) FROM note_tags", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(links, 0);
+    }
+
+    #[test]
+    fn generic_commit_rejects_unknown_tags_and_empty_selection() {
+        let mut conn = mem_conn();
+        let preview = generic_preview_core(&generic_epub()).unwrap();
+        let docs = vec![GenericDocCommit { doc_id: 1, title: "Introduction".into() }];
+        let err = generic_commit_core(&mut conn, &preview.preview_id, &docs, &["falsch".into()])
+            .unwrap_err();
+        assert!(err.to_string().contains("Tag existiert nicht"));
+        // Leere Auswahl wird abgelehnt, bevor staged Daten verbraucht werden.
+        let err = generic_commit_core(&mut conn, &preview.preview_id, &[], &[]).unwrap_err();
+        assert!(err.to_string().contains("Kein Dokument"));
+        // Unbekannter Dokument-Tag im Commit: Fehler, keine Notiz.
+        let preview2 = generic_preview_core(&generic_epub()).unwrap();
+        let bad = vec![GenericDocCommit { doc_id: 99, title: "X".into() }];
+        let err = generic_commit_core(&mut conn, &preview2.preview_id, &bad, &[]).unwrap_err();
+        assert!(err.to_string().contains("nicht enthalten"));
     }
 
     #[test]

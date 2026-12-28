@@ -57,6 +57,14 @@ describe("klassische Schemata (Task 4.2)", () => {
     expect(hexContrast(dark.onAccent, dark.accent)).toBeGreaterThanOrEqual(TEXT_MIN);
   });
 
+  // „Weiterlesen"-Karte (address-user-feedback 5.2): Verlauf accent →
+  // accentDark, Schrift in onAccent — beide Endpunkte tragen AA-Text.
+  it.each(SCHEME_IDS)("%s: Continue-Card-Gradient bleibt in beiden Modi lesbar", (id) => {
+    const { light, dark } = schemeTokens(id);
+    expect(hexContrast(light.onAccent, light.accentDark)).toBeGreaterThanOrEqual(TEXT_MIN);
+    expect(hexContrast(dark.onAccent, dark.accentDark)).toBeGreaterThanOrEqual(TEXT_MIN);
+  });
+
   it.each(SCHEME_IDS)("%s liefert gültige Hex-Werte in allen Token", (id) => {
     for (const tokens of [schemeTokens(id).light, schemeTokens(id).dark]) {
       for (const hex of [

@@ -10,12 +10,14 @@
     importFlow,
     startNwtImport,
     startMwbImport,
+    startGenericImport,
     openImportDialog,
     dismissImportMessages,
   } from "../lib/importFlow.svelte";
   import { appStatus } from "../lib/status.svelte";
   import NwtImportDialog from "./NwtImportDialog.svelte";
   import MwbImportDialog from "./MwbImportDialog.svelte";
+  import GenericImportDialog from "./GenericImportDialog.svelte";
   import PasteNoteDialog from "./PasteNoteDialog.svelte";
 
   function formatDate(iso: string | null): string {
@@ -121,6 +123,22 @@
     >
   </div>
 
+  <div class="action-card" data-testid="import-card-generic">
+    <div class="action-head">Eigene EPUB-Datei</div>
+    <p class="action-desc">
+      Wähle ein beliebiges EPUB. Die App wandelt jedes Inhaltsdokument in eine
+      bearbeitbare Notiz um — Überschriften, Listen, fett/kursiv und Zitate
+      bleiben erhalten. In der Vorschau bestimmst du die Dokumente und kannst
+      eine Kategorie zuweisen.
+    </p>
+    <button
+      type="button"
+      class="btn btn-primary action-btn"
+      data-testid="import-generic-btn"
+      onclick={startGenericImport}>Datei wählen …</button
+    >
+  </div>
+
   <div class="action-card" data-testid="import-card-paste">
     <div class="action-head">Text einfügen</div>
     <p class="action-desc">
@@ -138,6 +156,7 @@
   <!-- Import-Dialoge (geteilter Zustand über importFlow) -->
   <NwtImportDialog />
   <MwbImportDialog />
+  <GenericImportDialog />
   <PasteNoteDialog />
 </section>
 

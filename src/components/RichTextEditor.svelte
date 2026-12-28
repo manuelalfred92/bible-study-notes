@@ -868,7 +868,7 @@
       data-testid="insert-bible-quote"
       onclick={openToolbarPicker}
     >
-      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-2-1.5-4.5-2-8-2v14c3.5 0 6 .5 8 2 2-1.5 4.5-2 8-2V4c-3.5 0-6 .5-8 2Z" /><path d="M12 6v14M8 11h8" /></svg>
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
       <span class="insert-label insert-label-full">Bibelstelle einfügen</span>
       <span class="insert-label insert-label-short">Bibelstelle</span>
     </button>
