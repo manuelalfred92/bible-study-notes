@@ -106,6 +106,16 @@ npm run check:content
 Der Test-Workflow erzeugt synthetic Fixtureen nur im Speicher; es werden keine
 realen Publikationsinhalte committed.
 
+## Releases und automatische Updates
+
+Releases laufen automatisiert über GitHub Actions: ein Tag der Form
+`v*.*.*` baut das signierte AppImage und veröffentlicht die GitHub-Release
+mit den Update-Artefakten (`latest.json` + Signatur). Die App prüft Updates
+beim Start (abschaltbar) und manuell in *Einstellungen → Updates*;
+Installation nur nach Bestätigung. Details zu Signierschlüsseln, Tagging,
+Erstinstallation und der Einschränkung bei Schlüsselverlust stehen in
+[`docs/RELEASE.md`](docs/RELEASE.md).
+
 ## Lizenz
 
 siehe `LICENSE`-Datei (persönliche Nutzung, siehe Nutzungsgrenzen oben).

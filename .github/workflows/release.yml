@@ -1,0 +1,105 @@
+# Release-Pipeline (Task 12.5, OpenSpec build-linux-notes-app).
+#
+# Auslöser ist ein Tag der Form v*.*.*. Der Job prüft in dieser Reihenfolge
+# Tests, Inhalts-Reinheit, Versions-Synchronität und die Tag-Passung zur
+# App-Version — schlägt eine Prüfung fehl, wird nicht gebaut und nichts
+# veröffentlicht. Danach baut tauri-action das Linux-x64-AppImage und
+# veröffentlicht die GitHub-Release mit neutralen, nicht-zugehörigkeitshin-
+# weisenden Texten. Die signierten Update-Artefakte (AppImage-Signatur und
+# latest.json) erzeugt der Build selbst, sobald die privaten Signier-
+# Schlüssel als Umgebungsvariablen gesetzt sind (includeUpdaterJson lädt
+# latest.json zusätzlich hoch).
+#
+# Secrets (nur hier abgelegt, niemals im Repo — siehe docs/RELEASE.md):
+#   TAURI_SIGNING_PRIVATE_KEY        Inhalt der privaten Signierdatei
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  Passwort der Signierdatei
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@v4
+
+      - name: Node einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Rust einrichten
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Linux-Bibliotheken installieren
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Abhängigkeiten installieren
+        run: npm ci
+
+      - name: Frontend-Tests
+        run: npx vitest run
+
+      - name: Inhalts-Reinheits-Prüfung
+        run: npm run check:content
+
+      - name: Versions-Synchron-Prüfung
+        run: npm run check:version
+
+      - name: Tag-Passung zur App-Version prüfen
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PKG="$(node -p "require('./package.json').version")"
+          if [ "$TAG" != "$PKG" ]; then
+            echo "Tag v$TAG passt nicht zur App-Version $PKG — bitte zuerst versionsangleichen." >&2
+            exit 1
+          fi
+
+      - name: Rust-Tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: AppImage bauen, Update-Artefakte signieren, Release veröffentlichen
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Bible Study Notes ${{ github.ref_name }}"
+          releaseBody: |
+            Persönliche Bibel-Notizen-App für Linux (AppImage, x64).
+
+            Kein offizielles Release eines Verlags und keine Verbindung zu
+            einem Verlag oder einer Organisation — ein unabhängiges,
+            persönlich genutztes Werkzeug. Alle Inhalte und Notizen bleiben
+            lokal auf dem Gerät; keine Telemetrie, keine gebündelten
+            Publications-Inhalte.
+
+            Enthalten: AppImage sowie signierte Update-Artefakte
+            (latest.json mit Signatur) für den automatischen Update-Check.
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
+          args: --bundles appimage

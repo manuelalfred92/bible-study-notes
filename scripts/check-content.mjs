@@ -34,6 +34,7 @@ const SKIP_DIRS = new Set([
 // Pfade, deren INHALT Publikations-Endungen nennen darf (Doku/Specs/Guards).
 const CONTENT_ALLOW_PREFIXES = [
   "README.md",
+  "docs/",
   "openspec/",
   "scripts/check-content.mjs",
   ".gitignore",

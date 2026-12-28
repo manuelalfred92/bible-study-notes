@@ -1,22 +1,50 @@
 <script lang="ts">
   import { settings, setBool } from "../lib/settings.svelte";
   import { APP_VERSION } from "../lib/version";
-  import { checkForUpdates, type UpdateCheckResult } from "../lib/updates";
+  import {
+    checkForUpdates,
+    installUpdate,
+    RELEASE_URL,
+    type UpdateCheckResult,
+    type UpdateInstallOutcome,
+    type UpdateProgress,
+  } from "../lib/updates";
+  import { updateFlow } from "../lib/updateFlow.svelte";
 
   /**
-   * Gruppe „Updates“ (Task 5.5): Versionsstand, automatischer Update-Check
-   * und manuelle Prüfung mit Statusmeldung. Der echte Signatur-Check über
-   * GitHub Releases folgt mit Aufgabenpaket 12.1 (tauri-plugin-updater);
-   * bis dahin meldet die Prüfung ohne Adapter „aktuell“.
+   * Gruppe „Updates“ (Tasks 5.5, 12.2–12.4): Versionsstand, automatischer
+   * Check, manuelle Prüfung, Installations-Fluss mit Bestätigung,
+   * Fortschritt und Release-Link bei Fehlern. Die Signatur-Prüfung und
+   * der Neustart übernimmt das tauri-plugin-updater; ein Fehlschlag
+   * blockiert die App nie.
    */
 
   let checking = $state(false);
   let result = $state<UpdateCheckResult | null>(null);
+  /** Bestätigungspanel vor dem Download (Task 12.3). */
+  let confirming = $state(false);
+  let installing = $state(false);
+  let progress = $state<UpdateProgress | null>(null);
+  let outcome = $state<UpdateInstallOutcome | null>(null);
+
+  /** Manuelles Ergebnis hat Vorrang; ohne manuelle Prüfung greift der
+   * stille Fund des Start-Checks (Task 12.2). */
+  const activeUpdate = $derived(
+    result
+      ? result.status === "available"
+        ? result
+        : null
+      : updateFlow.autoResult?.status === "available"
+        ? updateFlow.autoResult
+        : null,
+  );
 
   async function manualCheck(): Promise<void> {
     if (checking) return;
     checking = true;
     result = null;
+    outcome = null;
+    confirming = false;
     try {
       result = await checkForUpdates();
     } finally {
@@ -36,6 +64,62 @@
         return "Prüfung fehlgeschlagen — die App bleibt voll nutzbar.";
       default:
         return "";
+    }
+  }
+
+  /** Byteslesbar für die Statusmeldung (deutsch, 1 Nachkommastelle). */
+  function formatMB(bytes: number): string {
+    return (bytes / (1024 * 1024)).toFixed(1).replace(".", ",");
+  }
+
+  const progressText = $derived(() => {
+    if (!progress) return "Wird heruntergeladen …";
+    const received = formatMB(progress.received);
+    if (progress.total) {
+      const pct = Math.min(100, Math.round((progress.received / progress.total) * 100));
+      return `Wird heruntergeladen … ${pct} % (${received} von ${formatMB(progress.total)} MB)`;
+    }
+    return `Wird heruntergeladen … ${received} MB`;
+  });
+
+  function askInstall(): void {
+    outcome = null;
+    confirming = true;
+  }
+
+  function cancelInstall(): void {
+    if (installing) return;
+    confirming = false;
+  }
+
+  async function confirmInstall(): Promise<void> {
+    if (!activeUpdate || installing) return;
+    installing = true;
+    progress = null;
+    outcome = null;
+    try {
+      outcome = await installUpdate(activeUpdate, (p) => {
+        progress = p;
+      });
+      if (outcome.kind === "installed") {
+        // Das Plugin startet die App neu; falls das nicht passiert,
+        // zeigt die Meldung unten den manuellen Neustart an.
+        confirming = false;
+      } else {
+        confirming = false;
+      }
+    } finally {
+      installing = false;
+    }
+  }
+
+  /** Release-Seite öffnen: im Tauri-Webview über den Opener, sonst neu. */
+  async function openRelease(): Promise<void> {
+    try {
+      const { openUrl } = await import("@tauri-apps/plugin-opener");
+      await openUrl(RELEASE_URL);
+    } catch {
+      window.open(RELEASE_URL, "_blank", "noopener");
     }
   }
 </script>
@@ -71,7 +155,7 @@
       ><i></i></button>
     </div>
 
-    <div class="set-row last" data-testid="setting-row-manualUpdateCheck">
+    <div class="set-row" data-testid="setting-row-manualUpdateCheck">
       <div class="set-row-main">
         <div class="set-row-title">Nach Updates suchen</div>
         <div class="set-row-desc">Manuelle Prüfung mit Statusmeldung (prüft, aktuell, Update verfügbar).</div>
@@ -99,5 +183,170 @@
         {checking ? "Prüfe …" : "Prüfen"}
       </button>
     </div>
+
+    {#if activeUpdate && !installing}
+      <!-- Fund aus manuellem Check oder stiller Start-Prüfung (Task 12.2). -->
+      <div class="set-row last" data-testid="update-available-row">
+        <div class="set-row-main">
+          <div class="set-row-title">
+            Version {activeUpdate.version} ist verfügbar
+          </div>
+          <div class="set-row-desc">
+            {#if !result && updateFlow.autoResult}
+              Beim Start gefunden — Installation mit Bestätigung.
+            {:else}
+              Installation mit Bestätigung; die App startet danach neu.
+            {/if}
+          </div>
+          {#if activeUpdate.notes}
+            <pre class="update-notes" data-testid="update-notes">{activeUpdate.notes}</pre>
+          {/if}
+
+          {#if confirming}
+            <!-- Explizite Bestätigung vor Download + Neustart (Task 12.3). -->
+            <div class="update-confirm" data-testid="update-install-confirm" role="alertdialog">
+              <p>
+                Version {activeUpdate.version} herunterladen und installieren?
+                Die App startet danach neu; Notizen und Einstellungen bleiben erhalten.
+              </p>
+              <div class="update-confirm-actions">
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm"
+                  data-testid="update-install-cancel-btn"
+                  onclick={cancelInstall}
+                >
+                  Abbrechen
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  data-testid="update-install-confirm-btn"
+                  onclick={confirmInstall}
+                >
+                  Installieren
+                </button>
+              </div>
+            </div>
+          {:else}
+            <button
+              type="button"
+              class="btn btn-sm"
+              data-testid="update-install"
+              onclick={askInstall}
+            >
+              Jetzt installieren
+            </button>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
+    {#if installing}
+      <div class="set-row last" data-testid="update-installing-row">
+        <div class="set-row-main">
+          <div class="set-row-title">{progressText()}</div>
+          {#if progress?.total}
+            <div
+              class="update-progress"
+              data-testid="update-progress"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.min(100, Math.round((progress.received / progress.total) * 100))}
+            >
+              <i style="width: {Math.min(100, Math.round((progress.received / progress.total) * 100))}%"></i>
+            </div>
+          {:else}
+            <div class="update-progress indeterminate" data-testid="update-progress" role="progressbar">
+              <i></i>
+            </div>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
+    {#if outcome}
+      <!-- Abschlussmeldung der Installation (Task 12.3/12.4). -->
+      <div class="set-row last">
+        <div class="set-row-main">
+          {#if outcome.kind === "installed"}
+            <p class="update-status ok" data-testid="update-install-result" role="status">
+              Installation abgeschlossen — die App startet neu. Falls nicht, bitte manuell neu starten.
+            </p>
+          {:else if outcome.kind === "cancelled"}
+            <p class="update-status" data-testid="update-install-result" role="status">
+              Installation abgebrochen.
+            </p>
+          {:else}
+            <p class="update-status err" data-testid="update-install-result" role="alert">
+              {outcome.message}
+            </p>
+            <button
+              type="button"
+              class="btn btn-outline btn-sm"
+              data-testid="update-release-link"
+              onclick={openRelease}
+            >
+              Release-Seite öffnen
+            </button>
+          {/if}
+        </div>
+      </div>
+    {/if}
   </div>
 </div>
+
+<style>
+  .update-notes {
+    margin: 8px 0;
+    padding: 8px 10px;
+    max-height: 160px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    font-size: 12px;
+    line-height: 1.5;
+    border: 1px solid var(--border, #d0d0d0);
+    border-radius: 8px;
+    background: var(--bg-soft, #f6f6f6);
+  }
+  .update-confirm {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--border, #d0d0d0);
+    border-radius: 8px;
+    background: var(--bg-soft, #f6f6f6);
+  }
+  .update-confirm p {
+    margin: 0 0 8px;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .update-confirm-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+  }
+  .update-progress {
+    margin-top: 8px;
+    height: 6px;
+    border-radius: 3px;
+    background: var(--bg-soft, #e4e4e4);
+    overflow: hidden;
+  }
+  .update-progress i {
+    display: block;
+    height: 100%;
+    border-radius: 3px;
+    background: var(--accent, #2f6fed);
+    transition: width 120ms linear;
+  }
+  .update-progress.indeterminate i {
+    width: 40%;
+    animation: update-slide 1.2s ease-in-out infinite;
+  }
+  @keyframes update-slide {
+    0% { margin-left: -40%; }
+    100% { margin-left: 100%; }
+  }
+</style>
