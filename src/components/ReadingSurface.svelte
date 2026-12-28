@@ -1,0 +1,784 @@
+<script lang="ts">
+  /**
+   * Lesefläche für Bibelstellen (Task 8.7, OpenSpec bible-reader §7).
+   *
+   * Drei Placement-Arten gemäß `settings.readerOpenIn` × Layout
+   * (`readerSurfaceFor`):
+   * - sidebar:    Spalte im Layout (AppShell-Raster), Seite Links/Rechts
+   *               konfigurierbar, begrenzte Breite, Editor bleibt bedienbar
+   * - sidesheet:  Overlay-Sheet von der konfigurierten Seite (compact)
+   * - popup:      Bottom-Sheet (compact) bzw. Karte (desktop)
+   *
+   * Inhalt: Referenz, NWT-Vers-Text, Kapitel-Kontext, Position in der
+   * Notiz-Referenzliste („1 von 2 Bibelstellen"), Kapitel vor/zurück,
+   * „Vers-Text als Zitat einfügen". Schließen über Steuerelement,
+   * Outside-Tap (Scrim) oder Escape — der Fokus kehrt zum Auslöser
+   * zurück. Ohne NWT: Import-Aufforderung. Die Notiz bleibt beim Lesen
+   * bearbeitbar; Referenzwechsel aktualisiert die Fläche, Resize
+   * berechnet nur das Placement neu.
+   *
+   * Design: docs/mockups/desktop.html `.reader-pane` (Sidebar),
+   * phone-reader.html `.popup-sheet` (Bottom-Sheet).
+   */
+  import { onMount } from "svelte";
+  import { setActiveArea } from "../lib/state.svelte";
+  import { currentLayout } from "../lib/layout.svelte";
+  import { settings } from "../lib/settings.svelte";
+  import { appStatus } from "../lib/status.svelte";
+  import { formatReference, type ReferenceBody } from "../lib/referenceEngine";
+  import { bibleVerseText, readingStateSet } from "../lib/api";
+  import { insertBibleReference } from "../lib/noteEditor.svelte";
+  import {
+    reading,
+    closeReader,
+    goToNoteRef,
+    nextChapter,
+    prevChapter,
+    chapterNavBounds,
+    readerSurfaceFor,
+    activeRefLabel,
+    noteRefPositionLabel,
+  } from "../lib/reading.svelte";
+
+  const layout = $derived(currentLayout());
+  const kind = $derived(readerSurfaceFor(layout));
+  const side = $derived(settings.readerSidebarSide);
+
+  // --- Vers-Text der aktiven Stelle ----------------------------------------
+  let verseText = $state<string | null>(null);
+  let verseLoading = $state(false);
+  /** Sequenzzähler: späte Antworten alter Referenzen verwerfen. */
+  let loadSeq = 0;
+
+  $effect(() => {
+    const ref = reading.reference;
+    if (!reading.open || ref === null) {
+      verseText = null;
+      verseLoading = false;
+      return;
+    }
+    const seq = ++loadSeq;
+    if (ref.from === null || ref.to === null) {
+      // Nur eine Kapitel-Referenz: kein Einzelvers-Text vorhanden.
+      verseText = null;
+      verseLoading = false;
+      return;
+    }
+    verseLoading = true;
+    bibleVerseText(ref.book, ref.chapter, ref.from, ref.to).then((text) => {
+      if (seq !== loadSeq) return;
+      verseText = text;
+      verseLoading = false;
+    });
+  });
+
+  // --- Fokus-Rückgabe beim Schließen ----------------------------------------
+  let wasOpen = false;
+  let restoreTo: HTMLElement | null = null;
+  $effect(() => {
+    if (reading.open) {
+      if (!wasOpen) {
+        wasOpen = true;
+        restoreTo =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+      }
+    } else if (wasOpen) {
+      wasOpen = false;
+      const el = restoreTo;
+      restoreTo = null;
+      queueMicrotask(() => el?.focus?.());
+    }
+  });
+
+  // --- Escape schließt (Spec: Schließen-Steuerung) ---------------------------
+  onMount(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === "Escape" && reading.open) closeReader();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // --- Kapitel-Navigation (Grenzen deaktiviert) ------------------------------
+  const bounds = $derived(chapterNavBounds());
+
+  function navChapter(dir: 1 | -1): void {
+    const before = reading.reference?.chapter;
+    if (dir === 1) nextChapter();
+    else prevChapter();
+    const ref = reading.reference;
+    // Gelesene Position persistieren („Weiterlesen“-Karte).
+    if (ref && ref.chapter !== before) {
+      void readingStateSet(ref.book, ref.chapter, ref.from ?? 1);
+    }
+  }
+
+  // --- „Vers-Text als Zitat einfügen" -----------------------------------------
+  let quoteMessage = $state<string | null>(null);
+
+  function flash(msg: string): void {
+    quoteMessage = msg;
+    window.setTimeout(() => {
+      quoteMessage = null;
+    }, 2600);
+  }
+
+  async function insertQuote(): Promise<void> {
+    const ref = reading.reference;
+    if (!ref) return;
+    const body: ReferenceBody = {
+      chapter: ref.chapter,
+      chapterEnd: ref.chapter,
+      verseSegments:
+        ref.from !== null && ref.to !== null ? [[ref.from, ref.to]] : null,
+    };
+    // quoteOverride: true — der Zitat-Knoten entsteht immer; die
+    // Inline-Referenz bleibt einmalig (kein Doppel).
+    const result = await insertBibleReference(
+      { book: ref.book, body },
+      { quoteOverride: true },
+    );
+    if (!result.ok) return;
+    flash(
+      result.missingNwt
+        ? "NWT fehlt — nur die Referenz wurde eingefügt."
+        : "Zitat in Notiz eingefügt.",
+    );
+  }
+
+  // --- Kopieren/Teilen (Bottom-Sheet-Aktionsleiste, Mockup) --------------------
+  async function copyVerse(): Promise<void> {
+    const text = verseText
+      ? `${verseText} (${activeRefLabel()})`
+      : activeRefLabel();
+    try {
+      await navigator.clipboard.writeText(text);
+      flash("Text kopiert.");
+    } catch {
+      // Clipboard verweigert — Fehler still verwerfen.
+    }
+  }
+
+  function shareVerse(): void {
+    const ref = reading.reference;
+    if (!ref || typeof navigator.share !== "function") return;
+    void navigator
+      .share({ title: activeRefLabel(), text: verseText ?? "" })
+      .catch(() => {});
+  }
+
+  function gotoSettings(): void {
+    setActiveArea("einstellungen");
+  }
+
+  function gotoImport(): void {
+    closeReader();
+    setActiveArea("import");
+  }
+
+  const verseCountLabel = $derived.by(() => {
+    const ref = reading.reference;
+    if (!ref || ref.from === null || ref.to === null) return null;
+    const n = ref.to - ref.from + 1;
+    return `${n} ${n === 1 ? "Vers" : "Verse"}`;
+  });
+  const posLabel = $derived(noteRefPositionLabel());
+  const kicker = $derived(
+    reading.source === "note"
+      ? "Aus der Notiz geöffnet"
+      : "Aus dem Bibel-Bereich geöffnet",
+  );
+</script>
+
+{#snippet content()}
+  <header class="rs-head">
+    <svg class="rs-ico" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M18 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2zm0 18H6V4h2v8l2.5-1.5L13 12V4h5v16z"
+      />
+    </svg>
+    <span class="rs-head-title">Bibelstelle</span>
+    <button
+      type="button"
+      class="icon-btn"
+      title="In Einstellungen ändern"
+      aria-label="In Einstellungen ändern"
+      data-testid="reader-settings"
+      onclick={gotoSettings}
+    >
+      <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+        <path
+          fill="currentColor"
+          d="M19.14 12.94c.04-.3.06-.61.06-.94s-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6a3.61 3.61 0 0 1-3.6-3.6 3.61 3.61 0 0 1 3.6-3.6 3.61 3.61 0 0 1 3.6 3.6 3.61 3.61 0 0 1-3.6 3.6z"
+        />
+      </svg>
+    </button>
+    <button
+      type="button"
+      class="icon-btn"
+      title="Schließen"
+      aria-label="Schließen"
+      data-testid="reader-close"
+      onclick={closeReader}>×</button
+    >
+  </header>
+
+  <div class="rs-body">
+    <div class="rs-kicker">{kicker}</div>
+    <div class="rs-ref" data-testid="reader-ref">{activeRefLabel()}</div>
+    <div class="rs-tags">
+      <span class="pill">NWT</span>
+      <span class="pill neutral">Kapitel {reading.reference?.chapter ?? ""}</span>
+      {#if verseCountLabel}
+        <span class="pill neutral">{verseCountLabel}</span>
+      {/if}
+      {#if reading.source === "note" && reading.noteRefs.length > 1}
+        <span class="pill accent">Aus deiner Notiz</span>
+      {/if}
+    </div>
+
+    <div class="rs-nav">
+      <button
+        type="button"
+        class="nav-arrow"
+        data-testid="reader-prev"
+        disabled={!bounds.hasPrev}
+        aria-label="Vorheriges Kapitel"
+        onclick={() => navChapter(-1)}>‹</button
+      >
+      <button
+        type="button"
+        class="nav-arrow"
+        data-testid="reader-next"
+        disabled={!bounds.hasNext}
+        aria-label="Nächstes Kapitel"
+        onclick={() => navChapter(1)}>›</button
+      >
+      {#if posLabel}
+        <span class="nav-count" data-testid="reader-pos">{posLabel}</span>
+      {/if}
+      {#if reading.source === "note"}
+        <span class="nav-ref">in dieser Notiz</span>
+      {/if}
+    </div>
+
+    <div class="rs-verse" data-testid="reader-verse">
+      {#if verseLoading}
+        <p class="rs-hint" data-testid="reader-loading">Lädt …</p>
+      {:else if verseText === null}
+        {#if !appStatus.hasBible}
+          <!-- NWT fehlt: Import-Aufforderung statt Vers-Text (Spec). -->
+          <div class="rs-import" data-testid="reader-import-prompt">
+            <p>Für den Vers-Text muss die NWT-Bibel importiert sein.</p>
+            <button
+              type="button"
+              class="btn btn-primary"
+              data-testid="reader-import-btn"
+              onclick={gotoImport}>NWT importieren</button
+            >
+          </div>
+        {:else if reading.reference?.from === null || reading.reference?.to === null}
+          <p class="rs-hint" data-testid="reader-no-verse">
+            Nur die Referenz steht bereit — kein Einzelvers gewählt.
+          </p>
+        {:else}
+          <p class="rs-hint" data-testid="reader-no-text">
+            Kein Vers-Text in der lokalen Bibel vorhanden.
+          </p>
+        {/if}
+      {:else}
+        <p class="rs-verse-text">
+          {#if reading.reference?.from !== null && reading.reference?.from !== undefined}
+            <span class="verse-num">{reading.reference?.from}</span>
+          {/if}{verseText}
+        </p>
+      {/if}
+    </div>
+
+    {#if reading.noteRefs.length > 0}
+      <div class="rs-divider"></div>
+      <div class="rs-subhead">Bibelstellen in dieser Notiz</div>
+      <div class="rs-inline-list">
+        {#each reading.noteRefs as nr, i (i)}
+          <button
+            type="button"
+            class={["ref-chip", i === reading.noteRefIndex ? "active" : ""]}
+            data-testid={`note-ref-chip-${i}`}
+            onclick={() => goToNoteRef(i)}
+            >{formatReference(nr.book, nr.body, settings.referenceFormat) ?? ""}</button
+          >
+        {/each}
+      </div>
+      <p class="rs-hinweis">
+        Die Referenz bleibt immer Teil deiner Notiz. Der Vers-Text wird nur
+        als Zitat eingefügt, wenn du es möchtest.
+      </p>
+    {/if}
+  </div>
+
+  <footer class="rs-foot">
+    <button
+      type="button"
+      class="btn btn-primary"
+      data-testid="reader-insert-quote"
+      onclick={() => void insertQuote()}>Vers-Text als Zitat einfügen</button
+    >
+    <div class="rs-foot-hint">In Einstellungen: Popup statt Seitenleiste</div>
+  </footer>
+
+  {#if quoteMessage}
+    <div class="rs-toast" data-testid="reader-quote-feedback" role="status">
+      {quoteMessage}
+    </div>
+  {/if}
+{/snippet}
+
+{#if reading.open && reading.reference !== null}
+  {#if kind === "sidebar"}
+    <!-- In-Layout-Spalte (AppShell-Rastergebiet "reader"). -->
+    <aside
+      class="rs rs-sidebar"
+      data-testid="reader-surface"
+      data-surface="sidebar"
+      data-side={side}
+    >
+      {@render content()}
+    </aside>
+  {:else if kind === "sidesheet"}
+    <!-- Seitenleiste erzwingen im Einzelpane → Side-Sheet-Overlay. -->
+    <div
+      class="rs-scrim"
+      role="button"
+      tabindex="-1"
+      aria-label="Lesefläche schließen"
+      data-testid="reader-scrim"
+      onclick={closeReader}
+      onkeydown={(e) => {
+        if (e.key === "Enter" || e.key === " ") closeReader();
+      }}
+    ></div>
+    <aside
+      class="rs rs-sidesheet"
+      data-testid="reader-surface"
+      data-surface="sidesheet"
+      data-side={side}
+    >
+      {@render content()}
+    </aside>
+  {:else if layout === "compact"}
+    <!-- Popup im Einzelpane → Bottom-Sheet (Mockup phone-reader). -->
+    <div
+      class="rs-scrim"
+      role="button"
+      tabindex="-1"
+      aria-label="Lesefläche schließen"
+      data-testid="reader-scrim"
+      onclick={closeReader}
+      onkeydown={(e) => {
+        if (e.key === "Enter" || e.key === " ") closeReader();
+      }}
+    ></div>
+    <div
+      class="rs rs-popup-sheet"
+      data-testid="reader-surface"
+      data-surface="popup"
+    >
+      <div class="sheet-grabber" aria-hidden="true"></div>
+      {@render content()}
+      <div class="rs-sheet-actions">
+        <button
+          type="button"
+          class="btn btn-outline"
+          data-testid="reader-copy"
+          onclick={() => void copyVerse()}>Text kopieren</button
+        >
+        <button
+          type="button"
+          class="btn btn-outline"
+          data-testid="reader-share"
+          onclick={shareVerse}>Teilen</button
+        >
+      </div>
+      <p class="rs-sheet-footnote">
+        Tippe außerhalb des Popups, um zu schließen.
+      </p>
+    </div>
+  {:else}
+    <!-- Popup erzwungen auf Desktop → schwebende Karte, ohne Scrim
+         (die Notiz bleibt bearbeitbar). -->
+    <div
+      class="rs rs-popup-card"
+      data-testid="reader-surface"
+      data-surface="popup"
+    >
+      {@render content()}
+    </div>
+  {/if}
+{/if}
+
+<style>
+  /* --- Gemeinsame Surface-Teile ------------------------------------------- */
+  .rs {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--panel-2);
+    color: var(--text);
+  }
+  .rs-head {
+    height: 56px;
+    border-bottom: 1px solid var(--line);
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+  }
+  .rs-ico {
+    color: var(--accent);
+    flex: none;
+  }
+  .rs-head-title {
+    font-size: 13px;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+    flex: 1;
+    min-width: 0;
+  }
+  .icon-btn {
+    width: 34px;
+    height: 34px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--muted);
+    font-size: 18px;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    flex: none;
+  }
+  .icon-btn:hover {
+    background: var(--panel-3);
+  }
+
+  .rs-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 18px 16px 12px;
+  }
+  .rs-kicker {
+    font-size: 9.5px;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--accent);
+  }
+  .rs-ref {
+    font-size: 24px;
+    line-height: 1.12;
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    margin: 5px 0 8px;
+    overflow-wrap: break-word;
+  }
+  .rs-tags {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    background: var(--accent);
+    color: #fff;
+  }
+  .pill.neutral {
+    background: var(--panel-3);
+    color: var(--muted);
+  }
+  .pill.accent {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .rs-nav {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 9px;
+    background: var(--panel-3);
+    border-radius: 12px;
+    margin-bottom: 14px;
+  }
+  .nav-arrow {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    display: grid;
+    place-items: center;
+    color: var(--muted);
+    font-size: 15px;
+    cursor: pointer;
+    flex: none;
+  }
+  .nav-arrow:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .nav-count {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--muted);
+  }
+  .nav-ref {
+    margin-left: auto;
+    font-size: 10.5px;
+    color: var(--faint);
+  }
+
+  .rs-verse {
+    margin-bottom: 4px;
+  }
+  .rs-verse-text {
+    margin: 0;
+    font-size: var(--content-font-size, 15px);
+    font-family: var(--content-font-family);
+    line-height: var(--content-line-height, 1.7);
+    color: var(--text);
+    overflow-wrap: break-word;
+  }
+  .rs-verse-text .verse-num {
+    font-size: 10.5px;
+    font-weight: 800;
+    color: var(--accent);
+    vertical-align: 2px;
+    margin-right: 4px;
+  }
+  .rs-hint {
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.55;
+    margin: 0;
+  }
+  .rs-import p {
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.55;
+    margin: 0 0 10px;
+  }
+
+  .rs-divider {
+    height: 1px;
+    background: var(--line);
+    margin: 14px 0 12px;
+  }
+  .rs-subhead {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--faint);
+    margin-bottom: 8px;
+  }
+  .rs-inline-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .ref-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 9px;
+    border-radius: 8px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 650;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .ref-chip.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .rs-hinweis {
+    font-size: 11px;
+    color: var(--faint);
+    line-height: 1.5;
+    margin: 12px 0 0;
+  }
+
+  .rs-foot {
+    border-top: 1px solid var(--line);
+    padding: 12px 14px 14px;
+    background: var(--panel);
+    flex: none;
+  }
+  .rs-foot .btn {
+    width: 100%;
+    height: 42px;
+    border-radius: 11px;
+  }
+  .rs-foot-hint {
+    margin-top: 8px;
+    font-size: 10.5px;
+    color: var(--faint);
+    text-align: center;
+  }
+  .btn {
+    border: 0;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .btn-primary {
+    background: var(--accent);
+    color: #fff;
+    box-shadow: 0 4px 12px rgba(47, 107, 79, 0.25);
+  }
+  .btn-outline {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    color: var(--muted);
+  }
+
+  .rs-toast {
+    position: absolute;
+    left: 50%;
+    bottom: 76px;
+    transform: translateX(-50%);
+    background: var(--text);
+    color: var(--bg);
+    font-size: 11.5px;
+    font-weight: 650;
+    padding: 7px 13px;
+    border-radius: 999px;
+    box-shadow: var(--shadow);
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  /* --- Sidebar: Spalte im Layout (AppShell setzt das Rastergebiet) --------- */
+  .rs-sidebar {
+    grid-area: reader;
+    height: 100%;
+    overflow: hidden;
+    border-left: 1px solid var(--line);
+    position: relative;
+  }
+  .rs-sidebar[data-side="left"] {
+    border-left: 0;
+    border-right: 1px solid var(--line);
+  }
+
+  /* --- Side-Sheet: Overlay von der konfigurierten Seite --------------------- */
+  .rs-scrim {
+    position: fixed;
+    inset: 0;
+    background: rgba(25, 32, 27, 0.28);
+    z-index: 25;
+  }
+  .rs-sidesheet {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    width: min(360px, 88vw);
+    z-index: 26;
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+  .rs-sidesheet[data-side="right"] {
+    right: 0;
+    border-left: 1px solid var(--line);
+  }
+  .rs-sidesheet[data-side="left"] {
+    left: 0;
+    border-right: 1px solid var(--line);
+  }
+
+  /* --- Popup: Bottom-Sheet (compact) ---------------------------------------- */
+  .rs-popup-sheet {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 26;
+    background: var(--panel);
+    border-radius: 24px 24px 0 0;
+    box-shadow: 0 -14px 40px rgba(25, 32, 27, 0.18);
+    padding: 10px 16px 18px;
+    max-height: 84vh;
+    overflow-y: auto;
+  }
+  .sheet-grabber {
+    width: 38px;
+    height: 4px;
+    border-radius: 99px;
+    background: var(--panel-3);
+    margin: 0 auto 10px;
+    flex: none;
+  }
+  .rs-popup-sheet .rs-head,
+  .rs-popup-sheet .rs-foot {
+    border: 0;
+    background: transparent;
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .rs-popup-sheet .rs-body {
+    padding-left: 0;
+    padding-right: 0;
+    overflow: visible;
+  }
+  .rs-sheet-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .rs-sheet-actions .btn {
+    flex: 1;
+    height: 44px;
+    border-radius: 13px;
+  }
+  .rs-sheet-footnote {
+    text-align: center;
+    font-size: 10.5px;
+    color: var(--faint);
+    margin: 9px 0 0;
+    line-height: 1.4;
+  }
+
+  /* --- Popup erzwungen (Desktop): schwebende Karte --------------------------- */
+  .rs-popup-card {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    width: min(360px, calc(100vw - 32px));
+    max-height: min(640px, calc(100vh - 32px));
+    z-index: 26;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    box-shadow: 0 18px 50px rgba(25, 32, 27, 0.22);
+    overflow: hidden;
+  }
+</style>

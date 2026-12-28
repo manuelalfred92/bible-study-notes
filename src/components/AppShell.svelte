@@ -2,11 +2,19 @@
   import { onMount } from "svelte";
   import { ui, requestCloseCompactEditor } from "../lib/state.svelte";
   import { currentLayout, watchLayout } from "../lib/layout.svelte";
+  import {
+    reading,
+    readerSurfaceFor,
+    readerSidebarWidthPx,
+  } from "../lib/reading.svelte";
+  import { settings } from "../lib/settings.svelte";
   import SidebarNav from "./SidebarNav.svelte";
   import TabStrip from "./TabStrip.svelte";
   import BottomNav from "./BottomNav.svelte";
   import NoteListPane from "./NoteListPane.svelte";
   import NoteEditorPane from "./NoteEditorPane.svelte";
+  import BibleArea from "./BibleArea.svelte";
+  import ReadingSurface from "./ReadingSurface.svelte";
   import AreaPlaceholder from "./AreaPlaceholder.svelte";
   import SettingsSection from "./SettingsSection.svelte";
   import SaveGuardDialog from "./SaveGuardDialog.svelte";
@@ -17,8 +25,26 @@
 
   const layout = $derived(currentLayout());
 
+  // Lesefläche (Task 8.7): Sidebar-Modus braucht eine zusätzliche
+  // Raster-Spalte; die Breite hängt von der Viewport-Begrenzung ab und
+  // wird bei Resize neu berechnet (Placement ändert sich, die Fläche
+  // bleibt offen und der Editor behält seinen Zustand).
+  let resizeTick = $state(0);
+  onMount(() => {
+    const bump = (): void => {
+      resizeTick++;
+    };
+    window.addEventListener("resize", bump);
+    return () => window.removeEventListener("resize", bump);
+  });
+
+  const surface = $derived(reading.open ? readerSurfaceFor(layout) : null);
+  const readerWidth = $derived.by(() => {
+    void resizeTick;
+    return surface === "sidebar" ? readerSidebarWidthPx() : 0;
+  });
+
   const areaHints: Record<string, string> = {
-    bibel: "Die lokale Bibel-Datenbank entsteht durch Import einer selbst bereitgestellten Datei.",
     import: "Import von Arbeitsheft-Dateien und Text-Einfügen folgen hier.",
   };
 </script>
@@ -30,7 +56,16 @@
   - expanded (>=1024px): Navigation + Liste + Editor (drei Pane)
 -->
 <div
-  class={["app-shell", `layout-${layout}`]}
+  class={[
+    "app-shell",
+    `layout-${layout}`,
+    surface === "sidebar"
+      ? settings.readerSidebarSide === "left"
+        ? "reader-left"
+        : "reader-right"
+      : "",
+  ]}
+  style={surface === "sidebar" ? `--reader-w: ${readerWidth}px` : undefined}
   data-layout={layout}
   data-area={ui.activeArea}
   data-compact-view={layout === "compact" && ui.activeArea === "notizen" && ui.compactEditorOpen ? "editor" : "list"}
@@ -56,9 +91,15 @@
     {/if}
   {:else if ui.activeArea === "einstellungen"}
     <SettingsSection />
+  {:else if ui.activeArea === "bibel"}
+    <BibleArea />
   {:else}
     <AreaPlaceholder title={ui.activeArea} hint={areaHints[ui.activeArea] ?? ""} />
   {/if}
+
+  <!-- Lesefläche für Bibelstellen (Task 8.7): global, damit der Zustand
+       beim Bereichswechsel bleibt und die Notiz weiter bearbeitbar ist. -->
+  <ReadingSurface />
 
   <!-- Globale Dialoge: Navigations-Guard und Lösch-Bestätigung (Task 6.2/6.3). -->
   <SaveGuardDialog />
@@ -122,5 +163,48 @@
     grid-template-areas:
       "main"
       "nav";
+  }
+
+  /* Lesefläche als Seitenleiste (Task 8.7): zusätzliche Spalte mit Breite
+     --reader-w (aus readerSidebarWidthPx(), bei Resize neu berechnet).
+     Die nicht-notizen-Gitter haben Vorrang (höhere Spezifität). */
+  .layout-expanded.reader-right {
+    grid-template-columns: 236px 332px 1fr var(--reader-w);
+    grid-template-areas: "nav list editor reader";
+  }
+  .layout-expanded.reader-left {
+    grid-template-columns: var(--reader-w) 236px 332px 1fr;
+    grid-template-areas: "reader nav list editor";
+  }
+  .layout-expanded[data-area]:not([data-area="notizen"]).reader-right {
+    grid-template-columns: 236px 1fr var(--reader-w);
+    grid-template-areas: "nav main reader";
+  }
+  .layout-expanded[data-area]:not([data-area="notizen"]).reader-left {
+    grid-template-columns: var(--reader-w) 236px 1fr;
+    grid-template-areas: "reader nav main";
+  }
+  .layout-medium.reader-right {
+    grid-template-columns: 312px 1fr var(--reader-w);
+    grid-template-areas:
+      "nav nav"
+      "list editor reader";
+  }
+  .layout-medium.reader-left {
+    grid-template-columns: var(--reader-w) 312px 1fr;
+    grid-template-areas:
+      "nav nav"
+      "reader list editor";
+  }
+  .layout-medium[data-area]:not([data-area="notizen"]).reader-right {
+    grid-template-areas:
+      "nav nav"
+      "main main reader";
+  }
+  .layout-medium[data-area]:not([data-area="notizen"]).reader-left {
+    grid-template-columns: var(--reader-w) 312px 1fr;
+    grid-template-areas:
+      "nav nav"
+      "reader main main";
   }
 </style>

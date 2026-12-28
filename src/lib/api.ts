@@ -268,3 +268,86 @@ export async function bibleChapterVerseCount(
   if (!(await isTauri())) return null;
   return invoke("bible_chapter_verse_count", { book, chapter });
 }
+
+// ---------------------------------------------------------------------------
+// Bibel-Leser und lokale Suche (Task-Gruppe 8)
+// ---------------------------------------------------------------------------
+
+/** Ein Vers eines Kapitels (spiegelt Rust `ChapterVerse`). */
+export interface ChapterVerse {
+  verse: number;
+  text: string;
+}
+
+/** Alle Verse eines Kapitels in Vers-Reihenfolge. `null` = NWT fehlt. */
+export async function bibleChapterVerses(
+  book: number,
+  chapter: number,
+): Promise<ChapterVerse[] | null> {
+  if (!(await isTauri())) return null;
+  return invoke("bible_chapter_verses", { book, chapter });
+}
+
+/** Suchtreffer der Schlüsselwort-Suche (spiegelt Rust `SearchHit`). */
+export interface SearchHit {
+  book: number;
+  bookName: string;
+  chapter: number;
+  verse: number;
+  snippet: string;
+  /** [von, bis) Zeichen-Spannen im Snippet (Hervorhebung). */
+  highlights: [number, number][];
+}
+
+/** Ergebnis der lokalen Bibel-Suche (spiegelt Rust `SearchResult`). */
+export interface BibleSearchResult {
+  kind: "reference" | "keyword" | "none";
+  /** kind="reference": Ziel-Kapitel + erstes Vers-Segment (Fokus). */
+  book: number | null;
+  bookName: string | null;
+  chapter: number | null;
+  from: number | null;
+  to: number | null;
+  /** kind="keyword": Treffer in kanonischer Reihenfolge. */
+  hits: SearchHit[];
+}
+
+/** Lokale Suche in der importierten NWT — niemals Netzwerk. */
+export async function bibleSearch(query: string): Promise<BibleSearchResult> {
+  if (!(await isTauri())) {
+    return {
+      kind: "none",
+      book: null,
+      bookName: null,
+      chapter: null,
+      from: null,
+      to: null,
+      hits: [],
+    };
+  }
+  return invoke("bible_search", { query });
+}
+
+/** Persistierte Lese-Position („Weiterlesen"-Karte). */
+export interface ReadingPosition {
+  book: number;
+  chapter: number;
+  verse: number;
+}
+
+/** Lese-Position laden. `null` = nichts gespeichert oder nach
+ * NWT-Austausch ungültig (Karte dann versteckt). */
+export async function readingStateGet(): Promise<ReadingPosition | null> {
+  if (!(await isTauri())) return null;
+  return invoke("reading_state_get");
+}
+
+/** Lese-Position speichern (beim Kapitel-Wechsel im Leser). */
+export async function readingStateSet(
+  book: number,
+  chapter: number,
+  verse: number,
+): Promise<void> {
+  if (!(await isTauri())) return;
+  await invoke("reading_state_set", { book, chapter, verse });
+}

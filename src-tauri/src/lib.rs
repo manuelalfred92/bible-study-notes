@@ -70,6 +70,10 @@ pub fn run() {
             references::references_format,
             bible::bible_verse_text,
             bible::bible_chapter_verse_count,
+            bible::bible_chapter_verses,
+            bible::bible_search,
+            bible::reading_state_get,
+            bible::reading_state_set,
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der App");

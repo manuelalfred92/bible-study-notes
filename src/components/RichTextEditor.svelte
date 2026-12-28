@@ -26,6 +26,7 @@
     EditorState,
     Plugin,
     PluginKey,
+    TextSelection,
     type StateField,
     type Command,
   } from "prosemirror-state";
@@ -53,9 +54,11 @@
     parseReferences,
     formatBody,
     formatReference,
+    type ReferenceBody,
     type Suggestion,
   } from "../lib/referenceEngine";
   import { insertReference, type PickerSelection } from "../lib/insertion";
+  import type { NoteEditorApi } from "../lib/noteEditor.svelte";
   import { settings } from "../lib/settings.svelte";
   import { currentLayout } from "../lib/layout.svelte";
   import { setActiveArea } from "../lib/state.svelte";
@@ -73,10 +76,15 @@
      * (Phone; via sticky am Scroll-Boden verankert).
      */
     toolbarPlacement = "top" as "top" | "bottom",
-    /** Klick auf eine erkannte Inline-Bibelstelle (7.6; Lesefläche folgt in
-     * Task 8.x). */
+    /** Klick auf eine erkannte Inline-Bibelstelle (7.6; Lesefläche in
+     * Task 8.x): meldet Buch + Spanne + vollständigen Referenz-Körper. */
     onReferenceActivate = undefined as
-      | ((ref: { book: number; from: number; to: number }) => void)
+      | ((ref: { book: number; from: number; to: number; body: ReferenceBody }) => void)
+      | undefined,
+    /** Registriert den lebenden Editor für Einfügen aus Leseflächen und
+     * Bibel-Bereich (Task 8.7); `null` bei Destroy/Wechsel. */
+    registerInsertApi = undefined as
+      | ((api: NoteEditorApi | null) => void)
       | undefined,
   } = $props();
 
@@ -125,6 +133,10 @@
   let importPrompt = $state(false);
 
   let view: EditorView | undefined;
+  /** wahr, sobald der Nutzer im Editor getippt/klickt hat — steuert, ob
+   * Einfügen aus der Lesefläche an der Selektion oder am Dokumentende
+   * landet (Task 8.7). */
+  let caretTouched = false;
   /** Plugins des Views — applyValue muss sie behalten, sonst verlören
    * Dekorationen, Keymap und Historie beim Notizwechsel ihre Zustände. */
   let editorPlugins: Plugin[] = [];
@@ -143,6 +155,8 @@
     to: number;
     book: number;
     key: string;
+    /** Vollständiger Referenz-Körper (für die Lesefläche, Task 8.1). */
+    body: ReferenceBody;
   }
 
   function collectRefHits(doc: PMNode): RefHit[] {
@@ -156,6 +170,7 @@
           to: pos + ref.span[1],
           book: ref.book,
           key: `${ref.book}:${pos + ref.span[0]}`,
+          body: ref.body,
         });
       }
       return true;
@@ -174,12 +189,15 @@
     return hits.map((hit) =>
       // Inline-Deko: fügt den Attributen das Textknoten-Element hinzu
       // (Klicktarget für 7.6); Spannen liegen innerhalb eines Textknotens.
+      // `data-ref-body` trägt den vollständigen Referenz-Körper (JSON),
+      // damit die Lesefläche ohne erneutes Parsen auskommt (Task 8.1).
       Decoration.inline(hit.from, hit.to, {
         class: hit.key === activeKey ? "bible-ref bible-ref-active" : "bible-ref",
         "data-ref-book": String(hit.book),
         "data-ref-key": hit.key,
         "data-ref-from": String(hit.from),
         "data-ref-to": String(hit.to),
+        "data-ref-body": JSON.stringify(hit.body),
         title: "Bibelstelle öffnen",
       }),
     );
@@ -447,8 +465,51 @@
     // Aktivierung markieren (Deko-Refresh) und nach oben melden.
     view.dispatch(view.state.tr.setMeta(REFRESH_META, key));
     const from = Number(target.getAttribute("data-ref-from") ?? "0");
-    onReferenceActivate?.({ book, from, to: from });
+    // Vollständiger Körper aus der Deko (Fallback: erneutes Parsen des
+    // Textknotens, falls die Deko ohne `data-ref-body` entstanden ist).
+    let body: ReferenceBody | null = null;
+    const raw = target.getAttribute("data-ref-body");
+    if (raw) {
+      try {
+        body = JSON.parse(raw) as ReferenceBody;
+      } catch {
+        body = null;
+      }
+    }
+    if (!body) {
+      const text = target.textContent ?? "";
+      const parsed = parseReferences(text, undefined, settings.wholeWordsOnly);
+      body = parsed.references[0]?.body ?? null;
+    }
+    if (!body) return;
+    caretTouched = true;
+    onReferenceActivate?.({ book, from, to: from, body });
   }
+
+  // --- Live-Editor-API für Leseflächen/Bibel-Bereich (Task 8.7) ------------
+
+  const insertApi: NoteEditorApi = {
+    insert: async (target, opts = {}) => {
+      if (!view) {
+        return { ok: false, quoteIncluded: false, missingNwt: false };
+      }
+      const st = view.state;
+      // Cursor nie gesetzt (der Nutzer hat nie getippt/klickt): am
+      // Dokumentende einfügen statt am Standard-Anker.
+      if (!caretTouched && st.selection.empty) {
+        try {
+          const near = TextSelection.near(st.doc.resolve(st.doc.content.size), -1);
+          view.dispatch(st.tr.setSelection(near));
+        } catch {
+          // Fallback: bestehenden Selektions-Anker nutzen.
+        }
+      }
+      const result = await insertReference(view.state, view.dispatch, target, opts);
+      view.focus();
+      refreshActive();
+      return result;
+    },
+  };
 
   // --- Tippvorschläge (Task 7.10) --------------------------------------------
 
@@ -564,6 +625,8 @@
       hideSelBar();
       // Den Picker schließt dessen eigener Fenster-Handler (und merkt sich
       // dort das weggedrückte Token) — hier nicht doppelt schließen.
+    } else {
+      caretTouched = true;
     }
   }
 
@@ -618,9 +681,12 @@
     document.addEventListener("keydown", onKeydown);
     refreshActive();
     scheduleSuggestionCheck();
+    // Lebenden Editor für Einfügen aus Leseflächen registrieren (8.7).
+    registerInsertApi?.(insertApi);
   });
 
   onDestroy(() => {
+    registerInsertApi?.(null);
     document.removeEventListener("selectionchange", onSelectionChange);
     document.removeEventListener("keydown", onKeydown);
     clearTimeout(copyTimer);

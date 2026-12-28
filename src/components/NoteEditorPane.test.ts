@@ -27,6 +27,7 @@ import {
 } from "../lib/state.svelte";
 import { initSettings, resetSettings, setBool } from "../lib/settings.svelte";
 import { appStatus, resetAppStatus } from "../lib/status.svelte";
+import { closeReader, reading } from "../lib/reading.svelte";
 import { isRichDocJSON } from "../lib/richtext";
 
 /** NWT-Simulationsstatus für die Einfüge-Tests (7.x). */
@@ -76,11 +77,19 @@ beforeEach(async () => {
   resetAppStatus();
   localStorage.clear();
   await initSettings();
+  // Lese-Store zurücksetzen (modul-globaler Zustand, Task 8.x).
+  closeReader();
+  reading.reference = null;
+  reading.body = null;
+  reading.noteRefs = [];
+  reading.noteRefIndex = -1;
+  reading.source = "note";
 });
 
 afterEach(() => {
   cleanup();
   cancelAutosave(); // Keine hängenden Debounce-Timer über Tests hinweg.
+  closeReader();
 });
 
 describe("Entwurfs-Zustände", () => {
@@ -397,5 +406,54 @@ describe("Auswahl-Werkzeugleiste (Task 6.5)", () => {
     expect(screen.getByTestId("sel-external-search").textContent).toBe(
       "Auf jw.org suchen",
     );
+  });
+});
+
+describe("Statuszeile und Referenz-Aktivierung (Task 8.x)", () => {
+  it("zählt Wörter, Lesezeit und erkannte Bibelstellen", async () => {
+    const id = await seedNote("Referenzen", "Ich lese heute Ps 37:10 und Ps 119:105.");
+    selectNote(id);
+    render(NoteEditorPane);
+    await waitForBodyText("Ps 37:10");
+    const status = screen.getByTestId("editor-status");
+    expect(status.textContent).toContain("8 Wörter");
+    expect(status.textContent).toContain("ca. 1 Min. Lesezeit");
+    expect(screen.getByTestId("editor-ref-count").textContent).toBe(
+      "2 Bibelstellen erkannt · 0 geöffnet",
+    );
+  });
+
+  it("ein Klick auf eine Inline-Bibelstelle öffnet die Lesefläche mit Notiz-Kontext", async () => {
+    const id = await seedNote("Zwei Stellen", "Erstens Ps 37:10, zweitens Ps 119:105.");
+    selectNote(id);
+    render(NoteEditorPane);
+    await waitForBodyText("Ps 37:10");
+    const refs = screen.getByTestId("editor-body").querySelectorAll(".bible-ref");
+    expect(refs.length).toBe(2);
+    await fireEvent.click(refs[0]);
+    await vi.waitFor(() => {
+      expect(reading.open).toBe(true);
+    });
+    expect(reading.source).toBe("note");
+    expect(reading.reference).toMatchObject({ book: 19, chapter: 37, from: 10, to: 10 });
+    expect(reading.noteRefs.length).toBe(2);
+    expect(reading.noteRefIndex).toBe(0);
+    // Statuszeile zählt die geöffnete Stelle.
+    expect(screen.getByTestId("editor-ref-count").textContent).toContain("1 geöffnet");
+  });
+
+  it("die zweite Stelle öffnet mit Index 1 in der Referenzliste", async () => {
+    const id = await seedNote("Reihenfolge", "Erstens Ps 37:10, zweitens Ps 119:105.");
+    selectNote(id);
+    render(NoteEditorPane);
+    await waitForBodyText("Ps 37:10");
+    const refs = screen.getByTestId("editor-body").querySelectorAll(".bible-ref");
+    expect(refs.length).toBe(2);
+    await fireEvent.click(refs[1]);
+    await vi.waitFor(() => {
+      expect(reading.open).toBe(true);
+    });
+    expect(reading.reference).toMatchObject({ book: 19, chapter: 119, from: 105, to: 105 });
+    expect(reading.noteRefIndex).toBe(1);
   });
 });

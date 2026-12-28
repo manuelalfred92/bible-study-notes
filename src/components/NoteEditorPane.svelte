@@ -23,7 +23,15 @@
   } from "../lib/state.svelte";
   import { settings } from "../lib/settings.svelte";
   import RichTextEditor from "./RichTextEditor.svelte";
-  import type { DocJSON } from "../lib/richtext";
+  import { bodyTextFromDocJSON, type DocJSON } from "../lib/richtext";
+  import { parseReferences, type ReferenceBody } from "../lib/referenceEngine";
+  import {
+    openReference,
+    reading,
+    setNoteRefs,
+    type NoteRefEntry,
+  } from "../lib/reading.svelte";
+  import { setNoteEditorApi } from "../lib/noteEditor.svelte";
 
   /** Im compact-Layout zeigt der Editor einen Zurück-Button (Task 3.3). */
   let {
@@ -91,6 +99,80 @@
     draftFor(key).bodyJson = json;
     markDraftChanged(key);
   }
+
+  // --- Bibelstellen-Erkennung und Leseflächen-Anbindung (Task 8.1/8.4) -----
+
+  /** Klartext des aktuellen Entwurfs (für Wortzahl + Referenz-Liste). */
+  const bodyText = $derived.by(() => {
+    const key = draftKey;
+    if (!key) return "";
+    const d = drafts[key];
+    if (!d) return "";
+    return d.bodyJson ? bodyTextFromDocJSON(d.bodyJson) : d.bodyText;
+  });
+
+  const wordCount = $derived(
+    bodyText.trim() ? bodyText.trim().split(/\s+/).length : 0,
+  );
+  const readMinutes = $derived(Math.max(1, Math.ceil(wordCount / 200)));
+
+  /** Erkannte Referenzen des Entwurfs (Text-Reihenfolge). */
+  const detectedRefs = $derived(
+    parseReferences(bodyText, undefined, settings.wholeWordsOnly).references,
+  );
+  const refCount = $derived(detectedRefs.length);
+  /** „1 geöffnet": die Lesefläche ist aus dieser Notiz heraus offen. */
+  const openedCount = $derived(
+    reading.open && reading.source === "note" && reading.reference ? 1 : 0,
+  );
+
+  /** Referenzliste der Notiz für den Chip „1 von 2 Bibelstellen". */
+  function noteRefEntries(): NoteRefEntry[] {
+    return detectedRefs.map((r) => ({ book: r.book, body: r.body }));
+  }
+
+  function sameBody(a: ReferenceBody, b: ReferenceBody): boolean {
+    if (a.chapter !== b.chapter || a.chapterEnd !== b.chapterEnd) return false;
+    if (a.verseSegments === null || b.verseSegments === null) {
+      return a.verseSegments === b.verseSegments;
+    }
+    if (a.verseSegments.length !== b.verseSegments.length) return false;
+    return a.verseSegments.every(
+      (s, i) => s[0] === b.verseSegments![i][0] && s[1] === b.verseSegments![i][1],
+    );
+  }
+
+  /** Klick auf Inline-Bibelstelle: Lesefläche mit Notiz-Kontext öffnen. */
+  function onReferenceActivate(ref: {
+    book: number;
+    from: number;
+    to: number;
+    body: ReferenceBody;
+  }): void {
+    const refs = noteRefEntries();
+    const idx = refs.findIndex(
+      (e) => e.book === ref.book && sameBody(e.body, ref.body),
+    );
+    const seg = ref.body.verseSegments?.[0];
+    openReference(
+      {
+        book: ref.book,
+        chapter: ref.body.chapter,
+        from: seg ? seg[0] : null,
+        to: seg ? seg[1] : null,
+      },
+      { source: "note", body: ref.body, noteRefs: refs, noteRefIndex: idx },
+    );
+  }
+
+  // Entwurfstext ändert sich: Referenzliste der offenen Lesefläche
+  // aktuell halten (Chips „1 von N Bibelstellen").
+  $effect(() => {
+    if (!reading.open || reading.source !== "note") return;
+    const refs = noteRefEntries();
+    const idx = Math.min(reading.noteRefIndex, refs.length - 1);
+    setNoteRefs(refs, idx);
+  });
 
   /** Explizites Speichern (Button/Strg+S); Autosave läuft über state.svelte. */
   async function saveNow(): Promise<void> {
@@ -257,6 +339,8 @@
           onChange={onBodyChange}
           testid="editor-body"
           toolbarPlacement={compact ? "bottom" : "top"}
+          onReferenceActivate={onReferenceActivate}
+          registerInsertApi={setNoteEditorApi}
         />
         {#if saveError}
           <p class="save-error" role="alert" data-testid="editor-error">{saveError}</p>
@@ -267,6 +351,14 @@
     <div class="editor-empty" data-testid="editor-empty">
       <p>Keine Notiz ausgewählt.</p>
       <p class="muted">Wähle links eine Notiz oder lege eine neue an.</p>
+    </div>
+  {/if}
+  {#if draftKey && !compact}
+    <div class="editor-status" data-testid="editor-status">
+      <span>{wordCount} {wordCount === 1 ? "Wort" : "Wörter"} · ca. {readMinutes} Min. Lesezeit</span>
+      <span data-testid="editor-ref-count">
+        {refCount} {refCount === 1 ? "Bibelstelle erkannt" : "Bibelstellen erkannt"} · {openedCount} geöffnet
+      </span>
     </div>
   {/if}
 </section>
@@ -481,6 +573,20 @@
     text-align: center;
     color: var(--muted);
     padding: 24px;
+  }
+  /* Statuszeile unten im Editor-Pane (Mockup desktop `.editor-status`). */
+  .editor-status {
+    height: 34px;
+    border-top: 1px solid var(--line);
+    padding: 0 26px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--faint);
+    background: var(--panel-2);
   }
   .sr-only {
     position: absolute;
