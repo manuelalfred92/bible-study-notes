@@ -44,7 +44,15 @@
     return () => window.removeEventListener("resize", bump);
   });
 
-  const surface = $derived(reading.open ? readerSurfaceFor(layout) : null);
+  // Die Lesefläche gibt es nur im Notizen-Bereich (Task 7.2, Issue #7):
+  // in Bibel/Import/Einstellungen läge sie störend über fremdem Inhalt.
+  // Der Lese-Zustand bleibt global — beim Zurückwechseln in die Notizen
+  // taucht die Fläche wieder auf.
+  const surface = $derived(
+    reading.open && ui.activeArea === "notizen"
+      ? readerSurfaceFor(layout)
+      : null,
+  );
   const readerWidth = $derived.by(() => {
     void resizeTick;
     return surface === "sidebar" ? readerSidebarWidthPx() : 0;
@@ -100,9 +108,13 @@
     <ImportArea />
   {/if}
 
-  <!-- Lesefläche für Bibelstellen (Task 8.7): global, damit der Zustand
-       beim Bereichswechsel bleibt und die Notiz weiter bearbeitbar ist. -->
-  <ReadingSurface />
+  <!-- Lesefläche für Bibelstellen (Task 8.7): nur im Notizen-Bereich
+       (Task 7.2). Der Lese-Zustand bleibt global; die Notiz bleibt beim
+       Lesen bearbeitbar, und beim Zurückwechseln in die Notizen kehrt
+       die Fläche zurück. -->
+  {#if ui.activeArea === "notizen"}
+    <ReadingSurface />
+  {/if}
 
   <!-- Globale Dialoge: Navigations-Guard, Lösch-Bestätigung (Task 6.2/6.3)
        und Tag-Verwaltung (address-user-feedback 2.1). -->
@@ -177,7 +189,8 @@
 
   /* Lesefläche als Seitenleiste (Task 8.7): zusätzliche Spalte mit Breite
      --reader-w (aus readerSidebarWidthPx(), bei Resize neu berechnet).
-     Die nicht-notizen-Gitter haben Vorrang (höhere Spezifität). */
+     Die Fläche gibt es seit Task 7.2 nur in den Notizen — für die anderen
+     Bereiche braucht es keine Raster-Varianten mehr. */
   .layout-expanded.reader-right {
     grid-template-columns: var(--nav-w) 332px 1fr var(--reader-w);
     grid-template-areas: "nav list editor reader";
@@ -185,14 +198,6 @@
   .layout-expanded.reader-left {
     grid-template-columns: var(--reader-w) var(--nav-w) 332px 1fr;
     grid-template-areas: "reader nav list editor";
-  }
-  .layout-expanded[data-area]:not([data-area="notizen"]).reader-right {
-    grid-template-columns: var(--nav-w) 1fr var(--reader-w);
-    grid-template-areas: "nav main reader";
-  }
-  .layout-expanded[data-area]:not([data-area="notizen"]).reader-left {
-    grid-template-columns: var(--reader-w) var(--nav-w) 1fr;
-    grid-template-areas: "reader nav main";
   }
   .layout-medium.reader-right {
     grid-template-columns: 312px 1fr var(--reader-w);
@@ -205,16 +210,5 @@
     grid-template-areas:
       "nav nav"
       "reader list editor";
-  }
-  .layout-medium[data-area]:not([data-area="notizen"]).reader-right {
-    grid-template-areas:
-      "nav nav"
-      "main main reader";
-  }
-  .layout-medium[data-area]:not([data-area="notizen"]).reader-left {
-    grid-template-columns: var(--reader-w) 312px 1fr;
-    grid-template-areas:
-      "nav nav"
-      "reader main main";
   }
 </style>

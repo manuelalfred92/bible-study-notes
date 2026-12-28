@@ -326,3 +326,126 @@ describe("Ohne NWT", () => {
     expect(reading.open).toBe(false);
   });
 });
+
+describe("Popup-Karte verschiebbar (Task 7.1)", () => {
+  beforeEach(() => {
+    setViewport(1024);
+    setSetting("readerOpenIn", "popup");
+  });
+
+  it("zieht die Karte am Header und begrenzt sie auf den Viewport", async () => {
+    render(ReadingSurface);
+    await openPsalm37();
+    expect(surfaceKind()).toBe("popup");
+    const card = screen.getByTestId("reader-surface");
+    const head = screen.getByTestId("reader-head");
+    // jsdom meldet für getBoundingClientRect 0×0 an Position (0,0);
+    // der Viewport ist 1024×768.
+    await fireEvent.pointerDown(head, {
+      button: 0,
+      pointerId: 1,
+      clientX: 300,
+      clientY: 50,
+    });
+    expect(card.classList.contains("dragging")).toBe(true);
+    await fireEvent.pointerMove(head, {
+      pointerId: 1,
+      clientX: 400,
+      clientY: 900,
+    });
+    await fireEvent.pointerUp(head, {
+      pointerId: 1,
+      clientX: 400,
+      clientY: 900,
+    });
+    // 400−300 = 100 links; 900−50 = 850 → auf 768−8 = 760 begrenzt.
+    expect(card.style.left).toBe("100px");
+    expect(card.style.top).toBe("760px");
+    expect(card.classList.contains("dragging")).toBe(false);
+  });
+
+  it("hält die Karte beim Ziehen über den Rand im Fenster (Clamping)", async () => {
+    render(ReadingSurface);
+    await openPsalm37();
+    const card = screen.getByTestId("reader-surface");
+    const head = screen.getByTestId("reader-head");
+    await fireEvent.pointerDown(head, {
+      button: 0,
+      pointerId: 1,
+      clientX: 0,
+      clientY: 0,
+    });
+    await fireEvent.pointerMove(head, {
+      pointerId: 1,
+      clientX: -500,
+      clientY: -500,
+    });
+    await fireEvent.pointerUp(head, {
+      pointerId: 1,
+      clientX: -500,
+      clientY: -500,
+    });
+    expect(card.style.left).toBe("8px");
+    expect(card.style.top).toBe("8px");
+  });
+
+  it("startet am Schalter keinen Drag — Schließen bleibt klickbar", async () => {
+    render(ReadingSurface);
+    await openPsalm37();
+    const card = screen.getByTestId("reader-surface");
+    const close = screen.getByTestId("reader-close");
+    await fireEvent.pointerDown(close, {
+      button: 0,
+      pointerId: 1,
+      clientX: 500,
+      clientY: 30,
+    });
+    await fireEvent.pointerMove(close, {
+      pointerId: 1,
+      clientX: 900,
+      clientY: 400,
+    });
+    await fireEvent.pointerUp(close, {
+      pointerId: 1,
+      clientX: 900,
+      clientY: 400,
+    });
+    expect(card.style.left).toBe("");
+    expect(reading.open).toBe(true);
+    await fireEvent.click(close);
+    expect(reading.open).toBe(false);
+  });
+
+  it("wirft die gezogene Position beim Schließen verworfen", async () => {
+    render(ReadingSurface);
+    await openPsalm37();
+    const card = screen.getByTestId("reader-surface");
+    const head = screen.getByTestId("reader-head");
+    await fireEvent.pointerDown(head, {
+      button: 0,
+      pointerId: 1,
+      clientX: 300,
+      clientY: 50,
+    });
+    await fireEvent.pointerMove(head, {
+      pointerId: 1,
+      clientX: 400,
+      clientY: 300,
+    });
+    await fireEvent.pointerUp(head, {
+      pointerId: 1,
+      clientX: 400,
+      clientY: 300,
+    });
+    expect(card.style.left).toBe("100px");
+    await fireEvent.click(screen.getByTestId("reader-close"));
+    expect(screen.queryByTestId("reader-surface")).toBeNull();
+    // Erneut öffnen: die Karte steht wieder an ihrer Standardstelle.
+    openReference(
+      { book: 19, chapter: 37, from: 10, to: 10 },
+      { source: "note", noteRefs: TWO_REFS, noteRefIndex: 0 },
+    );
+    const reopened = await screen.findByTestId("reader-surface");
+    expect(reopened.getAttribute("style") ?? "").not.toContain("left:");
+  });
+});

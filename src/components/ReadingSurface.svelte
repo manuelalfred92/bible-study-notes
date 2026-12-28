@@ -190,10 +190,92 @@
       ? "Aus der Notiz geöffnet"
       : "Aus dem Bibel-Bereich geöffnet",
   );
+
+  // --- Verschieben der Popup-Karte (Task 7.1, Issue #6) ----------------------
+  // Die schwebende Karte (Desktop-Popup) lässt sich am Header ziehen. Die
+  // Position ist flüchtig (beim Schließen verworfen, nicht persistiert) und
+  // wird per Viewport-Clamping vollständig im Fenster begrenzt. Seiten-
+  // leiste/Bottom-Sheet bleiben verankert — nur die freie Karte zieht.
+  const DRAG_MARGIN = 8;
+  let dragCard = $state<HTMLElement | null>(null);
+  let dragPos = $state<{ left: number; top: number } | null>(null);
+  let dragGrab = $state<{ pointerId: number; dx: number; dy: number } | null>(
+    null,
+  );
+
+  function clampDrag(
+    left: number,
+    top: number,
+  ): { left: number; top: number } {
+    const rect = dragCard?.getBoundingClientRect();
+    const w = rect?.width ?? 0;
+    const h = rect?.height ?? 0;
+    const maxLeft = Math.max(DRAG_MARGIN, window.innerWidth - w - DRAG_MARGIN);
+    const maxTop = Math.max(DRAG_MARGIN, window.innerHeight - h - DRAG_MARGIN);
+    return {
+      left: Math.min(Math.max(left, DRAG_MARGIN), maxLeft),
+      top: Math.min(Math.max(top, DRAG_MARGIN), maxTop),
+    };
+  }
+
+  function headPointerDown(e: PointerEvent): void {
+    // Nur der linke Zeiger; Schalter im Header bleiben klickbar.
+    if (e.button !== 0 || !dragCard) return;
+    const target = e.target;
+    if (target instanceof HTMLElement && target.closest("button")) return;
+    const rect = dragCard.getBoundingClientRect();
+    dragGrab = {
+      pointerId: e.pointerId,
+      dx: e.clientX - rect.left,
+      dy: e.clientY - rect.top,
+    };
+    // Pointer-Capture, damit Move/Up auch außerhalb des Headers ankommen.
+    // jsdom kennt setPointerCapture nicht — der optionale Aufruf macht den
+    // Schritt gefahrlos.
+    const cap = e.currentTarget as
+      | (EventTarget & { setPointerCapture?: (id: number) => void })
+      | null;
+    cap?.setPointerCapture?.(e.pointerId);
+    e.preventDefault();
+  }
+
+  function headPointerMove(e: PointerEvent): void {
+    if (!dragGrab || e.pointerId !== dragGrab.pointerId) return;
+    dragPos = clampDrag(e.clientX - dragGrab.dx, e.clientY - dragGrab.dy);
+  }
+
+  function headPointerUp(e: PointerEvent): void {
+    if (!dragGrab || e.pointerId !== dragGrab.pointerId) return;
+    dragGrab = null;
+  }
+
+  // Fensterwechsel: Position neu begrenzen, damit die Karte sichtbar bleibt.
+  onMount(() => {
+    const onResize = (): void => {
+      if (dragPos) dragPos = clampDrag(dragPos.left, dragPos.top);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  });
+
+  // Position ist flüchtig: beim Schließen verwerfen, beim erneuten Öffnen
+  // steht die Karte wieder an ihrer Standardstelle.
+  $effect(() => {
+    if (!reading.open) dragPos = null;
+  });
 </script>
 
 {#snippet content()}
-  <header class="rs-head">
+  <header
+    class="rs-head"
+    role="group"
+    aria-label="Kopfzeile der Lesefläche"
+    data-testid="reader-head"
+    onpointerdown={headPointerDown}
+    onpointermove={headPointerMove}
+    onpointerup={headPointerUp}
+    onpointercancel={headPointerUp}
+  >
     <svg class="rs-ico" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
       <path
         fill="currentColor"
@@ -408,11 +490,15 @@
     </div>
   {:else}
     <!-- Popup erzwungen auf Desktop → schwebende Karte, ohne Scrim
-         (die Notiz bleibt bearbeitbar). -->
+         (die Notiz bleibt bearbeitbar). Am Header ziehbar (Task 7.1). -->
     <div
-      class="rs rs-popup-card"
+      class={["rs", "rs-popup-card", dragGrab !== null && "dragging"]}
+      bind:this={dragCard}
       data-testid="reader-surface"
       data-surface="popup"
+      style={dragPos
+        ? `left: ${dragPos.left}px; top: ${dragPos.top}px; right: auto; bottom: auto;`
+        : undefined}
     >
       {@render content()}
     </div>
@@ -786,5 +872,15 @@
     border-radius: 18px;
     box-shadow: 0 18px 50px rgba(25, 32, 27, 0.22);
     overflow: hidden;
+  }
+  /* Header der Karte = Griff zum Verschieben (Task 7.1). */
+  .rs-popup-card .rs-head {
+    cursor: grab;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  .rs-popup-card.dragging .rs-head {
+    cursor: grabbing;
   }
 </style>

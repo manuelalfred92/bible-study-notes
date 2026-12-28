@@ -24,6 +24,7 @@ import {
   ui,
 } from "../lib/state.svelte";
 import { initSettings, resetSettings, setBool } from "../lib/settings.svelte";
+import { closeReader, openReference, reading } from "../lib/reading.svelte";
 
 /** Setzt die Viewport-Breite und stößt ein Resize-Anlassung aus. */
 function setViewport(width: number): void {
@@ -100,6 +101,12 @@ beforeEach(async () => {
   resetSettings();
   localStorage.clear();
   await initSettings();
+  // Lesefläche geschlossen zurücksetzen (modulglobaler Zustand).
+  closeReader();
+  reading.reference = null;
+  reading.body = null;
+  reading.noteRefs = [];
+  reading.noteRefIndex = -1;
 });
 
 afterEach(() => {
@@ -698,5 +705,50 @@ describe("Tags (address-user-feedback Tasks 2.1–2.3)", () => {
     });
     const full = await backend.getNote(noteId);
     expect(full.tags.map((t) => t.id)).toEqual([tagId]);
+  });
+});
+
+describe("Lesefläche nur in den Notizen (Tasks 7.2/7.3)", () => {
+  it("zeigt die Lesefläche in Notizen, nicht aber in Bibel (7.2)", async () => {
+    setViewport(1440);
+    render(AppShell);
+    openReference(
+      { book: 19, chapter: 37, from: 10, to: 10 },
+      { source: "note" },
+    );
+    // Notizen: die Seitenleiste steht im Raster.
+    const surface = await screen.findByTestId("reader-surface");
+    expect(surface.getAttribute("data-surface")).toBe("sidebar");
+    // Bibel: die Fläche entfällt komplett — kein Overlay über dem
+    // Bibel-Bereich.
+    await fireEvent.click(screen.getByLabelText("Bibel"));
+    expect(ui.activeArea).toBe("bibel");
+    expect(screen.queryByTestId("reader-surface")).toBeNull();
+    // Zurück in den Notizen: der Lese-Zustand ist global geblieben, die
+    // Fläche taucht wieder auf.
+    await fireEvent.click(screen.getByLabelText("Notizen"));
+    const back = await screen.findByTestId("reader-surface");
+    expect(back.getAttribute("data-surface")).toBe("sidebar");
+  });
+
+  it("das Einstellungen-Icon in der Lesefläche öffnet Einstellungen; „Zurück zu den Notizen“ kehrt zurück (7.3)", async () => {
+    setViewport(1440);
+    render(AppShell);
+    openReference(
+      { book: 19, chapter: 37, from: 10, to: 10 },
+      { source: "note" },
+    );
+    await screen.findByTestId("reader-surface");
+    await fireEvent.click(screen.getByTestId("reader-settings"));
+    expect(ui.activeArea).toBe("einstellungen");
+    // Das Overlay verlässt den Bildschirm: der Nutzer steht in den
+    // Einstellungen, nicht hinter einer fremden Fläche.
+    expect(screen.queryByTestId("reader-surface")).toBeNull();
+    expect(screen.getByTestId("settings-section")).toBeTruthy();
+    await fireEvent.click(screen.getByTestId("settings-back-label"));
+    expect(ui.activeArea).toBe("notizen");
+    expect(
+      (await screen.findByTestId("reader-surface")).getAttribute("data-surface"),
+    ).toBe("sidebar");
   });
 });

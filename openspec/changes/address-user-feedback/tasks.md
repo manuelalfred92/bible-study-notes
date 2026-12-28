@@ -36,9 +36,9 @@
 
 ## 7. Lese-Overlay + Navigation (#6, #7)
 
-- [ ] 7.1 `ReadingSurface` per Header-Drag verschiebbar mit Viewport-Clamping; verify: UI-Test zieht Popup, bleibt im Viewport
-- [ ] 7.2 Overlay nur im `Notizen`-Bereich rendern (in `Bibel` entfällt es); verify: UI-Test zeigt Overlay in Notizen, nicht in Bibel
-- [ ] 7.3 Einstellungs-Icon navigiert zu `Einstellungen` und `Zurück zu den Notizen` funktioniert; verify: UI-Test öffnet und verlässt Einstellungen
+- [x] 7.1 `ReadingSurface` per Header-Drag verschiebbar mit Viewport-Clamping; verify: UI-Test zieht Popup, bleibt im Viewport
+- [x] 7.2 Overlay nur im `Notizen`-Bereich rendern (in `Bibel` entfällt es); verify: UI-Test zeigt Overlay in Notizen, nicht in Bibel
+- [x] 7.3 Einstellungs-Icon navigiert zu `Einstellungen` und `Zurück zu den Notizen` funktioniert; verify: UI-Test öffnet und verlässt Einstellungen
 
 ## 8. Layout (#10)
 
