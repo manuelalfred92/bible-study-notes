@@ -32,6 +32,17 @@ The app SHALL expose the main areas `Notizen`, `Bibel`, `Import`, and `Einstellu
 - **WHEN** the user selects `Einstellungen` in the desktop sidebar
 - **THEN** the settings area opens and the selected note and editor draft remain preserved for returning
 
+### Requirement: Collapsible primary sidebar on expanded layouts
+On expanded layouts the primary sidebar SHALL be collapsible to a narrow icon rail (about 60 CSS pixels) through an accessible German toggle (`Navigation einklappen` / `Navigation ausklappen`). In collapsed state all main areas SHALL remain reachable by icon with descriptive `aria-label` and `title`, while text labels are only visually hidden. The freed width SHALL go to the note list and editor (and to an open reading sidebar), and the collapsed state SHALL persist across restarts.
+
+#### Scenario: Collapse the desktop sidebar
+- **WHEN** the user activates `Navigation einklappen` at 1440 CSS pixels width
+- **THEN** the sidebar shrinks to the icon rail, navigation labels are hidden visually, the active area stays marked, and the list/editor widen accordingly
+
+#### Scenario: Restore and persist the sidebar state
+- **WHEN** the user activates `Navigation ausklappen`, or reopens the app after collapsing the sidebar
+- **THEN** the sidebar is expanded again, or starts collapsed with the same icon rail and toggle
+
 ### Requirement: Preserve work across layout and area changes
 Changing viewport class through resize or orientation change, or switching between main areas, SHALL preserve the selected note, current draft text, active category, open reading reference, and scroll position where applicable. The app SHALL NOT discard unsaved edits because of a layout change.
 

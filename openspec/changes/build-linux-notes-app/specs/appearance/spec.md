@@ -73,6 +73,40 @@ Theme tokens SHALL cover all app surfaces, including desktop panes, tablet layou
 - **WHEN** the user changes the classic color scheme while Settings is open
 - **THEN** active controls, toggles, sliders, and previews in Settings reflect the new scheme immediately
 
+### Requirement: No native WebView button chrome
+The app SHALL reset native WebView button chrome (`border`, `background`, `padding`, `appearance`) globally so no OS-drawn button surface appears in light or dark design. Root `color-scheme` SHALL follow the selected design mode.
+
+#### Scenario: No native grey button chrome in dark design
+- **WHEN** dark design is active on an expanded layout
+- **THEN** inactive navigation items, tags, and buttons use themed transparent or `--panel-3` surfaces rather than light grey OS button chrome, and active items show the accent surface with `--on-accent` text
+
+#### Scenario: Native color-scheme follows design mode
+- **WHEN** the user switches between `Hell` and `Dunkel`
+- **THEN** the root `color-scheme` follows so OS-drawn controls such as scrollbars and remaining native menus match the selected design
+
+### Requirement: One compact control design
+Buttons, navigation items, labels, tags, chips, and selectors SHALL share one compact, theme-token-based control language on expanded layouts (about 28–30 CSS pixels height, 8–10 pixels radius, 12–13 pixels font). Active controls SHALL use the accent surface with `--on-accent` foreground; inactive controls SHALL use transparent or `--panel-3` with `--muted` foreground and a hover cue. Component overrides SHALL NOT introduce a second button scale or chrome style.
+
+#### Scenario: One button design across the app
+- **WHEN** primary buttons, icon buttons, navigation items, labels, tags, and segmented controls are rendered on desktop
+- **THEN** they share the same corner radius, typography scale, border treatment, and hover/active pattern, with only the compact secondary-control height scale differing
+- **AND** compact and medium layouts still keep 44 by 44 CSS pixel touch targets
+
+### Requirement: In-app styled dropdown menus
+Where a dropdown's open option list is visible, the app SHALL render it as an in-app themed listbox instead of an OS-drawn native `<select>` popup. Trigger and options SHALL use the shared control design and theme tokens (`--panel`, `--line-strong`, `--shadow`, `--accent-soft`, `--accent-dark`) and support pointer, keyboard, and accessible `combobox`/`listbox`/`option` semantics with selection state.
+
+#### Scenario: Category filter dropdown in dark design
+- **WHEN** the user opens the category dropdown below the note search in dark design
+- **THEN** the menu surface, option rows, hover cue, and selected state use dark theme tokens and no OS-drawn light popup appears
+
+#### Scenario: Category dropdown matches the search field
+- **WHEN** the category dropdown below the note search is rendered
+- **THEN** its closed trigger has the same width and height as the search field, and its option rows share that height
+
+#### Scenario: Keyboard and dismissal in dropdown
+- **WHEN** the dropdown menu is open and the user presses arrow keys, Enter, Escape, or clicks outside
+- **THEN** the active option moves, the chosen category is applied, or the menu closes and returns focus to the trigger
+
 ### Requirement: Typography settings
 The user SHALL be able to configure font size, font family (system, sans-serif, or serif), and line spacing. The settings SHALL apply to note text and Bible text, persist across restarts, and keep body/editor text at least 16 CSS pixels on compact layouts.
 
