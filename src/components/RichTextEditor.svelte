@@ -7,6 +7,9 @@
    *   meldet jede echte Änderung nach oben (Entwurf/Autosave).
    * - Werkzeugleiste mit Formatstatus (fett/kursiv/unterstrichen, H1/H2,
    *   Listen, Zitat) — aktiver Zustand via Marks/Blocktyp-Abfrage.
+   * - Erweiterte Bedienung (Task 4.2, Issue #8): Rückgängig/Wiederholen,
+   *   Einrückung, Link-Popover, Textfarbe/-Hintergrund/-größe (Paletten)
+   *   und Blockausrichtung (links/zentriert/rechts/Blocksatz).
    * - Auswahl-Werkzeugleiste (Kopieren + Extensions-Slot für die externe
    *   Suche) folgt Maus-, Touch- und Tastaturselektion über
    *   `document:selectionchange`.
@@ -31,10 +34,16 @@
     type Command,
   } from "prosemirror-state";
   import { Decoration, DecorationSet, EditorView } from "prosemirror-view";
-  import type { Node as PMNode } from "prosemirror-model";
+  import type { Mark as PMMark, Node as PMNode } from "prosemirror-model";
   import { keymap } from "prosemirror-keymap";
-  import { baseKeymap, toggleMark, setBlockType, wrapIn, lift } from "prosemirror-commands";
-  import { history } from "prosemirror-history";
+  import {
+    baseKeymap,
+    toggleMark,
+    setBlockType,
+    wrapIn,
+    lift,
+  } from "prosemirror-commands";
+  import { history, undo, redo, undoDepth, redoDepth } from "prosemirror-history";
   import {
     inputRules,
     wrappingInputRule,
@@ -46,6 +55,13 @@
     toggleListCommand,
     isNodeActive,
     headingLevelAt,
+    setBlockAlignCommand,
+    indentCommand,
+    removeMarkCommand,
+    blockAlignAt,
+    blockIndentAt,
+    MAX_INDENT,
+    type BlockAlign,
     type DocJSON,
   } from "../lib/richtext";
   import {
@@ -103,7 +119,39 @@
     ul: false,
     ol: false,
     quote: false,
+    /** Ausrichtung/Einrückung des Selections-Blocks (Task 4.1/4.2). */
+    align: null as BlockAlign | null,
+    indent: 0,
+    /** Rückgängig/Wiederholen möglich? (Historien-Tiefe, Task 4.2). */
+    undo: false,
+    redo: false,
+    /** Aktuelle Style-Werte der Auswahl (Farb-Paletten, Task 4.2). */
+    color: null as string | null,
+    background: null as string | null,
+    size: null as number | null,
   });
+  /** Offenes Popover der Werkzeugleiste (Task 4.2); „link" nutzt `linkHref`. */
+  let pop = $state<"color" | "background" | "size" | "link" | null>(null);
+  let linkHref = $state("");
+  /** Verweise für Klick-außerhalb- schließen der Popover. */
+  let toolbarEl = $state<HTMLElement>();
+  let popEl = $state<HTMLElement>();
+
+  /** Farbpalette (Textfarbe/Hintergrund) und Schriftgrößen (px) — Task 4.2. */
+  const PALETTE = [
+    "#000000",
+    "#404040",
+    "#808080",
+    "#ffffff",
+    "#c00000",
+    "#ff0000",
+    "#ff9900",
+    "#ffff00",
+    "#00b050",
+    "#0070c0",
+    "#7030a0",
+  ];
+  const SIZES = [12, 14, 16, 18, 24, 32];
   /** Auswahl-Werkzeugleiste (Task 6.5). */
   let selBar = $state({ visible: false, x: 0, y: 0, text: "" });
   let copied = $state(false);
@@ -261,6 +309,45 @@
     );
   }
 
+  /**
+  Wert des Style-Marks `name`/`attr` in der aktuellen Selektion: am Cursor
+  die Marker an der Position, in einer Auswahl der erste gefundene Wert.
+  `null` = nicht gesetzt (Grundlage für die „Aktuell"-Anzeige der Paletten).
+  */
+  function currentMarkValue(name: string, attr: string): unknown {
+    if (!view) return null;
+    const st = view.state;
+    const type = st.schema.marks[name];
+    if (!type) return null;
+    const inMarks = (marks: readonly PMMark[]): unknown => {
+      for (const m of marks) if (m.type === type) return m.attrs[attr];
+      return null;
+    };
+    const sel = st.selection;
+    if (sel.empty) return inMarks(st.storedMarks ?? sel.$from.marks());
+    let found: unknown = null;
+    st.doc.nodesBetween(sel.$from.pos, sel.$to.pos, (node) => {
+      if (found !== null || !node.isText) return;
+      found = inMarks(node.marks);
+    });
+    return found;
+  }
+
+  /** href des Link-Marks unter der Selektion (Vorbefüllung des Link-Popovers). */
+  function currentLinkHref(): string | null {
+    if (!view) return null;
+    const st = view.state;
+    const link = st.schema.marks.link;
+    if (!link) return null;
+    const sel = st.selection;
+    if (sel.empty) {
+      const marks = st.storedMarks ?? sel.$from.marks();
+      for (const m of marks) if (m.type === link) return m.attrs.href as string;
+      return null;
+    }
+    return currentMarkValue("link", "href") as string | null;
+  }
+
   function refreshActive(): void {
     if (!view) return;
     const st = view.state;
@@ -286,6 +373,13 @@
       ul: isNodeActive(st, "bullet_list"),
       ol: isNodeActive(st, "ordered_list"),
       quote: isNodeActive(st, "blockquote"),
+      align: blockAlignAt(st),
+      indent: blockIndentAt(st) ?? 0,
+      undo: undoDepth(st) > 0,
+      redo: redoDepth(st) > 0,
+      color: currentMarkValue("textColor", "color") as string | null,
+      background: currentMarkValue("textBackground", "color") as string | null,
+      size: currentMarkValue("textSize", "size") as number | null,
     };
     isEmpty = docIsEmpty();
   }
@@ -334,6 +428,8 @@
 
   function run(command: Command): void {
     if (!view) return;
+    // Jede Toolbar-Aktion schließt ein offenes Style-/Link-Popover (4.2).
+    pop = null;
     command(view.state, view.dispatch, view);
     view.focus();
     refreshActive();
@@ -360,6 +456,137 @@
     const blockquote = st.schema.nodes.blockquote;
     if (!blockquote) return;
     run(isNodeActive(st, "blockquote") ? lift : wrapIn(blockquote));
+  }
+
+  // --- Task 4.2: Rückgängig/Wiederholen, Ausrichtung, Einrückung, Styles ---
+
+  /**
+   * Entfernt das Auto-Scroll-Flag (UPDATED_SCROLL = 4, siehe
+   * prosemirror-state) aus einer Transaction. prosemirror-historys
+   * `undo`/`redo` rufen `scrollIntoView` auf — in jsdom (und für kleine
+   * Panes) unerwünscht; die restlichen Update-Flags (Selektion/Marks)
+   * bleiben erhalten.
+   */
+  function withoutAutoScroll(cmd: Command): Command {
+    return (state, dispatch, view) =>
+      cmd(
+        state,
+        dispatch
+          ? (tr) => {
+              // `updated` ist in den Typen als privat deklariert, zur Laufzeit
+              // aber die öffentliche Update-Flags-Zahl (prosemirror-state):
+              // Bit 4 ist UPDATED_SCROLL. Nur dieses Bit löschen — die Flags
+              // für Selektion (1) und Marks (2) bleiben erhalten.
+              (tr as unknown as { updated: number }).updated &= ~4;
+              return dispatch(tr);
+            }
+          : undefined,
+        view,
+      );
+  }
+
+  /** Rückgängig/Wiederholen über die ProseMirror-Historie (Strg+Z/Y gleich). */
+  function runUndo(): void {
+    run(withoutAutoScroll(undo));
+  }
+  function runRedo(): void {
+    run(withoutAutoScroll(redo));
+  }
+
+  /** Absatz/Überschrift der Selektion ausrichten (Task 4.1-Befehl). */
+  function setAlign(align: BlockAlign): void {
+    run(setBlockAlignCommand(align));
+  }
+
+  /** Einrückung der Selektions-Blöcke um ein Level ändern (0…MAX_INDENT). */
+  function changeIndent(delta: number): void {
+    run(indentCommand(delta));
+  }
+
+  /** Popover umschalten; „link" füllt die URL vorhandener Markierungen vor. */
+  function openPop(which: "color" | "background" | "size" | "link"): void {
+    if (pop === which) {
+      pop = null;
+      return;
+    }
+    if (which === "link") linkHref = currentLinkHref() ?? "";
+    pop = which;
+  }
+
+  /**
+   * Der geöffnete Farb-Popover ist per construction „color" oder
+   * „background"; der Helfer liefert den typisierten Wert für Handler und
+   * Anzeige (Svelte-Runes: `{@const}` ist veraltet).
+   */
+  function colorKind(): "color" | "background" {
+    return pop === "background" ? "background" : "color";
+  }
+
+  /** Farbe/Hintergrund setzen (gleicher Wert erneut = Mark entfernen). */
+  function applyStyleColor(kind: "color" | "background", color: string): void {
+    if (!view) return;
+    const mark =
+      kind === "color" ? noteSchema.marks.textColor : noteSchema.marks.textBackground;
+    run(toggleMark(mark, { color }));
+    pop = null;
+  }
+
+  /** Style-Mark der Art komplett entfernen („Standard“). */
+  function clearStyleColor(kind: "color" | "background"): void {
+    if (!view) return;
+    const mark =
+      kind === "color" ? noteSchema.marks.textColor : noteSchema.marks.textBackground;
+    run(removeMarkCommand(mark));
+    pop = null;
+  }
+
+  /** Schriftgröße setzen (gleicher Wert erneut = Mark entfernen). */
+  function applySize(size: number): void {
+    if (!view) return;
+    run(toggleMark(noteSchema.marks.textSize, { size }));
+    pop = null;
+  }
+
+  /** Schriftgröße auf Standard zurücksetzen. */
+  function clearSize(): void {
+    if (!view) return;
+    run(removeMarkCommand(noteSchema.marks.textSize));
+    pop = null;
+  }
+
+  /** Link aus dem Popover-Feld auf die Selektion anwenden. Leeres Feld:
+   *  nichts tun, Popover bleibt offen (Eingabe korrigierbar). */
+  function applyLink(): void {
+    if (!view) return;
+    const href = linkHref.trim();
+    if (!href) return;
+    run(toggleMark(noteSchema.marks.link, { href }));
+    pop = null;
+  }
+
+  /** Link-Mark von der Selektion entfernen. */
+  function removeLink(): void {
+    if (!view) return;
+    run(removeMarkCommand(noteSchema.marks.link));
+    pop = null;
+  }
+
+  /** Enter im Link-Feld bestätigt (Escape übernimmt der globale Handler). */
+  function onLinkKeydown(e: KeyboardEvent): void {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      applyLink();
+    }
+  }
+
+  /** Klick außerhalb von Popover und Werkzeugleiste schließt das Popover. */
+  function onOutsideMousedown(e: MouseEvent): void {
+    if (!pop) return;
+    const target = e.target as Node | null;
+    if (!target) return;
+    if (popEl?.contains(target)) return;
+    if (toolbarEl?.contains(target)) return; // Toolbar-Knöpfe schalten selbst
+    pop = null;
   }
 
   // --- Referenz-Picker: Trigger-Erkennung (Task 7.8) ------------------------
@@ -600,6 +827,9 @@
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
       hideSelBar();
+      // Auch am Cursor (leere Selektion) den Werkzeugleisten-Status melden —
+      // z. B. damit die Farb-/Größen-Anzeige mitläuft (Task 4.2).
+      refreshActive();
       return;
     }
     const range = sel.getRangeAt(0);
@@ -690,6 +920,8 @@
       // Auswahl erhalten — hier nicht zusätzlich die Werkzeugleiste blenden.
       if (extSearch.open) return;
       hideSelBar();
+      // Offenes Style-/Link-Popover (Task 4.2) ebenfalls schließen.
+      pop = null;
       // Den Picker schließt dessen eigener Fenster-Handler (und merkt sich
       // dort das weggedrückte Token) — hier nicht doppelt schließen.
     } else {
@@ -783,8 +1015,15 @@
   });
 </script>
 
+<svelte:window onmousedown={onOutsideMousedown} />
 <div class={["editor-root", toolbarPlacement === "bottom" && "toolbar-bottom"]}>
-  <div class="editor-toolbar" role="toolbar" aria-label="Formatieren" data-testid="editor-toolbar">
+  <div
+    class="editor-toolbar"
+    role="toolbar"
+    aria-label="Formatieren"
+    bind:this={toolbarEl}
+    data-testid="editor-toolbar"
+  >
     <button
       type="button"
       class={["tool-btn", active.bold && "active"]}
@@ -859,6 +1098,140 @@
       data-testid="fmt-quote"
       onclick={toggleQuote}
     >„ “</button>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <!-- Rückgängig/Wiederholen (Task 4.2; Tastatur: Strg+Z / Strg+Y). -->
+    <button
+      type="button"
+      class="tool-btn"
+      aria-label="Rückgängig (Strg+Z)"
+      title="Rückgängig (Strg+Z)"
+      disabled={!active.undo}
+      aria-disabled={!active.undo}
+      data-testid="btn-undo"
+      onclick={runUndo}
+    >
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
+    </button>
+    <button
+      type="button"
+      class="tool-btn"
+      aria-label="Wiederholen (Strg+Y)"
+      title="Wiederholen (Strg+Y)"
+      disabled={!active.redo}
+      aria-disabled={!active.redo}
+      data-testid="btn-redo"
+      onclick={runRedo}
+    >
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" /></svg>
+    </button>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <!-- Einrückung (Task 4.1/4.2). -->
+    <button
+      type="button"
+      class="tool-btn"
+      aria-label="Einrückung verringern"
+      title="Einrückung verringern"
+      disabled={active.indent <= 0}
+      aria-disabled={active.indent <= 0}
+      data-testid="btn-indent-out"
+      onclick={() => changeIndent(-1)}
+    >
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 12h12M9 18h12" /><path d="m7 9-4 3 4 3" /></svg>
+    </button>
+    <button
+      type="button"
+      class="tool-btn"
+      aria-label="Einrückung erhöhen"
+      title="Einrückung erhöhen"
+      disabled={active.indent >= MAX_INDENT}
+      aria-disabled={active.indent >= MAX_INDENT}
+      data-testid="btn-indent"
+      onclick={() => changeIndent(1)}
+    >
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 12h12M9 18h12" /><path d="m3 9 4 3-4 3z" /></svg>
+    </button>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <!-- Link, Farbe, Hintergrund, Größe (Task 4.2; Popovers unten). -->
+    <button
+      type="button"
+      class="tool-btn"
+      aria-label="Link einfügen oder entfernen"
+      title="Link"
+      data-testid="btn-link"
+      onclick={() => openPop("link")}
+    >
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></svg>
+    </button>
+    <button
+      type="button"
+      class="tool-btn tool-color"
+      aria-label="Textfarbe"
+      title="Textfarbe"
+      data-testid="btn-text-color"
+      onclick={() => openPop("color")}
+    ><span class="tt-a" aria-hidden="true">A</span><span class="tt-bar" aria-hidden="true"></span></button>
+    <button
+      type="button"
+      class="tool-btn tool-color"
+      aria-label="Text-Hintergrundfarbe"
+      title="Text-Hintergrundfarbe"
+      data-testid="btn-text-background"
+      onclick={() => openPop("background")}
+    ><span class="tt-a tt-a-bg" aria-hidden="true">A</span></button>
+    <button
+      type="button"
+      class="tool-btn tool-size"
+      aria-label="Schriftgröße"
+      title="Schriftgröße"
+      data-testid="btn-text-size"
+      onclick={() => openPop("size")}
+    ><span class="tt-a tt-a-small" aria-hidden="true">A</span><span class="tt-a" aria-hidden="true">A</span></button>
+    <span class="tool-sep" aria-hidden="true"></span>
+    <!-- Ausrichtung (Task 4.1/4.2). -->
+    <button
+      type="button"
+      class={["tool-btn", active.align === "left" && "active"]}
+      aria-pressed={active.align === "left"}
+      aria-label="Links ausrichten"
+      title="Links ausrichten"
+      data-testid="btn-align-left"
+      onclick={() => setAlign("left")}
+    >
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h14" /></svg>
+    </button>
+    <button
+      type="button"
+      class={["tool-btn", active.align === "center" && "active"]}
+      aria-pressed={active.align === "center"}
+      aria-label="Zentriert ausrichten"
+      title="Zentriert"
+      data-testid="btn-align-center"
+      onclick={() => setAlign("center")}
+    >
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 12h10M5 18h14" /></svg>
+    </button>
+    <button
+      type="button"
+      class={["tool-btn", active.align === "right" && "active"]}
+      aria-pressed={active.align === "right"}
+      aria-label="Rechts ausrichten"
+      title="Rechts ausrichten"
+      data-testid="btn-align-right"
+      onclick={() => setAlign("right")}
+    >
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M10 12h10M6 18h14" /></svg>
+    </button>
+    <button
+      type="button"
+      class={["tool-btn", active.align === "justify" && "active"]}
+      aria-pressed={active.align === "justify"}
+      aria-label="Blocksatz"
+      title="Blocksatz"
+      data-testid="btn-align-justify"
+      onclick={() => setAlign("justify")}
+    >
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+    </button>
     <span class="spacer" style="flex:1"></span>
     <button
       type="button"
@@ -873,6 +1246,98 @@
       <span class="insert-label insert-label-short">Bibelstelle</span>
     </button>
   </div>
+  {#if pop}
+    <!-- Style-/Link-Popover (Task 4.2): unter der Werkzeugleiste verankert,
+         außerhalb geklickt oder mit Escape geschlossen. -->
+    <div
+      class="rt-pop"
+      bind:this={popEl}
+      role="dialog"
+      aria-label={pop === "link"
+        ? "Link"
+        : pop === "size"
+          ? "Schriftgröße"
+          : pop === "background"
+            ? "Hintergrundfarbe"
+            : "Textfarbe"}
+      data-testid={pop === "color"
+        ? "pop-textcolor"
+        : pop === "background"
+          ? "pop-textbackground"
+          : pop === "size"
+            ? "pop-textsize"
+            : "link-prompt"}
+    >
+      {#if pop === "color" || pop === "background"}
+        <div class="rt-pop-row">
+          <span class="rt-pop-current" data-testid="color-current">
+            {#if colorKind() === "color" ? active.color : active.background}
+              Aktuell: {colorKind() === "color" ? active.color : active.background}
+            {:else}
+              Aktuell: Standard
+            {/if}
+          </span>
+          <button
+            type="button"
+            class="rt-pop-clear"
+            data-testid="color-clear"
+            onclick={() => clearStyleColor(colorKind())}
+          >Standard</button>
+        </div>
+        <div class="rt-swatches">
+          {#each PALETTE as c (c)}
+            <button
+              type="button"
+              class="rt-swatch"
+              style={`background: ${c};`}
+              aria-label={`Farbe ${c}`}
+              title={c}
+              data-testid={`color-swatch-${c}`}
+              onclick={() => applyStyleColor(colorKind(), c)}
+            ></button>
+          {/each}
+        </div>
+      {:else if pop === "size"}
+        <div class="rt-pop-row">
+          <span class="rt-pop-current" data-testid="size-current">
+            {#if active.size}Aktuell: {active.size} px{:else}Aktuell: Standard{/if}
+          </span>
+          <button type="button" class="rt-pop-clear" data-testid="size-clear" onclick={clearSize}>
+            Standard
+          </button>
+        </div>
+        <div class="rt-sizes">
+          {#each SIZES as s (s)}
+            <button
+              type="button"
+              class="rt-size"
+              style={`font-size: ${Math.min(s, 20)}px;`}
+              aria-label={`Schriftgröße ${s} px`}
+              data-testid={`size-swatch-${s}`}
+              onclick={() => applySize(s)}
+            >{s}</button>
+          {/each}
+        </div>
+      {:else}
+        <div class="rt-link-row">
+          <input
+            type="url"
+            class="rt-link-input"
+            data-testid="link-href"
+            aria-label="Link-Ziel (URL)"
+            placeholder="https://…"
+            bind:value={linkHref}
+            onkeydown={onLinkKeydown}
+          />
+          <button type="button" data-testid="link-apply" onclick={applyLink}>Übernehmen</button>
+          <button type="button" data-testid="link-remove" onclick={removeLink}>Entfernen</button>
+          <button type="button" data-testid="link-cancel" onclick={() => { pop = null; }}>
+            Abbrechen
+          </button>
+        </div>
+      {/if}
+    </div>
+  {/if}
   {#if importPrompt}
     <!-- 7.9: NWT fehlte beim Einfügen — Referenz steht, jetzt Import anbieten. -->
     <div class="import-banner" role="status" data-testid="import-prompt-banner">
@@ -974,6 +1439,8 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+    /* Anker für die Style-/Link-Popover (Task 4.2). */
+    position: relative;
   }
   /* Fehlerbanner der externen Suche (Task 9.5): fester Hinweis, wenn der
      Browser nicht geöffnet werden konnte — Notiz und Auswahl bleiben. */
@@ -1055,5 +1522,130 @@
     background: none !important;
     color: var(--muted) !important;
     font-size: 14px;
+  }
+  /* Style-/Link-Popover (Task 4.2): unter der Werkzeugleiste verankert
+     (Phone-Leiste unten: darüber). Klick außerhalb/Escape schließt. */
+  .rt-pop {
+    position: absolute;
+    top: 40px;
+    left: 4px;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    background: var(--panel);
+    box-shadow: var(--shadow);
+  }
+  .editor-root.toolbar-bottom .rt-pop {
+    top: auto;
+    bottom: 44px;
+  }
+  .rt-pop-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .rt-pop-clear {
+    min-height: 28px;
+    padding: 2px 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .rt-swatches {
+    display: grid;
+    grid-template-columns: repeat(6, 26px);
+    gap: 6px;
+  }
+  .rt-swatch {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .rt-sizes {
+    display: flex;
+    gap: 6px;
+  }
+  .rt-size {
+    min-width: 34px;
+    min-height: 30px;
+    padding: 2px 6px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--text);
+    font: inherit;
+    cursor: pointer;
+  }
+  .rt-link-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .rt-link-input {
+    min-width: 200px;
+    min-height: 32px;
+    padding: 4px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: var(--panel-2);
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+  }
+  .rt-link-row button {
+    min-height: 32px;
+    padding: 4px 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    background: var(--panel);
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .rt-link-row button[data-testid="link-apply"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+  }
+  /* Glyphen der Farb-/Größen-Knöpfe (A mit Farbleiste bzw. zwei Größen). */
+  .tool-color .tt-a {
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1;
+  }
+  .tool-color .tt-bar {
+    display: block;
+    width: 14px;
+    height: 3px;
+    margin-top: 2px;
+    border-radius: 2px;
+    background: var(--accent);
+  }
+  .tool-color .tt-a-bg {
+    padding: 2px 4px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+  .tool-size .tt-a-small {
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
   }
 </style>

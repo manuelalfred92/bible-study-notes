@@ -1,20 +1,36 @@
 /**
- * Rich-Text-Dokumentmodell für Notizen (Task-Gruppe 6).
+ * Rich-Text-Dokumentmodell für Notizen (Task-Gruppe 6, Erweiterungen 4.1).
  *
  * ProseMirror-Schema mit den für Notizen nötigen Knoten (Absatz, Überschrift,
- * Zitat, Aufzählungen) plus zwei eigenen Erweiterungen:
+ * Zitat, Aufzählungen) plus eigenen Erweiterungen:
  *
  * - `bibleQuote`: strukturierter Zitatblock mit Bibelstelle, Übersetzung
  *   (fester Standard „NWT“) und Stil. Die Beschriftung (Caption) wird aus den
  *   Attributen gerendert und ist damit nicht als Text editierbar — sie kann
  *   beim Bearbeiten des Zitattexts nicht zerfallen (Task 6.4).
  * - `underline`: Unterstreichung als Mark (Basic-Schema kennt nur stark/kursiv).
+ * - `link`: Internet-Link als Mark (aus dem Basic-Schema).
+ * - `textColor`/`textBackground`/`textSize`: Farbe, Hintergrund und Größe als
+ *   Inline-Style-Marks (Task 4.1) — additive Erweiterung, alte `body_json`
+ *   bleiben ohne attrs/marks gültig (Defaults).
+ * - Absatz/Überschrift tragen `align` (Standard „left") und `indent`
+ *   (Standard 0) als Attribute; gerendert als Inline-Style, geparst aus dem
+ *   Inline-Style (Einfügen/Import).
  *
  * `bodyTextFromDocJSON` flacht Dokumente deterministisch zu Klartext für den
  * Suchindex ab — 1:1 compatible zur Rust-Extraktion in `src-tauri/src/notes.rs`
  * (`extract_body_text`), damit In-Memory-Backend und Tauri-Kern gleich suchen.
+ * Marks und Block-Attribute ändern die Extraktion nicht (Spiegel bleibt gültig).
  */
-import { Schema, type NodeSpec, type MarkSpec } from "prosemirror-model";
+import {
+  Schema,
+  type NodeSpec,
+  type MarkSpec,
+  type Mark,
+  type MarkType,
+  type Node as PMNode,
+  type DOMOutputSpec,
+} from "prosemirror-model";
 import { schema as basicSchema } from "prosemirror-schema-basic";
 import { addListNodes, wrapRangeInList } from "prosemirror-schema-list";
 import { liftTarget } from "prosemirror-transform";
@@ -40,6 +56,161 @@ const underlineMark: MarkSpec = {
   toDOM() {
     return ["u", 0];
   },
+};
+
+// ---------------------------------------------------------------------------
+// Block-Attribute `align`/`indent` und Style-Marks (Task 4.1)
+// ---------------------------------------------------------------------------
+
+/** Erlaubte Ausrichtungen für das `align`-Attribut (Absatz/Überschrift). */
+export const BLOCK_ALIGNS = ["left", "center", "right", "justify"] as const;
+export type BlockAlign = (typeof BLOCK_ALIGNS)[number];
+
+/** Ein Einrückungslevel in px (`margin-left`) — Level 1…9. */
+export const INDENT_PX = 24;
+/** Obergrenze für `indent` (Clamp in `indentCommand` und im Parsing). */
+export const MAX_INDENT = 9;
+
+/** Attr-Spec mit Validierung (wirft, damit PM `ValidationError` meldet). */
+const alignAttr = {
+  default: "left",
+  validate: (value: unknown) => {
+    if (!(BLOCK_ALIGNS as readonly string[]).includes(value as string)) {
+      throw new RangeError(`Unbekannte Ausrichtung: ${String(value)}`);
+    }
+  },
+};
+const indentAttr = {
+  default: 0,
+  validate: (value: unknown) => {
+    if (!Number.isInteger(value) || (value as number) < 0 || (value as number) > MAX_INDENT) {
+      throw new RangeError(`Ungültige Einrückung: ${String(value)}`);
+    }
+  },
+};
+
+/**
+ * Liest `align`/`indent` aus dem Inline-Style eines DOM-Blocks (Einfügen/
+ * Import). Unbekannte oder unpassende Werte fehlen im Ergebnis — das Schema
+ * füllt dann die Defaults. Nur px-Zahlen werden als Einrückung anerkannt.
+ */
+function blockStyleAttrs(dom: HTMLElement): Record<string, unknown> {
+  const attrs: Record<string, unknown> = {};
+  const style = dom?.style;
+  if (!style) return attrs;
+  const align = style.textAlign;
+  if (align === "center" || align === "right" || align === "justify") {
+    attrs.align = align;
+  }
+  const margin = /^(\d+(?:\.\d+)?)px$/.exec((style.marginLeft || "").trim());
+  if (margin) {
+    const level = Math.min(Math.round(Number(margin[1]) / INDENT_PX), MAX_INDENT);
+    if (level > 0) attrs.indent = level;
+  }
+  return attrs;
+}
+
+/** Inline-Style für Absatz/Überschrift — nur bei Abweichung vom Standard. */
+function blockStyleAttr(node: PMNode): string | undefined {
+  const parts: string[] = [];
+  const align = node.attrs.align as string;
+  if (align && align !== "left") parts.push(`text-align: ${align}`);
+  const indent = node.attrs.indent as number;
+  if (indent > 0) parts.push(`margin-left: ${indent * INDENT_PX}px`);
+  return parts.length > 0 ? parts.join("; ") : undefined;
+}
+
+/** DOM-Spec für einen Textblock mit optionalem Inline-Style. */
+function blockDOM(node: PMNode, tag: string): DOMOutputSpec {
+  const style = blockStyleAttr(node);
+  return style ? [tag, { style }, 0] : [tag, 0];
+}
+
+/** Absatz mit Ausrichtung/Einrückung als Attribute (Standard: links, 0). */
+const paragraphNode: NodeSpec = {
+  content: "inline*",
+  group: "block",
+  attrs: { align: alignAttr, indent: indentAttr },
+  parseDOM: [{ tag: "p", getAttrs: (dom: HTMLElement) => blockStyleAttrs(dom) }],
+  toDOM: (node) => blockDOM(node, "p"),
+};
+
+/** Überschrift (Stufe 1–6) mit denselben Block-Attributen wie der Absatz. */
+const headingNode: NodeSpec = {
+  content: "inline*",
+  group: "block",
+  attrs: { level: { default: 1 }, align: alignAttr, indent: indentAttr },
+  parseDOM: [
+    { tag: "h1", getAttrs: (dom: HTMLElement) => ({ level: 1, ...blockStyleAttrs(dom) }) },
+    { tag: "h2", getAttrs: (dom: HTMLElement) => ({ level: 2, ...blockStyleAttrs(dom) }) },
+    { tag: "h3", getAttrs: (dom: HTMLElement) => ({ level: 3, ...blockStyleAttrs(dom) }) },
+    { tag: "h4", getAttrs: (dom: HTMLElement) => ({ level: 4, ...blockStyleAttrs(dom) }) },
+    { tag: "h5", getAttrs: (dom: HTMLElement) => ({ level: 5, ...blockStyleAttrs(dom) }) },
+    { tag: "h6", getAttrs: (dom: HTMLElement) => ({ level: 6, ...blockStyleAttrs(dom) }) },
+  ],
+  toDOM: (node) => blockDOM(node, `h${node.attrs.level as number}`),
+};
+
+/**
+ * Konservative CSS-Farbwerte: Hex (#rgb…#rrggbbaa), rgb()/rgba() oder ein
+ * benannter Farbname. Alles andere (inkl. `;`/`url()`-Mischformen) wird beim
+ * Parsing verworfen — die Toolbar setzt ohnehin nur Hex-Werte.
+ */
+const COLOR_RE = /^#(?:[0-9a-fA-F]{3,8})$|^rgba?\(\s*[\d\s.,%]+\s*\)$|^[a-zA-Z]{3,32}$/;
+
+/** Nur ganzzahlige px-Werte im Bereich 8–96 px als Schriftgröße akzeptieren. */
+function parseSizePx(value: string): number | null {
+  const m = /^(\d{1,3})px$/.exec(value.trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  return n >= 8 && n <= 96 ? n : null;
+}
+
+/** Textfarbe als Inline-Style-Mark (Task 4.1). */
+const textColorMark: MarkSpec = {
+  attrs: { color: {} },
+  parseDOM: [
+    {
+      style: "color",
+      getAttrs: (value: string) => {
+        const color = value.trim();
+        return COLOR_RE.test(color) ? { color } : false;
+      },
+    },
+  ],
+  toDOM: (node) => ["span", { style: `color: ${node.attrs.color as string}` }, 0],
+};
+
+/** Text-Hintergrundfarbe als Inline-Style-Mark (Task 4.1). */
+const textBackgroundMark: MarkSpec = {
+  attrs: { color: {} },
+  parseDOM: [
+    {
+      // `background` (Shorthand) setzt im Browser/jsdom `background-color`
+      // mit derselben Normalisierung — eine Regel genügt.
+      style: "background-color",
+      getAttrs: (value: string) => {
+        const color = value.trim();
+        return COLOR_RE.test(color) ? { color } : false;
+      },
+    },
+  ],
+  toDOM: (node) => ["span", { style: `background-color: ${node.attrs.color as string}` }, 0],
+};
+
+/** Schriftgröße (px) als Inline-Style-Mark (Task 4.1). */
+const textSizeMark: MarkSpec = {
+  attrs: { size: {} },
+  parseDOM: [
+    {
+      style: "font-size",
+      getAttrs: (value: string) => {
+        const size = parseSizePx(value);
+        return size === null ? false : { size };
+      },
+    },
+  ],
+  toDOM: (node) => ["span", { style: `font-size: ${node.attrs.size as number}px` }, 0],
 };
 
 /**
@@ -97,7 +268,9 @@ const bibleQuoteNode: NodeSpec = {
 /**
  * Notiz-Schema: Basic-Knoten (Absatz, Überschrift, Zitat, hr …) + Listen +
  * `bibleQuote` (direkt vor `blockquote`, damit dessen `parseDOM`-Regel mit
- * `data-quote-reference` Vorrang hat) + `underline`-Mark.
+ * `data-quote-reference` Vorrang hat) + `underline`-Mark. Absatz/Überschrift
+ * tragen `align`/`indent` (Task 4.1); dazu die Style-Marks `textColor`,
+ * `textBackground` und `textSize`.
  */
 function buildSchema(): Schema {
   // Listen-Knoten mit itemContent "paragraph block*" und Gruppe "block" —
@@ -112,8 +285,15 @@ function buildSchema(): Schema {
     if (name === "blockquote") nodes.bibleQuote = bibleQuoteNode;
     nodes[name] = source[name];
   }
+  // Block-Attribute `align`/`indent` (Task 4.1): paragraph/heading-Specs
+  // ersetzen die Basic-Versionen (Listen verweisen nur auf den Typ-Namen).
+  nodes.paragraph = paragraphNode;
+  nodes.heading = headingNode;
   const marks: Record<string, MarkSpec> = basicSchema.spec.marks.toObject();
   marks.underline = underlineMark;
+  marks.textColor = textColorMark;
+  marks.textBackground = textBackgroundMark;
+  marks.textSize = textSizeMark;
   return new Schema({ nodes, marks });
 }
 
@@ -273,4 +453,168 @@ export function headingLevelAt(state: EditorState): number {
     if (d < $from.depth && node.isBlock) break;
   }
   return 0;
+}
+
+/**
+ * Command: setzt die Ausrichtung (`align`) der Selektions-Blöcke (Task 4.1).
+ * Leere Selektion: der aktuelle Absatz/die aktuelle Überschrift. Erfasst
+ * werden alle Textblöcke im Selektionsbereich, die ein `align`-Attribut
+ * haben; unveränderte Blöcke erzeugen keine Schritte.
+ */
+export function setBlockAlignCommand(align: BlockAlign): Command {
+  return (state, dispatch) => {
+    if (!(BLOCK_ALIGNS as readonly string[]).includes(align)) return false;
+    const { $from, $to } = state.selection;
+    const tr = state.tr;
+    let applied = 0;
+    state.doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
+      if (!node.isTextblock) return;
+      const spec = node.type.spec.attrs;
+      if (!spec || !("align" in spec)) return;
+      if (node.attrs.align === align) return;
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, align });
+      applied++;
+    });
+    if (applied === 0) return false;
+    if (dispatch) dispatch(tr);
+    return true;
+  };
+}
+
+/**
+ * Command: ändert die Einrückung (`indent`) der Selektions-Blöcke um `delta`
+ * Level (Task 4.1). Werte werden auf 0…`MAX_INDENT` geklemmt; bleibt alles
+ * unverändert (Grenzbereich), gibt der Command false zurück.
+ */
+export function indentCommand(delta: number): Command {
+  return (state, dispatch) => {
+    if (!Number.isFinite(delta) || delta === 0) return false;
+    const { $from, $to } = state.selection;
+    const tr = state.tr;
+    let applied = 0;
+    state.doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
+      if (!node.isTextblock) return;
+      const spec = node.type.spec.attrs;
+      if (!spec || !("indent" in spec)) return;
+      const current = node.attrs.indent as number;
+      const next = Math.min(Math.max(current + delta, 0), MAX_INDENT);
+      if (next === current) return;
+      tr.setNodeMarkup(pos, undefined, { ...node.attrs, indent: next });
+      applied++;
+    });
+    if (applied === 0) return false;
+    if (dispatch) dispatch(tr);
+    return true;
+  };
+}
+
+/**
+ * Ausrichtung des binnensten Blocks mit `align`-Attribut (Cursorposition).
+ * Bei gemischter Selektion zählt der linke Block — wie bei den anderen
+ * Toolbar-Active-Prüfungen.
+ */
+export function blockAlignAt(state: EditorState): BlockAlign | null {
+  const { $from } = state.selection;
+  for (let d = $from.depth; d > 0; d--) {
+    const node = $from.node(d);
+    const spec = node.type.spec.attrs;
+    if (spec && "align" in spec) return node.attrs.align as BlockAlign;
+  }
+  return null;
+}
+
+/** Einrückungslevel des binnensten Blocks mit `indent`-Attribut (0…9). */
+export function blockIndentAt(state: EditorState): number | null {
+  const { $from } = state.selection;
+  for (let d = $from.depth; d > 0; d--) {
+    const node = $from.node(d);
+    const spec = node.type.spec.attrs;
+    if (spec && "indent" in spec) return node.attrs.indent as number;
+  }
+  return null;
+}
+
+/**
+ * Wahr, wenn die Selektion den Mark-Typ mit dem Attribut-Wert trägt: bei
+ * leerer Selektion die Marker an der Cursorposition (`storedMarks`), sonst
+ * beliebige Textknoten im Bereich (wie `isMarkActive` aus prosemirror-
+ * commands, aber attributgenau — für Farbe/Hintergrund/Größe).
+ */
+export function isMarkAttrActive(
+  state: EditorState,
+  markName: string,
+  attrName: string,
+  value: unknown,
+): boolean {
+  const type = state.schema.marks[markName];
+  if (!type) return false;
+  const { empty, $from, $to } = state.selection;
+  if (empty) {
+    for (const mark of $from.marks()) {
+      if (mark.type === type && mark.attrs[attrName] === value) return true;
+    }
+    return false;
+  }
+  let found = false;
+  state.doc.nodesBetween($from.pos, $to.pos, (node) => {
+    if (found || !node.isText) return;
+    for (const mark of node.marks) {
+      if (mark.type === type && mark.attrs[attrName] === value) {
+        found = true;
+        return;
+      }
+    }
+  });
+  return found;
+}
+
+/**
+ * Command: entfernt einen Mark aus dem Inhalt der Selektion (Task 4.2).
+ *
+ * prosemirror-commands (1.7.x) stellt kein `removeMark` bereit, daher hier
+ * als eigener Command:
+ * - Nichtleere Selektion: jeder Textknoten im Bereich verliert den Mark —
+ *   Teilauswahlen werden dabei korrekt in gefärbte/ungefärbte Abschnitte
+ *   zerlegt; andere Mark-Typen bleiben unberührt.
+ * - Kollabierte Selektion: der Mark wird nur aus den `storedMarks` entfernt
+ *   (betrifft die weitere Eingabe; bestehender Text bleibt unverändert).
+ * Gibt es nichts zu entfernen (Mark im Bereich/-set nicht vorhanden), liefert
+ * der Command `false` zurück und ändert das Dokument nicht.
+ */
+export function removeMarkCommand(type: MarkType): Command {
+  return (state, dispatch) => {
+    const { empty, $from, $to } = state.selection;
+    if (empty) {
+      if (!state.storedMarks?.some((m) => m.type === type)) return false;
+      if (dispatch) dispatch(state.tr.removeStoredMark(type));
+      return true;
+    }
+    const edits: Array<{ from: number; to: number; text: string; marks: Mark[] }> = [];
+    state.doc.nodesBetween($from.pos, $to.pos, (node, pos) => {
+      if (!node.isText || !node.marks.some((m) => m.type === type)) return;
+      const text = node.text ?? "";
+      const from = Math.max($from.pos, pos);
+      const to = Math.min($to.pos, pos + text.length);
+      if (from >= to) return;
+      edits.push({
+        from,
+        to,
+        text: text.slice(from - pos, to - pos),
+        marks: node.marks.filter((m) => m.type !== type),
+      });
+    });
+    if (edits.length === 0) return false;
+    if (dispatch) {
+      const tr = state.tr;
+      // Rückwärts anwenden: jeder `replaceWith` verschiebt nur Positionen ab
+      // seinem `from`, die Positionen der früheren Schnitte bleiben gültig.
+      for (let i = edits.length - 1; i >= 0; i--) {
+        const e = edits[i];
+        if (!e) continue;
+        tr.replaceWith(e.from, e.to, state.schema.text(e.text, e.marks));
+      }
+      dispatch(tr);
+    }
+    return true;
+  };
 }

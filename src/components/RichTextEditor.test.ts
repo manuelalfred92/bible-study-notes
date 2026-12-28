@@ -231,3 +231,223 @@ describe("Cursor bleibt beim Speichern-Rückspiegel stehen (Regression)", () => 
     expect(after?.anchorOffset).toBe("Hallo Welt".length);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Task 4.2: weitere Werkzeugleisten-Bedienungen
+// ---------------------------------------------------------------------------
+
+/** Legt die DOM-Auswahl in den ersten Textknoten und meldet sie an PM.
+ *  PM übernimmt eine Auswahl nur, wenn der Editor den Fokus hat — daher
+ *  zuerst `focus()` (spiegelt den bestehenden Cursor-Regressionstest). */
+function setDomSelection(editor: HTMLElement, start: number, end: number): void {
+  editor.focus();
+  const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+  const textNode = walker.nextNode();
+  expect(textNode, "Textknoten im Editor").toBeTruthy();
+  const range = document.createRange();
+  range.setStart(textNode!, start);
+  range.setEnd(textNode!, end);
+  const sel = window.getSelection();
+  sel?.removeAllRanges();
+  sel?.addRange(range);
+  document.dispatchEvent(new Event("selectionchange"));
+}
+
+/** Kurze Pause, damit PM die DOM-Auswahl in den Zustand übernimmt. */
+function settle(): Promise<void> {
+  return new Promise((r) => setTimeout(r, 60));
+}
+
+async function mountEditor(
+  text: string,
+  onChange = vi.fn(),
+): Promise<ReturnType<typeof vi.fn>> {
+  render(RichTextEditor, { props: { value: docWithText(text), onChange } });
+  await waitMounted();
+  return onChange;
+}
+
+describe("Werkzeugleiste: Rückgängig/Wiederholen (Task 4.2)", () => {
+  it("ohne History sind beide Tasten deaktiviert", async () => {
+    await mountEditor("Text");
+    expect(screen.getByTestId("btn-undo").getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByTestId("btn-redo").getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("Einrückung ändern, Rückgängig hebt auf, Wiederholen stellt wieder her", async () => {
+    const onChange = await mountEditor("Text");
+    const editor = screen.getByTestId("rich-editor");
+    const para = () => editor.querySelector("p") as HTMLElement;
+    setDomSelection(editor, 4, 4);
+    await settle();
+    await fireEvent.click(screen.getByTestId("btn-indent"));
+    expect(para().getAttribute("style") ?? "").toContain("margin-left: 24px");
+    expect(screen.getByTestId("btn-undo").getAttribute("aria-disabled")).toBe("false");
+    await fireEvent.click(screen.getByTestId("btn-undo"));
+    expect(para().getAttribute("style") ?? "").not.toContain("margin-left");
+    expect(screen.getByTestId("btn-redo").getAttribute("aria-disabled")).toBe("false");
+    await fireEvent.click(screen.getByTestId("btn-redo"));
+    expect(para().getAttribute("style") ?? "").toContain("margin-left: 24px");
+    expect(onChange).toHaveBeenCalled();
+  });
+});
+
+describe("Werkzeugleiste: Ausrichtung (Task 4.2)", () => {
+  it("zentriert setzt text-align und aria-pressed; links nimmt es zurück", async () => {
+    await mountEditor("Text");
+    const editor = screen.getByTestId("rich-editor");
+    const para = () => editor.querySelector("p") as HTMLElement;
+    setDomSelection(editor, 2, 2);
+    await settle();
+    await fireEvent.click(screen.getByTestId("btn-align-center"));
+    expect(para().getAttribute("style") ?? "").toContain("text-align: center");
+    expect(screen.getByTestId("btn-align-center").getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("btn-align-left").getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(screen.getByTestId("btn-align-left"));
+    expect(para().getAttribute("style") ?? "").not.toContain("text-align");
+    expect(screen.getByTestId("btn-align-left").getAttribute("aria-pressed")).toBe("true");
+  });
+});
+
+describe("Werkzeugleiste: Farbe/Hintergrund/Größe (Task 4.2)", () => {
+  it("Textfarbe: Palette öffnet, Swatch setzt den Mark, Standard entfernt ihn", async () => {
+    await mountEditor("Farbig");
+    const editor = screen.getByTestId("rich-editor");
+    setDomSelection(editor, 0, 6);
+    await settle();
+    await fireEvent.click(screen.getByTestId("btn-text-color"));
+    expect(screen.getByTestId("pop-textcolor")).toBeTruthy();
+    expect(screen.getByTestId("color-current").textContent).toContain("Standard");
+    await fireEvent.click(screen.getByTestId("color-swatch-#ff0000"));
+    const span = editor.querySelector("p span") as HTMLElement;
+    // jsdom normalisiert Hex im Style-Attribut zu rgb(...); der Mark-Wert
+    // selbst bleibt #ff0000 (wird unten über die Palette geprüft).
+    expect(span?.getAttribute("style") ?? "").toContain("color: rgb(255, 0, 0)");
+    // Erneut öffnen: die aktuelle Farbe wird angezeigt.
+    await fireEvent.click(screen.getByTestId("btn-text-color"));
+    expect(screen.getByTestId("color-current").textContent).toContain("#ff0000");
+    await fireEvent.click(screen.getByTestId("color-clear"));
+    expect(editor.querySelector("p span")).toBeNull();
+    expect(screen.queryByTestId("pop-textcolor")).toBeNull();
+  });
+
+  it("Hintergrundfarbe setzt background-color", async () => {
+    await mountEditor("Markiert");
+    const editor = screen.getByTestId("rich-editor");
+    setDomSelection(editor, 0, 8);
+    await settle();
+    await fireEvent.click(screen.getByTestId("btn-text-background"));
+    await fireEvent.click(screen.getByTestId("color-swatch-#ffff00"));
+    const span = editor.querySelector("p span") as HTMLElement;
+    expect(span?.getAttribute("style") ?? "").toContain("background-color: rgb(255, 255, 0)");
+    expect(screen.queryByTestId("pop-textbackground")).toBeNull();
+  });
+
+  it("Schriftgröße 18 px, dann auf Standard zurücksetzen", async () => {
+    await mountEditor("Groß");
+    const editor = screen.getByTestId("rich-editor");
+    setDomSelection(editor, 0, 4);
+    await settle();
+    await fireEvent.click(screen.getByTestId("btn-text-size"));
+    expect(screen.getByTestId("pop-textsize")).toBeTruthy();
+    expect(screen.getByTestId("size-current").textContent).toContain("Standard");
+    await fireEvent.click(screen.getByTestId("size-swatch-18"));
+    const span = editor.querySelector("p span") as HTMLElement;
+    expect(span?.getAttribute("style") ?? "").toContain("font-size: 18px");
+    await fireEvent.click(screen.getByTestId("btn-text-size"));
+    expect(screen.getByTestId("size-current").textContent).toContain("18 px");
+    await fireEvent.click(screen.getByTestId("size-clear"));
+    expect(editor.querySelector("p span")).toBeNull();
+  });
+
+  it("Escape schließt eine offene Palette", async () => {
+    await mountEditor("Text");
+    const editor = screen.getByTestId("rich-editor");
+    setDomSelection(editor, 0, 4);
+    await settle();
+    await fireEvent.click(screen.getByTestId("btn-text-color"));
+    expect(screen.getByTestId("pop-textcolor")).toBeTruthy();
+    await fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("pop-textcolor")).toBeNull();
+  });
+});
+
+describe("Werkzeugleiste: Link (Task 4.2)", () => {
+  it("Auswahl wird über das Popover zu einem <a href>", async () => {
+    const onChange = await mountEditor("Beispiel");
+    const editor = screen.getByTestId("rich-editor");
+    setDomSelection(editor, 0, 8);
+    await settle();
+    await fireEvent.click(screen.getByTestId("btn-link"));
+    expect(screen.getByTestId("link-prompt")).toBeTruthy();
+    const input = screen.getByTestId("link-href") as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: "https://example.org" } });
+    await fireEvent.click(screen.getByTestId("link-apply"));
+    const a = editor.querySelector("p a") as HTMLElement;
+    expect(a?.getAttribute("href")).toBe("https://example.org");
+    expect(a?.textContent).toBe("Beispiel");
+    expect(screen.queryByTestId("link-prompt")).toBeNull();
+    const json = JSON.stringify(onChange.mock.calls.at(-1)?.[0]);
+    expect(json).toContain("https://example.org");
+  });
+
+  it("Enter im leeren Feld übernimmt den Link (Tastaturpfad)", async () => {
+    await mountEditor("Text");
+    const editor = screen.getByTestId("rich-editor");
+    setDomSelection(editor, 0, 4);
+    await settle();
+    await fireEvent.click(screen.getByTestId("btn-link"));
+    const input = screen.getByTestId("link-href") as HTMLInputElement;
+    expect(input.value).toBe("");
+    await fireEvent.input(input, { target: { value: "https://a.de" } });
+    await fireEvent.keyDown(input, { key: "Enter" });
+    const a = editor.querySelector("p a");
+    expect(a?.getAttribute("href")).toBe("https://a.de");
+    expect(a?.textContent).toBe("Text");
+    expect(screen.queryByTestId("link-prompt")).toBeNull();
+  });
+
+  it("bestehender Link: Popover zeigt die URL, Entfernen löst ihn", async () => {
+    const value: DocJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            {
+              type: "text",
+              text: "Link",
+              marks: [{ type: "link", attrs: { href: "https://old.de", title: null } }],
+            },
+          ],
+        },
+      ],
+    };
+    render(RichTextEditor, { props: { value } });
+    await waitMounted();
+    const editor = screen.getByTestId("rich-editor");
+    setDomSelection(editor, 0, 4);
+    await settle();
+    await fireEvent.click(screen.getByTestId("btn-link"));
+    const input = screen.getByTestId("link-href") as HTMLInputElement;
+    expect(input.value).toBe("https://old.de");
+    await fireEvent.click(screen.getByTestId("link-remove"));
+    expect(editor.querySelector("p a")).toBeNull();
+    expect(screen.queryByTestId("link-prompt")).toBeNull();
+  });
+
+  it("leeres Feld: Übernehmen tut nichts, Abbrechen schließt", async () => {
+    await mountEditor("Text");
+    const editor = screen.getByTestId("rich-editor");
+    setDomSelection(editor, 0, 4);
+    await settle();
+    await fireEvent.click(screen.getByTestId("btn-link"));
+    const input = screen.getByTestId("link-href") as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: "   " } });
+    await fireEvent.click(screen.getByTestId("link-apply"));
+    expect(editor.querySelector("p a")).toBeNull();
+    expect(screen.getByTestId("link-prompt")).toBeTruthy(); // bleibt offen
+    await fireEvent.click(screen.getByTestId("link-cancel"));
+    expect(screen.queryByTestId("link-prompt")).toBeNull();
+  });
+});

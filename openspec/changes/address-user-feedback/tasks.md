@@ -19,8 +19,8 @@
 
 ## 4. Editor-Werkzeuge (#8, #5)
 
-- [ ] 4.1 Schema additiv erweitern: `link`-Mark, Textfarbe, -Hintergrund, -Größe, Ausrichtung, Einzüge; Defaults so dass bestehendes `body_json` unverändert parst; `src/lib/richtext.ts`-Spiegel aktualisieren; verify: Round-Trip-Test (alt + neu), Suche/Snippet stabil
-- [ ] 4.2 Toolbar-Controls für Undo/Redo, Einzüge, Link, Farbe, Größe, Hintergrund, Ausrichtung mit aktivem Zustand; verify: UI-Test pro Control (anwenden, aktif markiert, persistiert)
+- [x] 4.1 Schema additiv erweitern: `link`-Mark, Textfarbe, -Hintergrund, -Größe, Ausrichtung, Einzüge; Defaults so dass bestehendes `body_json` unverändert parst; `src/lib/richtext.ts`-Spiegel aktualisieren; verify: Round-Trip-Test (alt + neu), Suche/Snippet stabil
+- [x] 4.2 Toolbar-Controls für Undo/Redo, Einzüge, Link, Farbe, Größe, Hintergrund, Ausrichtung mit aktivem Zustand; verify: UI-Test pro Control (anwenden, aktif markiert, persistiert)
 - [x] 4.3 „Bibelstelle einfügen"-Icon auf Plus wechseln, deutsches Label behalten; verify: UI-Test zeigt Plus-Icon + Label `Bibelstelle einfügen`
 
 ## 5. UI-Feinschliff (#4, #11)
