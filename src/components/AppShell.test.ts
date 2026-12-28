@@ -11,6 +11,7 @@ import tabStripSrc from "./TabStrip.svelte?raw";
 import {
   backend,
   cancelAutosave,
+  clearTagsState,
   closeCompactEditor,
   drafts,
   notes,
@@ -19,6 +20,7 @@ import {
   setActiveArea,
   setActiveCategory,
   setSearchQuery,
+  tagsState,
   ui,
 } from "../lib/state.svelte";
 import { initSettings, resetSettings, setBool } from "../lib/settings.svelte";
@@ -85,6 +87,9 @@ beforeEach(async () => {
   setActiveCategory(null);
   setSearchQuery("");
   ui.listScrollTop = 0;
+  ui.activeTagId = null;
+  ui.tagManagerOpen = false;
+  clearTagsState();
   selectNote(null); // selectedNoteId = null, isNewNote = false
   closeCompactEditor(); // compactEditorOpen = false, isNewNote = false
   for (const key of Object.keys(drafts)) delete drafts[key];
@@ -516,5 +521,174 @@ describe("Navigations-Guard (Task 6.3)", () => {
     await fireEvent.click(screen.getByTestId(`note-card-${b}`));
     expect(screen.queryByTestId("save-guard")).toBeNull();
     expect(ui.selectedNoteId).toBe(b);
+  });
+});
+
+describe("Tags (address-user-feedback Tasks 2.1–2.3)", () => {
+  /** Legt einen Tag an und liefert seine Kennung. */
+  async function seedTag(name: string): Promise<string> {
+    const tag = await backend.createTag(name);
+    return tag.id;
+  }
+
+  /** Legt eine Notiz mit einem Tag an. */
+  async function seedTaggedNote(title: string, tagId: string): Promise<string> {
+    const note = await backend.createNote({
+      title,
+      category: "Allgemein",
+      bodyText: `Inhalt von ${title}`,
+      tagIds: [tagId],
+    });
+    await refreshNotes();
+    return note.id;
+  }
+
+  it("legt im Verwaltungs-Dialog einen Tag an und listet ihn", async () => {
+    setViewport(1440);
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId("tag-manage"));
+    expect(screen.getByTestId("tag-manager-dialog")).toBeTruthy();
+
+    const input = screen.getByTestId("tag-new-input") as HTMLInputElement;
+    input.value = "Studium";
+    await fireEvent.input(input);
+    await fireEvent.click(screen.getByTestId("tag-create"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("tag-manager-list").textContent).toContain("Studium");
+      // Leere Tags zählen 0 Notizen; das Eingabefeld ist wieder leer.
+      const tag = tagsState.list.find((t) => t.name === "Studium");
+      expect(tag).toBeTruthy();
+      expect(screen.getByTestId(`tag-count-${tag!.id}`).textContent).toContain("0");
+      expect(input.value).toBe("");
+    });
+  });
+
+  it("weigert doppelte Tag-Namen mit deutscher Fehlermeldung", async () => {
+    await seedTag("Studium");
+    setViewport(1440);
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId("tag-manage"));
+    const input = screen.getByTestId("tag-new-input") as HTMLInputElement;
+    input.value = "studium"; // Faltung macht den Namen doppelt.
+    await fireEvent.input(input);
+    await fireEvent.click(screen.getByTestId("tag-create"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("tag-manager-error").textContent).toBe(
+        "Ein Tag mit diesem Namen existiert bereits.",
+      );
+    });
+    // Nur der ursprüngliche Tag bleibt.
+    expect(tagsState.list.filter((t) => t.name.toLowerCase() === "studium").length).toBe(1);
+  });
+
+  it("benennt einen Tag um", async () => {
+    const id = await seedTag("Studium");
+    setViewport(1440);
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId("tag-manage"));
+    await vi.waitFor(() => expect(screen.getByTestId("tag-manager-list")).toBeTruthy());
+
+    await fireEvent.click(screen.getByTestId(`tag-rename-${id}`));
+    const input = screen.getByTestId(`tag-rename-input-${id}`) as HTMLInputElement;
+    input.value = "Vortrag";
+    await fireEvent.input(input);
+    await fireEvent.click(screen.getByTestId(`tag-rename-save-${id}`));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("tag-manager-list").textContent).toContain("Vortrag");
+      expect(screen.getByTestId("tag-manager-list").textContent).not.toContain("Studium");
+    });
+  });
+
+  it("löscht einen Tag nach Bestätigung mit Anzahl betroffener Notizen", async () => {
+    const tagId = await seedTag("Studium");
+    const noteId = await seedTaggedNote("Notiz A", tagId);
+    setViewport(1440);
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId("tag-manage"));
+    await vi.waitFor(() => expect(screen.getByTestId("tag-manager-list")).toBeTruthy());
+
+    await fireEvent.click(screen.getByTestId(`tag-delete-${tagId}`));
+    const confirm = screen.getByTestId("tag-delete-confirm");
+    expect(confirm.textContent).toContain("Studium");
+    expect(confirm.textContent).toContain("1 Notiz");
+    expect(confirm.textContent).toContain("verliert diesen Tag");
+
+    await fireEvent.click(screen.getByTestId("tag-delete-confirm-btn"));
+    await vi.waitFor(() => {
+      expect(screen.queryByTestId("tag-delete-confirm")).toBeNull();
+      expect(screen.queryByTestId(`tag-row-${tagId}`)).toBeNull();
+    });
+    // Zuordnung ist gelöst.
+    const full = await backend.getNote(noteId);
+    expect(full.tags).toHaveLength(0);
+  });
+
+  it("zeigt Tag-Chips auf der Notizkarte", async () => {
+    const tagId = await seedTag("Studium");
+    const noteId = await seedTaggedNote("Notiz A", tagId);
+    setViewport(1440);
+    render(AppShell);
+    await vi.waitFor(() => {
+      const chips = screen.getByTestId(`note-tags-${noteId}`);
+      expect(chips.textContent).toContain("#Studium");
+    });
+  });
+
+  it("filtert die Liste nach Tag und zeigt den Leerzustand", async () => {
+    const tagId = await seedTag("Studium");
+    await seedTag("Vortrag");
+    const tagged = await seedTaggedNote("Notiz A", tagId);
+    const plain = await seedNote("Notiz B", "Inhalt B");
+    setViewport(1440);
+    render(AppShell);
+    await vi.waitFor(() => expect(screen.getByTestId(`note-card-${tagged}`)).toBeTruthy());
+
+    await fireEvent.click(screen.getByTestId("tag-filter"));
+    await vi.waitFor(() =>
+      expect(screen.getByRole("option", { name: /Studium/ })).toBeTruthy(),
+    );
+    await fireEvent.click(screen.getByRole("option", { name: /Studium/ }));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId(`note-card-${tagged}`)).toBeTruthy();
+      expect(screen.queryByTestId(`note-card-${plain}`)).toBeNull();
+    });
+
+    // Tag ohne Notizen: eigener Leerzustand.
+    await fireEvent.click(screen.getByTestId("tag-filter"));
+    await vi.waitFor(() =>
+      expect(screen.getByRole("option", { name: /Vortrag/ })).toBeTruthy(),
+    );
+    await fireEvent.click(screen.getByRole("option", { name: /Vortrag/ }));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("list-empty-tag")).toBeTruthy();
+      expect(screen.queryByTestId(`note-card-${tagged}`)).toBeNull();
+    });
+  });
+
+  it("weist im Editor einen Tag zu und spiegelt ihn auf der Karte", async () => {
+    const tagId = await seedTag("Studium");
+    const noteId = await seedNote("Notiz A", "Inhalt A");
+    setViewport(1440);
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId(`note-card-${noteId}`));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("editor-body").textContent).toContain("Inhalt A");
+    });
+    // Tag-Auswahl erst, wenn tagsState.list geladen ist.
+    await vi.waitFor(() =>
+      expect(screen.getByTestId(`editor-tag-${tagId}`)).toBeTruthy(),
+    );
+
+    const pick = screen.getByTestId(`editor-tag-${tagId}`);
+    expect(pick.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(pick);
+    await vi.waitFor(() => {
+      expect(
+        screen.getByTestId(`editor-tag-${tagId}`).getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(screen.getByTestId(`note-tags-${noteId}`).textContent).toContain("#Studium");
+    });
+    const full = await backend.getNote(noteId);
+    expect(full.tags.map((t) => t.id)).toEqual([tagId]);
   });
 });

@@ -4,13 +4,18 @@
     ui,
     notes,
     categoryCounts,
+    tagsState,
     requestSelectNote,
     requestNewNote,
     requestDeleteNote,
     refreshNotes,
+    refreshTags,
     setActiveCategory,
+    setActiveTag,
+    setTagManagerOpen,
     setSearchQuery,
     type Category,
+    type Tag,
   } from "../lib/state.svelte";
 
   const categories: (Category | null)[] = [null, "Allgemein", "Arbeitsheft", "Kongress"];
@@ -30,6 +35,113 @@
     setActiveCategory(c);
     refreshNotes();
   }
+
+  // --- Tag-Filter (Task 2.3) ------------------------------------------------
+  // Gleiche Listbox-Muster wie der Kategorie-Filter; Optionen sind
+  // „Alle Tags" plus alle vorhandenen Tags mit ihrem Zähler.
+  const tagOptions = $derived<(Tag | null)[]>([
+    null,
+    ...tagsState.list,
+  ]);
+  const activeTag = $derived(
+    tagsState.list.find((t) => t.id === ui.activeTagId) ?? null,
+  );
+
+  /** Zähler eines Tags; „Alle Tags" zählt alle Notizen (wie Kategorien). */
+  function tagCountFor(id: string | null): number {
+    if (id === null) return countFor(null);
+    return tagsState.counts[id] ?? 0;
+  }
+
+  function chooseTag(id: string | null): void {
+    setActiveTag(id);
+  }
+
+  let tagOpen = $state(false);
+  let tagActiveIndex = $state(0);
+  let tagFilterEl: HTMLDivElement | undefined = $state();
+  let tagTriggerEl: HTMLButtonElement | undefined = $state();
+
+  function indexOfTagOption(id: string | null): number {
+    return tagOptions.findIndex((t) => (t === null ? null : t.id) === id);
+  }
+
+  function openTagMenu(): void {
+    tagActiveIndex = Math.max(0, indexOfTagOption(ui.activeTagId));
+    tagOpen = true;
+  }
+
+  function closeTagMenu(): void {
+    tagOpen = false;
+    tagTriggerEl?.focus();
+  }
+
+  function selectTagAt(i: number): void {
+    const opt = tagOptions[i];
+    chooseTag(opt === null ? null : opt.id);
+    tagOpen = false;
+    tagTriggerEl?.focus();
+  }
+
+  function onTagTriggerKeydown(e: KeyboardEvent): void {
+    switch (e.key) {
+      case "ArrowDown":
+      case "ArrowUp": {
+        e.preventDefault();
+        if (!tagOpen) {
+          openTagMenu();
+        } else {
+          const delta = e.key === "ArrowDown" ? 1 : -1;
+          tagActiveIndex =
+            (tagActiveIndex + delta + tagOptions.length) % tagOptions.length;
+        }
+        break;
+      }
+      case "Home":
+        if (tagOpen) {
+          e.preventDefault();
+          tagActiveIndex = 0;
+        }
+        break;
+      case "End":
+        if (tagOpen) {
+          e.preventDefault();
+          tagActiveIndex = tagOptions.length - 1;
+        }
+        break;
+      case "Enter":
+      case " ":
+        e.preventDefault();
+        if (tagOpen) selectTagAt(tagActiveIndex);
+        else openTagMenu();
+        break;
+      case "Tab":
+        tagOpen = false;
+        break;
+    }
+  }
+
+  // Klick außerhalb und Escape schließen auch das Tag-Menü.
+  $effect(() => {
+    if (!tagOpen) return;
+    const onPointer = (e: PointerEvent) => {
+      if (tagFilterEl && !tagFilterEl.contains(e.target as Node)) tagOpen = false;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeTagMenu();
+    };
+    document.addEventListener("pointerdown", onPointer, true);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer, true);
+      document.removeEventListener("keydown", onKey);
+    };
+  });
+
+  // Tags beim Mount laden (Liste + Zähler).
+  $effect(() => {
+    refreshTags();
+  });
 
   // Eigene Dropdown-Listbox statt nativem <select>: das Popup nativer
   // Auswahlfelder wird unter WebKitGTK vom Betriebssystem gezeichnet und
@@ -209,11 +321,91 @@
     {/if}
   </div>
 
+  <div class="tag-filter" bind:this={tagFilterEl}>
+    <button
+      type="button"
+      class={["cat-trigger", "tag-trigger", activeTag && "active"]}
+      role="combobox"
+      aria-expanded={tagOpen}
+      aria-haspopup="listbox"
+      aria-controls="tag-list"
+      aria-activedescendant={tagOpen ? `tag-opt-${tagActiveIndex}` : undefined}
+      aria-label="Nach Tag filtern"
+      data-testid="tag-filter"
+      onclick={() => (tagOpen ? closeTagMenu() : openTagMenu())}
+      onkeydown={onTagTriggerKeydown}
+    >
+      <span>{activeTag ? activeTag.name : "Alle Tags"} ({tagCountFor(ui.activeTagId)})</span>
+      <svg class="cat-chevron" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"
+        aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+    </button>
+    <button
+      type="button"
+      class="icon-btn tag-manage"
+      aria-label="Tags verwalten"
+      data-testid="tag-manage"
+      onclick={() => setTagManagerOpen(true)}
+    >
+      <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none"
+        stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+        aria-hidden="true">
+        <path d="M12 2H2v10l9.3 9.3a1 1 0 0 0 1.4 0l8.6-8.6a1 1 0 0 0 0-1.4Z" />
+        <circle cx="7" cy="7" r="1.5" />
+      </svg>
+    </button>
+
+    {#if tagOpen}
+      <div id="tag-list" class="cat-menu tag-menu" role="listbox" aria-label="Tags">
+        {#each tagOptions as tag, i (tag === null ? "__all__" : tag.id)}
+          <button
+            type="button"
+            id={`tag-opt-${i}`}
+            role="option"
+            aria-selected={(tag === null ? null : tag.id) === ui.activeTagId}
+            class={[
+              "cat-option",
+              (tag === null ? null : tag.id) === ui.activeTagId && "selected",
+              tagActiveIndex === i && "focused",
+            ]}
+            onmouseenter={() => (tagActiveIndex = i)}
+            onclick={() => selectTagAt(i)}
+          >
+            <span>{tag === null ? "Alle Tags" : tag.name}</span>
+            <span class="cat-count">{tagCountFor(tag === null ? null : tag.id)}</span>
+            {#if (tag === null ? null : tag.id) === ui.activeTagId}
+              <svg class="cat-check" viewBox="0 0 24 24" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12" />
+              </svg>
+            {/if}
+          </button>
+        {/each}
+        <button
+          type="button"
+          class="cat-option tag-manage-option"
+          data-testid="tag-manage-option"
+          onclick={() => {
+            tagOpen = false;
+            setTagManagerOpen(true);
+          }}
+        >
+          <span>Tags verwalten …</span>
+        </button>
+      </div>
+    {/if}
+  </div>
+
   <div class="list-scroll" bind:this={scrollEl} data-testid="list-scroll">
     {#if !ui.notesLoaded}
       <p class="empty">Lokaler Speicher wird vorbereitet …</p>
     {:else if notes.length === 0}
-      <p class="empty" data-testid="list-empty">Keine Notizen gefunden.</p>
+      {#if ui.activeTagId}
+        <p class="empty" data-testid="list-empty-tag">
+          Keine Notizen mit diesem Tag.
+        </p>
+      {:else}
+        <p class="empty" data-testid="list-empty">Keine Notizen gefunden.</p>
+      {/if}
     {:else}
       {#each notes as note (note.id)}
         <article class={["note-card", ui.selectedNoteId === note.id && "active"]}>
@@ -225,7 +417,16 @@
           >
             <span class="note-card-title">{note.title}</span>
             <span class="note-card-snippet">{note.snippet}</span>
-            <span class="mini-chip">{note.category}</span>
+            <span class="card-meta">
+              <span class="mini-chip">{note.category}</span>
+              {#if note.tags.length > 0}
+                <span class="card-tags" data-testid={`note-tags-${note.id}`}>
+                  {#each note.tags as tag (tag.id)}
+                    <span class="tag-chip">#{tag.name}</span>
+                  {/each}
+                </span>
+              {/if}
+            </span>
           </button>
           <button
             type="button"
@@ -415,6 +616,42 @@
     stroke-linejoin: round;
     flex: none;
   }
+  /* Tag-Filter unter dem Kategorie-Dropdown (Task 2.3): gleicher Look,
+     plus Verwaltungs-Icon rechts. */
+  .tag-filter {
+    position: relative;
+    padding: 0 14px 10px;
+    flex: none;
+    display: flex;
+    gap: 8px;
+  }
+  .tag-trigger {
+    flex: 1;
+    min-width: 0;
+  }
+  .tag-manage {
+    flex: none;
+    border: 1px solid var(--line-strong);
+    background: var(--panel-3);
+    color: var(--muted);
+  }
+  .tag-manage:hover {
+    border-color: var(--line-strong);
+    color: var(--text);
+    background: var(--panel-3);
+  }
+  .tag-menu {
+    top: calc(100% - 6px);
+    left: 14px;
+    right: 14px;
+  }
+  .tag-manage-option {
+    border-top: 1px solid var(--line);
+    border-radius: 0 0 8px 8px;
+    margin-top: 2px;
+    padding-top: 0;
+    color: var(--accent-dark);
+  }
   .list-scroll {
     flex: 1;
     overflow-y: auto;
@@ -507,5 +744,32 @@
     background: var(--accent-soft);
     border-radius: 6px;
     padding: 3px 7px;
+  }
+  /* Kategorie-Chip + Tag-Chips auf der Karte (Task 2.2). */
+  .card-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .card-tags {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+  }
+  .tag-chip {
+    font-size: 10.5px;
+    font-weight: 650;
+    color: var(--muted);
+    background: var(--panel-3);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 2px 6px;
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

@@ -73,6 +73,7 @@ pub fn run() {
             tags::tags_delete,
             tags::notes_set_tags,
             tags::notes_delete_by_tag,
+            tags::notes_tag_counts,
             settings::settings_get,
             settings::settings_set,
             data::data_reset_all,

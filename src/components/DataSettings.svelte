@@ -2,6 +2,7 @@
   import {
     backend,
     clearAllDrafts,
+    clearTagsState,
     refreshNotes,
     selectNote,
     setIsNewNote,
@@ -63,6 +64,7 @@
       resetSettings();
       resetAppStatus();
       clearAllDrafts();
+      clearTagsState();
       resetBackupFlow();
       selectNote(null);
       setIsNewNote(false);

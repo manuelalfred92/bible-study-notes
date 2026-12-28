@@ -8,9 +8,9 @@
 
 ## 2. Tag-Oberfläche
 
-- [ ] 2.1 Tag-Verwaltung in den Notizen (Tag anlegen/umbenennen/löschen) mit deutscher Beschriftung und Bestätigung; verify: UI-Test legt Tag an, benennt um, löscht mit Hinweis auf betroffene Notizen
-- [ ] 2.2 Tag-Zuweisung an einer Notiz (Auswahl/Mehrfach) + Anzeige an der Notiz-Karte; verify: UI-Test weist Tag zu, Karte zeigt ihn, Zuordnung übersteht Neustart
-- [ ] 2.3 Tag-Filter in der Notizliste neben dem Kategorie-Filter, inkl. Zähler und Leerzustand; verify: UI-Test filtert nach Tag, zeigt nur passende Notizen, Leerzustand wenn keins
+- [x] 2.1 Tag-Verwaltung in den Notizen (Tag anlegen/umbenennen/löschen) mit deutscher Beschriftung und Bestätigung; verify: UI-Test legt Tag an, benennt um, löscht mit Hinweis auf betroffene Notizen
+- [x] 2.2 Tag-Zuweisung an einer Notiz (Auswahl/Mehrfach) + Anzeige an der Notiz-Karte; verify: UI-Test weist Tag zu, Karte zeigt ihn, Zuordnung übersteht Neustart
+- [x] 2.3 Tag-Filter in der Notizliste neben dem Kategorie-Filter, inkl. Zähler und Leerzustand; verify: UI-Test filtert nach Tag, zeigt nur passende Notizen, Leerzustand wenn keins
 
 ## 3. Präzises Löschen (#9)
 

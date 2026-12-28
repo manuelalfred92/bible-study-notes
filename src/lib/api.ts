@@ -55,7 +55,7 @@ export interface NoteCreateInput {
   bodyJson: unknown;
   category: Category;
   sourceKind?: SourceKind;
-  /** Optionale Tag-Namen; werden im selben Schritt angelegt/zugeordnet. */
+  /** Optionale Tag-Kennungen (IDs) beim Anlegen; unbekannte IDs sind ein Fehler. */
   tags?: string[];
 }
 
@@ -113,7 +113,7 @@ export function settingsSet(
 export function notesList(params: {
   category?: Category | null;
   query?: string | null;
-  /** Optional: nur Notizen mit diesem Tag (Name). */
+  /** Optional: nur Notizen mit diesem Tag (Tag-Kennung/ID). */
   tag?: string | null;
 }): Promise<NoteSummary[]> {
   return invoke("notes_list", {
@@ -178,6 +178,13 @@ export function notesCategoryCounts(
   return invoke("notes_category_counts", { query });
 }
 
+/** Notiz-Zähler pro Tag-Kennung für den Tag-Filter (optional mit Suchfilter). */
+export function notesTagCounts(
+  query: string | null,
+): Promise<Record<string, number>> {
+  return invoke("notes_tag_counts", { query });
+}
+
 export function dataResetAll(): Promise<void> {
   return invoke("data_reset_all");
 }
@@ -201,13 +208,13 @@ export function appStatus(): Promise<AppStatusInfo> {
  * Aufrufer und fällt auf das In-Memory-Backend zurück.
  */
 export const tauriBackend: Backend = {
-  async listNotes({ category, query }) {
-    return notesList({ category, query });
+  async listNotes({ category, query, tag }) {
+    return notesList({ category, query, tag });
   },
   async getNote(id) {
     return notesGet(id);
   },
-  async createNote({ title, category, bodyText, bodyJson, sourceKind }) {
+  async createNote({ title, category, bodyText, bodyJson, sourceKind, tagIds }) {
     // Rich-Text-Editor (Task 6) liefert bodyJson direkt; der Klartext-
     // Fallback (Import/Paste) wird in eine Doc-Hülle gewickelt.
     return notesCreate({
@@ -215,6 +222,7 @@ export const tauriBackend: Backend = {
       bodyJson: bodyJson ?? docShell(bodyText),
       category,
       sourceKind,
+      tags: tagIds,
     });
   },
   async updateNote(id, input) {
@@ -232,6 +240,24 @@ export const tauriBackend: Backend = {
   },
   async categoryCounts(query) {
     return notesCategoryCounts(query);
+  },
+  async listTags() {
+    return tagsList();
+  },
+  async createTag(name) {
+    return tagsCreate(name);
+  },
+  async renameTag(id, name) {
+    return tagsRename(id, name);
+  },
+  async deleteTag(id) {
+    return tagsDelete(id);
+  },
+  async setNoteTags(noteId, tagIds) {
+    return notesSetTags(noteId, tagIds);
+  },
+  async tagCounts(query) {
+    return notesTagCounts(query);
   },
   async resetAll() {
     return dataResetAll();

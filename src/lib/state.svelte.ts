@@ -23,7 +23,7 @@
  * `drafts` werden per splice/delete verändert, nie neu gebunden. `backend`
  * ist kein reaktiver Zustand und bleibt ein normales `export let`.
  */
-import type { Category, Note, NoteSummary, SourceKind } from "./api";
+import type { Category, Note, NoteSummary, SourceKind, Tag } from "./api";
 import { settings } from "./settings.svelte";
 import {
   bodyTextFromDocJSON,
@@ -32,8 +32,8 @@ import {
   type DocJSON,
 } from "./richtext";
 
-// Für Komponenten: Category aus dem zentralen State-Modul beziehen.
-export type { Category };
+// Für Komponenten: Category und Tag aus dem zentralen State-Modul beziehen.
+export type { Category, Tag };
 
 export type Area = "notizen" | "bibel" | "import" | "einstellungen";
 
@@ -45,6 +45,8 @@ export interface NoteDraft {
   bodyJson: DocJSON | null;
   /** Kategorie; null = noch keine Auswahl (beim Anlegen greift der Standard). */
   category: Category | null;
+  /** Zugordnete Tag-Kennungen (Merge: Editor speichert bei Notizanlage mit). */
+  tagIds: string[];
   /** Ungespeicherte Änderungen seit dem letzten Speichern. */
   dirty: boolean;
   /** Vollständiger Inhalt wurde aus dem Backend geladen. */
@@ -64,6 +66,8 @@ export interface Backend {
   listNotes(filter: {
     category: Category | null;
     query: string | null;
+    /** Tag-Kennung; nur Notizen mit diesem Tag (Spec: notes — Tag-Filter). */
+    tag?: string | null;
   }): Promise<NoteSummary[]>;
   getNote(id: string): Promise<Note>;
   createNote(input: {
@@ -73,6 +77,8 @@ export interface Backend {
     bodyJson?: unknown;
     /** Quellen-Kennzeichnung (Paste-Import); Standard: „manual". */
     sourceKind?: SourceKind;
+    /** Zugordnete Tag-Kennungen; unbekannte IDs lehnt das Backend ab. */
+    tagIds?: string[];
   }): Promise<Note>;
   updateNote(
     id: string,
@@ -84,7 +90,17 @@ export interface Backend {
    * `query` ist der aktive Suchfilter (Titel UND Text), oder null.
    */
   categoryCounts(query: string | null): Promise<Partial<Record<Category, number>>>;
-  /** Löscht sämtliche lokalen Daten (Notizen, Entwürfe, Lesestatus). */
+  /** Alle nutzerdefinierten Tags, alphabetisch (Spec: notes — Tags). */
+  listTags(): Promise<Tag[]>;
+  createTag(name: string): Promise<Tag>;
+  renameTag(id: string, name: string): Promise<Tag>;
+  /** Löscht den Tag und löst alle Zuordnungen auf. */
+  deleteTag(id: string): Promise<void>;
+  /** Setzt die Tag-Zuordnung einer Notiz komplett; liefert die neuen Tags. */
+  setNoteTags(noteId: string, tagIds: string[]): Promise<Tag[]>;
+  /** Notiz-Zähler pro Tag-Kennung; optional mit demselben Suchfilter. */
+  tagCounts(query: string | null): Promise<Record<string, number>>;
+  /** Löscht sämtliche lokalen Daten (Notizen, Tags, Entwürfe, Lesestatus). */
   resetAll(): Promise<void>;
 }
 
@@ -113,6 +129,10 @@ export const ui = $state({
   deleteConfirmId: null as string | null,
   /** Wahr, während ein Entwurf im Backend gespeichert wird (Indikator). */
   savingDraft: false,
+  /** Aktiver Tag-Filter (Tag-Kennung); null = alle Tags. */
+  activeTagId: null as string | null,
+  /** Wahr, während der Tag-Verwaltungs-Dialog offen ist (Task 2.1). */
+  tagManagerOpen: false,
 });
 
 export const notes = $state<NoteSummary[]>([]);
@@ -120,6 +140,15 @@ export const notes = $state<NoteSummary[]>([]);
 export const drafts = $state<Record<string, NoteDraft>>({});
 /** Zähler pro Kategorie (Filter-Chips); „Alle“ ist die Summe. */
 export const categoryCounts = $state<Partial<Record<Category, number>>>({});
+
+/**
+ * Alle nutzerdefinierten Tags plus Zähler pro Tag-Kennung (Tag-Filter).
+ * Objekt wird mutiert, nie neu zugewiesen (Runes-Export-Regel).
+ */
+export const tagsState = $state<{
+  list: Tag[];
+  counts: Record<string, number>;
+}>({ list: [], counts: {} });
 
 export let backend: Backend = memoryBackend();
 
@@ -149,6 +178,18 @@ export function setIsNewNote(v: boolean): void {
   ui.isNewNote = v;
 }
 
+/** Tag-Filter umschalten (Spec: notes — Tag-Filter). `null` zeigt alle
+ * Notizen; eine Kennung listet nur Notizen mit diesem Tag. */
+export async function setActiveTag(id: string | null): Promise<void> {
+  ui.activeTagId = id;
+  await refreshNotes();
+}
+
+/** Tag-Verwaltungs-Dialog öffnen/schließen (Task 2.1). */
+export function setTagManagerOpen(open: boolean): void {
+  ui.tagManagerOpen = open;
+}
+
 export async function refreshNotes(): Promise<void> {
   const query = ui.searchQuery.trim() || null;
   try {
@@ -158,6 +199,7 @@ export async function refreshNotes(): Promise<void> {
       ...(await backend.listNotes({
         category: ui.activeCategory,
         query,
+        tag: ui.activeTagId,
       })),
     );
     ui.notesLoaded = true;
@@ -174,6 +216,12 @@ export async function refreshNotes(): Promise<void> {
     Object.assign(categoryCounts, counts);
   } catch {
     // Zähler dürfen die Liste nie bremsen.
+  }
+  try {
+    const tagCounts = await backend.tagCounts(query);
+    tagsState.counts = tagCounts;
+  } catch {
+    // dito.
   }
 }
 
@@ -204,6 +252,7 @@ export function draftFor(id: string): NoteDraft {
       bodyText: "",
       bodyJson: null,
       category: null,
+      tagIds: [],
       dirty: false,
       loaded: false,
     };
@@ -229,6 +278,7 @@ export async function loadNoteIntoDraft(id: string): Promise<void> {
   draft.title = full.title;
   draft.bodyText = full.bodyText;
   draft.category = full.category;
+  draft.tagIds = full.tags.map((t) => t.id);
   draft.bodyJson = isRichDocJSON(full.bodyJson)
     ? full.bodyJson
     : docJSONFromText(full.bodyText);
@@ -271,11 +321,13 @@ async function saveDraftInner(key: string, draft: NoteDraft): Promise<void> {
         draft.category ?? ui.activeCategory ?? settings.defaultCategory,
       bodyText,
       bodyJson,
+      tagIds: draft.tagIds,
     });
     const fresh = draftFor(created.id);
     fresh.title = created.title;
     fresh.bodyText = created.bodyText;
     fresh.category = created.category;
+    fresh.tagIds = created.tags.map((t) => t.id);
     fresh.bodyJson = isRichDocJSON(created.bodyJson)
       ? created.bodyJson
       : bodyJson;
@@ -317,6 +369,81 @@ export async function setNoteCategory(
   const row = notes.find((n) => n.id === key);
   if (row) row.category = category;
   await refreshNotes();
+}
+
+// --- Tags (Spec: notes — user-defined tags) --------------------------------
+
+/** Lädt die Tag-Liste (und Zähler) aus dem Backend. Ein aktive Filter-Tag,
+ * das nicht mehr existiert (z. B. nach Backup-Ersatz), wird aufgehoben. */
+export async function refreshTags(): Promise<void> {
+  try {
+    const list = await backend.listTags();
+    tagsState.list = list;
+    if (ui.activeTagId && !list.some((t) => t.id === ui.activeTagId)) {
+      ui.activeTagId = null;
+    }
+    tagsState.counts = await backend.tagCounts(ui.searchQuery.trim() || null);
+  } catch {
+    // Backend fehlt: Tag-Filter bleibt leer.
+  }
+}
+
+/** Tag anlegen; wirft bei leerem/zu langem/dupliziertem Namen. */
+export async function createTag(name: string): Promise<Tag> {
+  const tag = await backend.createTag(name);
+  await refreshTags();
+  return tag;
+}
+
+/** Tag umbenennen; wirft bei ungültigem/dupliziertem Namen. */
+export async function renameTag(id: string, name: string): Promise<Tag> {
+  const tag = await backend.renameTag(id, name);
+  await refreshTags();
+  return tag;
+}
+
+/**
+ * Tag löschen (Zuordnungen verschwinden mit). War der gelöschte Tag der
+ * aktive Filter, wechselt die Liste zurück auf „alle Tags“.
+ */
+export async function deleteTag(id: string): Promise<void> {
+  await backend.deleteTag(id);
+  if (ui.activeTagId === id) ui.activeTagId = null;
+  await refreshTags();
+  await refreshNotes();
+}
+
+/**
+ * Tag-Zuordnung einer Notiz umschalten (Editor-Chips). Beim Erstentwurf
+ * („neu") gilt die Wahl erst beim Anlegen; bei Bestandsnotizen wird sofort
+ * gespeichert und Liste + Zähler aktualisiert. Ausgangsbasis ist die
+ * geladene Listen-Zeile — der Entwurf kann noch nicht geladen sein.
+ */
+export async function toggleNoteTag(key: string, tagId: string): Promise<void> {
+  if (key === "neu") {
+    const draft = draftFor(key);
+    draft.tagIds = draft.tagIds.includes(tagId)
+      ? draft.tagIds.filter((id) => id !== tagId)
+      : [...draft.tagIds, tagId];
+    return;
+  }
+  const row = notes.find((n) => n.id === key);
+  const currentIds = row ? row.tags.map((t) => t.id) : [];
+  const nextIds = currentIds.includes(tagId)
+    ? currentIds.filter((id) => id !== tagId)
+    : [...currentIds, tagId];
+  const newTags = await backend.setNoteTags(key, nextIds);
+  if (row) row.tags = newTags;
+  const draft = drafts[key];
+  if (draft) draft.tagIds = newTags.map((t) => t.id);
+  await refreshNotes();
+}
+
+/** Setzt den Tag-Zustand zurück (nach „Alle Daten löschen"). */
+export function clearTagsState(): void {
+  tagsState.list = [];
+  tagsState.counts = {};
+  ui.activeTagId = null;
 }
 
 // --- Autosave (Task 6.3) ----------------------------------------------------
@@ -528,7 +655,9 @@ export async function deleteSelectedNote(): Promise<void> {
 
 function memoryBackend(): Backend {
   let seq = 0;
+  let tagSeq = 0;
   const store = new Map<string, Note>();
+  const tags = new Map<string, Tag>();
   const now = () => new Date().toISOString();
   const fold = (s: string) =>
     s
@@ -540,10 +669,40 @@ function memoryBackend(): Backend {
   const matches = (n: Note, q: string) =>
     fold(n.title).includes(q) || fold(n.bodyText).includes(q);
 
+  // Spiegel der Rust-Validierung (tags.rs): getrimmt, nicht leer, max.
+  // 40 Zeichen; Eindeutigkeit über die gefaltete Namen.
+  const validateTagName = (name: string): string => {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("Der Tag-Name darf nicht leer sein.");
+    if ([...trimmed].length > 40) {
+      throw new Error("Der Tag-Name darf höchstens 40 Zeichen lang sein.");
+    }
+    return trimmed;
+  };
+  const ensureNameFree = (name: string, exceptId: string | null): void => {
+    const f = fold(name);
+    for (const t of tags.values()) {
+      if (t.id !== exceptId && fold(t.name) === f) {
+        throw new Error("Ein Tag mit diesem Namen existiert bereits.");
+      }
+    }
+  };
+  const tagsByIds = (ids: string[]): Tag[] => {
+    const out: Tag[] = [];
+    for (const id of ids) {
+      const t = tags.get(id);
+      if (!t) throw new Error(`Unbekannter Tag: ${id}`);
+      out.push({ ...t });
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name, "de"));
+    return out;
+  };
+
   return {
-    async listNotes({ category, query }) {
+    async listNotes({ category, query, tag }) {
       let rows = [...store.values()];
       if (category) rows = rows.filter((n) => n.category === category);
+      if (tag) rows = rows.filter((n) => n.tags.some((t) => t.id === tag));
       if (query) {
         const q = fold(query);
         rows = rows.filter((n) => matches(n, q));
@@ -564,7 +723,7 @@ function memoryBackend(): Backend {
       if (!n) throw new Error(`Eintrag nicht gefunden: ${id}`);
       return n;
     },
-    async createNote({ title, category, bodyText, bodyJson, sourceKind }) {
+    async createNote({ title, category, bodyText, bodyJson, sourceKind, tagIds }) {
       const id = `mem-${++seq}`;
       const json = bodyJson ?? docJSONFromText(bodyText);
       const n: Note = {
@@ -576,7 +735,7 @@ function memoryBackend(): Backend {
         sourceKind: sourceKind ?? "manual",
         createdAt: now(),
         updatedAt: now(),
-        tags: [],
+        tags: tagsByIds(tagIds ?? []),
       };
       store.set(id, n);
       return n;
@@ -611,9 +770,60 @@ function memoryBackend(): Backend {
       }
       return counts;
     },
+    async listTags() {
+      return [...tags.values()].sort((a, b) =>
+        a.name.localeCompare(b.name, "de"),
+      );
+    },
+    async createTag(name) {
+      const trimmed = validateTagName(name);
+      ensureNameFree(trimmed, null);
+      const id = `tag-${++tagSeq}`;
+      const tag: Tag = { id, name: trimmed };
+      tags.set(id, tag);
+      return { ...tag };
+    },
+    async renameTag(id, name) {
+      const tag = tags.get(id);
+      if (!tag) throw new Error(`Tag nicht gefunden: ${id}`);
+      const trimmed = validateTagName(name);
+      ensureNameFree(trimmed, id);
+      tag.name = trimmed;
+      // Zugordnete Notizen spiegeln den neuen Namen.
+      for (const n of store.values()) {
+        n.tags = n.tags.map((t) => (t.id === id ? { ...tag } : t));
+      }
+      return { ...tag };
+    },
+    async deleteTag(id) {
+      if (!tags.delete(id)) throw new Error(`Tag nicht gefunden: ${id}`);
+      for (const n of store.values()) {
+        n.tags = n.tags.filter((t) => t.id !== id);
+      }
+    },
+    async setNoteTags(noteId, tagIds) {
+      const n = store.get(noteId);
+      if (!n) throw new Error(`Eintrag nicht gefunden: ${noteId}`);
+      n.tags = tagsByIds(tagIds);
+      return n.tags.map((t) => ({ ...t }));
+    },
+    async tagCounts(query) {
+      const counts: Record<string, number> = {};
+      let rows = [...store.values()];
+      if (query) {
+        const q = fold(query);
+        rows = rows.filter((n) => matches(n, q));
+      }
+      for (const n of rows) {
+        for (const t of n.tags) counts[t.id] = (counts[t.id] ?? 0) + 1;
+      }
+      return counts;
+    },
     async resetAll() {
       store.clear();
+      tags.clear();
       seq = 0;
+      tagSeq = 0;
     },
   };
 }

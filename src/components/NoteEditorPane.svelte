@@ -13,11 +13,14 @@
     ui,
     drafts,
     notes,
+    tagsState,
     draftFor,
     loadNoteIntoDraft,
     markDraftChanged,
     saveDraft,
     setNoteCategory,
+    toggleNoteTag,
+    setTagManagerOpen,
     requestDeleteNote,
     type Category,
   } from "../lib/state.svelte";
@@ -81,6 +84,25 @@
     const value = (e.currentTarget as HTMLSelectElement).value as Category;
     try {
       await setNoteCategory(key, value);
+      saveError = "";
+    } catch (err) {
+      saveError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  // --- Tag-Zuweisung (Task 2.2) ---------------------------------------------
+  // Aktive Tags: Erstentwurf merkt sich die Wahl im Entwurf (gilt beim
+  // Anlegen), Bestandsnotizen zeigen die Zuordnung aus der Liste.
+  const noteTagIds = $derived.by(() => {
+    if (ui.isNewNote) return drafts["neu"]?.tagIds ?? [];
+    return selected?.tags.map((t) => t.id) ?? [];
+  });
+
+  async function toggleTag(tagId: string): Promise<void> {
+    const key = draftKey;
+    if (!key) return;
+    try {
+      await toggleNoteTag(key, tagId);
       saveError = "";
     } catch (err) {
       saveError = err instanceof Error ? err.message : String(err);
@@ -323,6 +345,34 @@
     </header>
     <div class="editor-scroll" data-testid="editor-scroll">
       <div class="editor-inner">
+        {#snippet noteTagsRow()}
+          <div class="note-tags" data-testid="editor-tags">
+            {#if tagsState.list.length === 0}
+              <span class="tags-hint">Noch keine Tags</span>
+            {:else}
+              {#each tagsState.list as tag (tag.id)}
+                <button
+                  type="button"
+                  class={["tag-pick", noteTagIds.includes(tag.id) && "on"]}
+                  aria-pressed={noteTagIds.includes(tag.id)}
+                  data-testid={`editor-tag-${tag.id}`}
+                  onclick={() => toggleTag(tag.id)}
+                >
+                  #{tag.name}
+                </button>
+              {/each}
+            {/if}
+            <button
+              type="button"
+              class="tag-pick tag-pick-add"
+              aria-label="Tags verwalten"
+              data-testid="editor-tag-manage"
+              onclick={() => setTagManagerOpen(true)}
+            >
+              +
+            </button>
+          </div>
+        {/snippet}
         {#if compact}
           <div class="note-meta compact-meta">
             <label class="sr-only" for="editor-category-compact">Kategorie</label>
@@ -344,6 +394,7 @@
             </span>
             {#if metaDate}<span class="meta-date">{metaDate}</span>{/if}
           </div>
+          {@render noteTagsRow()}
         {/if}
         <label class="sr-only" for="editor-title">Titel</label>
         <input
@@ -382,6 +433,7 @@
               </span>
             {/if}
           </div>
+          {@render noteTagsRow()}
         {/if}
         <RichTextEditor
           value={draft?.bodyJson ?? null}
@@ -585,6 +637,62 @@
   }
   .note-meta.compact-meta {
     margin: 4px 0 2px;
+  }
+  /* Tag-Zeile (Task 2.2): umschaltbare Chips unter der Meta-Zeile. */
+  .note-meta + .note-tags {
+    margin-top: -8px;
+  }
+  .note-tags {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 12px;
+  }
+  .tags-hint {
+    font-size: 12px;
+    color: var(--faint);
+  }
+  .tag-pick {
+    min-height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 650;
+    cursor: pointer;
+  }
+  .tag-pick:hover {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+  .tag-pick.on {
+    background: var(--accent-soft);
+    border-color: transparent;
+    color: var(--accent-dark);
+    font-weight: 700;
+  }
+  .tag-pick-add {
+    width: 28px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    font-size: 15px;
+    line-height: 1;
+    color: var(--accent-dark);
+  }
+  @media (max-width: 1023px) {
+    .tag-pick {
+      min-height: 44px;
+      font-size: 12.5px;
+    }
+    .tag-pick-add {
+      width: 44px;
+      font-size: 17px;
+    }
   }
   .pill-select {
     appearance: none;

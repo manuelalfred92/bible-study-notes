@@ -28,7 +28,7 @@ import {
 } from "./api";
 import { initSettings } from "./settings.svelte";
 import { refreshAppStatus } from "./status.svelte";
-import { refreshNotes } from "./state.svelte";
+import { refreshNotes, refreshTags } from "./state.svelte";
 
 /** Phase des Backup-Imports (null = keiner offen). */
 export type BackupStage = "summary" | "replace-confirm";
@@ -181,6 +181,9 @@ export async function confirmMergeBackup(): Promise<void> {
     backupFlow.stage = null;
     backupFlow.preview = null;
     backupFlow.success = mergeSummary(result.inserted, result.updated);
+    // Tags zuerst: ein gelöschtes Filter-Tag muss vor der Listenladung
+    // aufgehoben sein, sonst bliebe die Liste leer.
+    await refreshTags();
     await refreshNotes();
   } catch (e) {
     // Rollback: Zusammenfassung bleibt offen, erneuter Versuch möglich.
@@ -201,6 +204,9 @@ export async function confirmReplaceBackup(): Promise<void> {
     backupFlow.stage = null;
     backupFlow.preview = null;
     backupFlow.success = replaceSummary(result.inserted, result.settingsRestored);
+    // Tags vor der Liste: der Ersatz bringt eigene Tags mit und kann den
+    // aktiven Filter-Tag ersetzen/aufheben.
+    await refreshTags();
     await refreshNotes();
     // Wiederhergestellte Einstellungen aus dem Backend neu laden (nur in
     // der Desktop-App; im Browser/Test bleibt der lokale Zustand).

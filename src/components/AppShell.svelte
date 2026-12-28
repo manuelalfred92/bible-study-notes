@@ -20,6 +20,7 @@
   import SettingsSection from "./SettingsSection.svelte";
   import SaveGuardDialog from "./SaveGuardDialog.svelte";
   import DeleteNoteDialog from "./DeleteNoteDialog.svelte";
+  import TagManagerDialog from "./TagManagerDialog.svelte";
 
   // Layout wird bei Resize/Orientierung neu berechnet (Task 3.1/3.5).
   onMount(() => {
@@ -103,9 +104,11 @@
        beim Bereichswechsel bleibt und die Notiz weiter bearbeitbar ist. -->
   <ReadingSurface />
 
-  <!-- Globale Dialoge: Navigations-Guard und Lösch-Bestätigung (Task 6.2/6.3). -->
+  <!-- Globale Dialoge: Navigations-Guard, Lösch-Bestätigung (Task 6.2/6.3)
+       und Tag-Verwaltung (address-user-feedback 2.1). -->
   <SaveGuardDialog />
   <DeleteNoteDialog />
+  <TagManagerDialog />
 </div>
 
 <style>

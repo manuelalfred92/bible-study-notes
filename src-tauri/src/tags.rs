@@ -252,6 +252,47 @@ pub fn notes_delete_by_tag(
     delete_notes_by_tag(&conn, &tag_id)
 }
 
+/// Notiz-Zähler pro Tag für den Tag-Filter (Spec: notes — Tag-Filter
+/// mit Zähler). Optional mit demselben Suchfilter wie die Liste, damit
+/// die Zähler zum sichtbaren Trefferstand passen. Liefert
+/// Tag-Kennung → Anzahl; Tags ohne Treffer fehlen in der Karte.
+pub fn tag_counts(
+    conn: &rusqlite::Connection,
+    query: Option<&str>,
+) -> Result<std::collections::HashMap<String, i64>, AppError> {
+    let has_query = query.map(|q| !q.trim().is_empty()).unwrap_or(false);
+    let mut sql = String::from(
+        "SELECT nt.tag_id, COUNT(*) FROM note_tags nt
+         JOIN notes n ON n.id = nt.note_id WHERE 1=1",
+    );
+    let mut params: Vec<String> = Vec::new();
+    if has_query {
+        let like = format!("%{}%", fold_text(query.unwrap().trim()));
+        params.push(like.clone());
+        params.push(like);
+        sql.push_str(
+            " AND (n.body_text_fold LIKE ?1 ESCAPE '\\' OR n.title_fold LIKE ?2 ESCAPE '\\')",
+        );
+    }
+    sql.push_str(" GROUP BY nt.tag_id");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows: Vec<(String, i64)> = stmt
+        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows.into_iter().collect())
+}
+
+#[tauri::command]
+pub fn notes_tag_counts(
+    db: tauri::State<Db>,
+    query: Option<String>,
+) -> Result<std::collections::HashMap<String, i64>, AppError> {
+    let conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    tag_counts(&conn, query.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,5 +443,36 @@ mod tests {
         assert_eq!(remaining, vec![untagged]);
         // Unbekannter Tag: Fehler, nicht „0 gelöscht“.
         assert!(delete_notes_by_tag(&conn, "gibts-nicht").is_err());
+    }
+
+    #[test]
+    fn tag_counts_per_tag_and_query_filter() {
+        let db = test_db();
+        let mut conn = db.0.lock().unwrap();
+        let a = create_tag(&conn, "Studie").unwrap();
+        let b = create_tag(&conn, "Vortrag").unwrap();
+        let n1 = make_note(&mut conn, "Bibelstudie");
+        let n2 = make_note(&mut conn, "Vortragshinweise");
+        let n3 = make_note(&mut conn, "Ohne Tag");
+        set_note_tags(&mut conn, &n1, &[a.id.clone()]).unwrap();
+        set_note_tags(&mut conn, &n2, &[b.id.clone()]).unwrap();
+        // n3 bleibt ungetagggt und zählt nirgends.
+
+        // Ohne Suchfilter: Studie 1, Vortrag 1.
+        let counts = tag_counts(&conn, None).unwrap();
+        assert_eq!(counts.get(&a.id), Some(&1));
+        assert_eq!(counts.get(&b.id), Some(&1));
+        assert_eq!(counts.len(), 2);
+
+        // Mit Suchfilter „bibel“: nur die Studie-Notiz trifft; der
+        // Vortrag-Tag hat keine Treffer und fehlt in der Karte.
+        let counts = tag_counts(&conn, Some("bibel")).unwrap();
+        assert_eq!(counts.get(&a.id), Some(&1));
+        assert!(counts.get(&b.id).is_none());
+
+        // Leerer Suchfilter wie keiner.
+        let counts = tag_counts(&conn, Some("   ")).unwrap();
+        assert_eq!(counts.get(&a.id), Some(&1));
+        assert_eq!(counts.get(&b.id), Some(&1));
     }
 }
