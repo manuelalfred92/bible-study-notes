@@ -12,6 +12,7 @@
     importFlow,
     closeImportDialog,
     confirmMwbImport,
+    type MwbWeekRow,
   } from "../lib/importFlow.svelte";
 
   let primaryBtn = $state<HTMLButtonElement>();
@@ -21,6 +22,26 @@
   );
   const compact = $derived(importFlow.dialog === "mwb-confirm");
   const preview = $derived(importFlow.mwbPreview);
+
+  /**
+   * Bereits importiert (Issue #13): Hinweis am jeweiligen Datum und
+   * deaktiviertes Kontrollfeld. Eine Titel-Editierung hebt die Markierung
+   * auf — ein neuer Titel ist eine neue Notiz.
+   */
+  function isExisting(week: MwbWeekRow): boolean {
+    return week.exists && week.title.trim() === week.importedTitle;
+  }
+  const existingCount = $derived(
+    importFlow.mwbWeeks.filter(isExisting).length,
+  );
+  const selectableCount = $derived(
+    importFlow.mwbWeeks.length - existingCount,
+  );
+  const existingHint = $derived(
+    existingCount === 1
+      ? "1 Woche ist bereits importiert und wird übersprungen."
+      : `${existingCount} Wochen sind bereits importiert und werden übersprungen.`,
+  );
 
   const selectedCount = $derived(
     importFlow.mwbWeeks.filter((w) => w.checked).length,
@@ -38,17 +59,21 @@
 
   function toggleWeek(weekId: number, checked: boolean): void {
     const row = importFlow.mwbWeeks.find((w) => w.weekId === weekId);
-    if (row) row.checked = checked;
+    if (!row || isExisting(row)) return;
+    row.checked = checked;
   }
 
-  /** Task 6.1: alle Wochen auf einmal an-/abwählen; Zähler läuft mit. */
+  /** Task 6.1: alle wählbaren Wochen auf einmal an-/abwählen; Zähler läuft
+   * mit. Bereits importierte Wochen (Issue #13) bleiben abgewählt. */
   const allSelected = $derived(
-    importFlow.mwbWeeks.length > 0 && selectedCount === importFlow.mwbWeeks.length,
+    selectableCount > 0 && selectedCount === selectableCount,
   );
 
   function toggleAllWeeks(): void {
     const target = !allSelected;
-    for (const week of importFlow.mwbWeeks) week.checked = target;
+    for (const week of importFlow.mwbWeeks) {
+      if (!isExisting(week)) week.checked = target;
+    }
   }
 
   function setWeekTitle(weekId: number, title: string): void {
@@ -91,7 +116,7 @@
         {#if compact}
           <!-- Kompakt-Bestätigung (Vorschau aus): Dateityp + Anzahl. -->
           <p class="compact-summary" data-testid="mwb-compact-summary">
-            Arbeitsheft-EPUB · {totalWeeks} {weekWord}
+            Arbeitsheft-EPUB · {selectedCount} {weekWord}
           </p>
         {:else}
           <div class="week-toolbar">
@@ -113,6 +138,7 @@
                   class="week-check"
                   data-testid={`mwb-week-check-${week.weekId}`}
                   checked={week.checked}
+                  disabled={isExisting(week)}
                   aria-label={`Woche ${week.weekId} importieren`}
                   onchange={(e) =>
                     toggleWeek(
@@ -132,11 +158,27 @@
                       (e.currentTarget as HTMLInputElement).value,
                     )}
                 />
+                {#if isExisting(week)}
+                  <!-- Issue #13: Hinweis am jeweiligen Datum. -->
+                  <span
+                    class="week-existing"
+                    data-testid={`mwb-week-existing-${week.weekId}`}
+                  >
+                    Bereits importiert
+                  </span>
+                {/if}
               </div>
             {/each}
           </div>
           <p class="selected-count" data-testid="mwb-selected-count">
             {selectedCount} von {totalWeeks} {weekWord} ausgewählt
+          </p>
+        {/if}
+
+        {#if existingCount > 0}
+          <!-- Issue #13: bereits importierte Wochen werden übersprungen. -->
+          <p class="existing-hint" data-testid="mwb-existing-hint" role="status">
+            {existingHint}
           </p>
         {/if}
 
@@ -173,7 +215,7 @@
           class="btn btn-primary"
           bind:this={primaryBtn}
           data-testid="mwb-import-confirm"
-          disabled={importFlow.busy || (!compact && selectedCount === 0)}
+          disabled={importFlow.busy || selectedCount === 0}
           onclick={confirmMwbImport}
         >
           Importieren
@@ -298,6 +340,26 @@
   .week-title:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
+  }
+  .week-existing {
+    flex: none;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--panel-3);
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 650;
+    white-space: nowrap;
+  }
+  .existing-hint {
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: 12px;
+    background: var(--accent-soft);
+    color: var(--accent-dark);
+    font-size: 12.5px;
+    font-weight: 600;
+    text-align: center;
   }
   .selected-count {
     margin: 0;

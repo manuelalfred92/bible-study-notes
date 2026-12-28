@@ -47,6 +47,10 @@ export interface MwbWeekRow {
   weekId: number;
   /** Editierbarer Notiztitel (Start: erkannter Wochen-Titel). */
   title: string;
+  /** Erkannter Titel beim Import — Titel-Editierung hebt `exists` auf. */
+  importedTitle: string;
+  /** Bereits importiert (Issue #13): Hinweis + Kontrollfeld deaktiviert. */
+  exists: boolean;
   checked: boolean;
 }
 
@@ -210,10 +214,14 @@ export async function startMwbImport(): Promise<void> {
   try {
     const preview = await mwbImportPreview(path);
     importFlow.mwbPreview = preview;
+    // Bereits importierte Wochen (Issue #13) starten abgewählt; der Dialog
+    // deaktiviert sie und zeigt je Woche einen Hinweis.
     importFlow.mwbWeeks = preview.weeks.map((w) => ({
       weekId: w.weekId,
       title: w.title,
-      checked: true,
+      importedTitle: w.title,
+      exists: w.exists,
+      checked: !w.exists,
     }));
     importFlow.dialog = settings.importPreview ? "mwb-preview" : "mwb-confirm";
   } catch (e) {

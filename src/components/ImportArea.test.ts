@@ -76,9 +76,21 @@ const MWB_PREVIEW: MwbPreview = {
   previewId: "prev-mwb-test",
   weekCount: 3,
   weeks: [
-    { weekId: 1, title: "Erster Beitrag (synthetisch)" },
-    { weekId: 2, title: "Zweiter Beitrag (synthetisch)" },
-    { weekId: 3, title: "Dritter Beitrag (synthetisch)" },
+    { weekId: 1, title: "Erster Beitrag (synthetisch)", exists: false },
+    { weekId: 2, title: "Zweiter Beitrag (synthetisch)", exists: false },
+    { weekId: 3, title: "Dritter Beitrag (synthetisch)", exists: false },
+  ],
+};
+
+/** Synthetische MWB-Vorschau, deren Woche 2 schon importiert ist
+ * (Issue #13). */
+const MWB_PREVIEW_WITH_EXISTING: MwbPreview = {
+  previewId: "prev-mwb-test",
+  weekCount: 3,
+  weeks: [
+    { weekId: 1, title: "Erster Beitrag (synthetisch)", exists: false },
+    { weekId: 2, title: "Zweiter Beitrag (synthetisch)", exists: true },
+    { weekId: 3, title: "Dritter Beitrag (synthetisch)", exists: false },
   ],
 };
 
@@ -424,6 +436,85 @@ describe("MWB-Import (10.4)", () => {
     expect(mwbCommitMock).toHaveBeenCalledWith("prev-mwb-test", [
       { weekId: 1, title: "Erster Beitrag (synthetisch)" },
       { weekId: 2, title: "Zweiter Beitrag (synthetisch)" },
+      { weekId: 3, title: "Dritter Beitrag (synthetisch)" },
+    ]);
+  });
+
+  it("bereits importierte Wochen: Hinweis, abgewählt und deaktiviert (13)", async () => {
+    chooseFile("/tmp/arbeitsheft");
+    mwbPreviewMock.mockResolvedValue(MWB_PREVIEW_WITH_EXISTING);
+    mwbCommitMock.mockResolvedValue({ noteCount: 3 });
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-mwb-btn"));
+    await screen.findByTestId("mwb-dialog");
+
+    // Woche 2 ist bereits importiert: abgewählt, deaktiviert und mit
+    // Hinweis am jeweiligen Datum; die anderen Wochen ohne Hinweis.
+    const check2 = screen.getByTestId("mwb-week-check-2") as HTMLInputElement;
+    expect(check2.checked).toBe(false);
+    expect(check2.disabled).toBe(true);
+    expect(screen.getByTestId("mwb-week-existing-2").textContent).toContain(
+      "Bereits importiert",
+    );
+    expect(screen.queryByTestId("mwb-week-existing-1")).toBeNull();
+    expect(screen.queryByTestId("mwb-week-existing-3")).toBeNull();
+    expect(screen.getByTestId("mwb-existing-hint").textContent).toContain(
+      "1 Woche ist bereits importiert",
+    );
+
+    // Zähler ignoriert die vorhandene Woche; „Alle abwählen“ lässt sie
+    // abgewählt, „Alle auswählen“ wählt nur die beiden anderen.
+    expect(screen.getByTestId("mwb-selected-count").textContent).toBe(
+      "2 von 3 Wochen ausgewählt",
+    );
+    const toggle = screen.getByTestId("mwb-toggle-all");
+    await fireEvent.click(toggle);
+    expect(screen.getByTestId("mwb-selected-count").textContent).toBe(
+      "0 von 3 Wochen ausgewählt",
+    );
+    expect(check2.checked).toBe(false);
+    await fireEvent.click(toggle);
+    expect(screen.getByTestId("mwb-selected-count").textContent).toBe(
+      "2 von 3 Wochen ausgewählt",
+    );
+    expect(check2.checked).toBe(false);
+
+    // Titel-Editierung hebt die Markierung auf: Woche 2 wird wieder
+    // anwählbar und landet mit dem neuen Titel im Commit.
+    const title2 = screen.getByTestId("mwb-week-title-2") as HTMLInputElement;
+    await typeInto(title2, "Zweiter Beitrag (überarbeitet)");
+    expect(check2.disabled).toBe(false);
+    await fireEvent.click(check2);
+    expect(check2.checked).toBe(true);
+
+    await fireEvent.click(screen.getByTestId("mwb-import-confirm"));
+    expect(mwbCommitMock).toHaveBeenCalledWith("prev-mwb-test", [
+      { weekId: 1, title: "Erster Beitrag (synthetisch)" },
+      { weekId: 2, title: "Zweiter Beitrag (überarbeitet)" },
+      { weekId: 3, title: "Dritter Beitrag (synthetisch)" },
+    ]);
+  });
+
+  it("Kompakt-Bestätigung zählt bereits importierte Wochen ab (13)", async () => {
+    setBool("importPreview", false);
+    chooseFile("/tmp/arbeitsheft");
+    mwbPreviewMock.mockResolvedValue(MWB_PREVIEW_WITH_EXISTING);
+    mwbCommitMock.mockResolvedValue({ noteCount: 2 });
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-mwb-btn"));
+    await screen.findByTestId("mwb-dialog");
+    expect(screen.getByTestId("mwb-compact-summary").textContent).toBe(
+      "Arbeitsheft-EPUB · 2 Wochen",
+    );
+    expect(screen.getByTestId("mwb-existing-hint").textContent).toContain(
+      "1 Woche ist bereits importiert",
+    );
+
+    await fireEvent.click(screen.getByTestId("mwb-import-confirm"));
+    expect(mwbCommitMock).toHaveBeenCalledWith("prev-mwb-test", [
+      { weekId: 1, title: "Erster Beitrag (synthetisch)" },
       { weekId: 3, title: "Dritter Beitrag (synthetisch)" },
     ]);
   });

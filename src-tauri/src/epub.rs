@@ -24,7 +24,7 @@
 //! Original-Dateien werden nie kopiert; gelesen wird ausschließlich, was die
 //! Nutzerin/der Nutzer selbst über den Datewähler bereitstellt.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Read};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -1464,12 +1464,16 @@ fn parse_mwb(structure: &EpubStructure) -> Result<Vec<StagedWeek>, AppError> {
     Ok(weeks)
 }
 
-/// Eine Woche der MWB-Vorschau (camelCase).
+/// Eine Woche der MWB-Vorschau (camelCase). `exists` ist true, wenn zu
+/// diesem Titel bereits eine Arbeitsheft-Notiz in der App steht (Issue
+/// #13): der Dialog zeigt dann einen Hinweis und deaktiviert die
+/// Kontrollfeld-Option, damit nichts doppelt angelegt wird.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MwbWeekPreview {
     pub week_id: usize,
     pub title: String,
+    pub exists: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1480,14 +1484,30 @@ pub struct MwbPreview {
     pub weeks: Vec<MwbWeekPreview>,
 }
 
-pub(crate) fn mwb_preview_core(bytes: &[u8]) -> Result<MwbPreview, AppError> {
+pub(crate) fn mwb_preview_core(
+    conn: &rusqlite::Connection,
+    bytes: &[u8],
+) -> Result<MwbPreview, AppError> {
     let structure = epub_structure(bytes)?;
     let weeks = parse_mwb(&structure)?;
+    // Bereits vorhandene Arbeitsheft-Notizen (Issue #13): Wochen mit
+    // gleichem Titel wurden schon importiert und werden im Dialog
+    // deaktiviert (Hinweis + Kontrollfeld vorgeschaltet aus).
+    let mut existing_titles = HashSet::new();
+    {
+        let mut stmt =
+            conn.prepare("SELECT title FROM notes WHERE source_kind = 'workbook'")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for title in rows {
+            existing_titles.insert(title?);
+        }
+    }
     let preview_weeks: Vec<MwbWeekPreview> = weeks
         .iter()
         .map(|w| MwbWeekPreview {
             week_id: w.week_id,
             title: w.title.clone(),
+            exists: existing_titles.contains(&w.title),
         })
         .collect();
     let id = stage_put(Staged::Mwb(weeks))?;
@@ -1545,6 +1565,20 @@ pub(crate) fn mwb_commit_core(
                 w.week_id
             )));
         }
+        // Sicherheitsnetz zu Issue #13: liegt zu diesem Titel schon eine
+        // Arbeitsheft-Notiz in der App (z. B. weil die Woche trotz
+        // Hinweis erneut ausgewählt wurde oder der Titel manuell darauf
+        // geändert wurde), wird sie nicht doppelt angelegt.
+        let duplicate: Option<String> = tx
+            .query_row(
+                "SELECT id FROM notes WHERE title = ?1 AND source_kind = 'workbook' LIMIT 1",
+                params![title],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if duplicate.is_some() {
+            continue;
+        }
         let input = NoteCreateInput {
             title: title.to_string(),
             body_json: w.body_json.clone(),
@@ -1559,9 +1593,13 @@ pub(crate) fn mwb_commit_core(
 }
 
 #[tauri::command]
-pub fn mwb_import_preview(path: String) -> Result<MwbPreview, AppError> {
+pub fn mwb_import_preview(
+    db: tauri::State<Db>,
+    path: String,
+) -> Result<MwbPreview, AppError> {
     let bytes = read_epub_file(&path)?;
-    mwb_preview_core(&bytes)
+    let conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    mwb_preview_core(&conn, &bytes)
 }
 
 #[tauri::command]
@@ -2144,7 +2182,8 @@ mod tests {
 
     #[test]
     fn mwb_detects_weeks_and_ignores_noise() {
-        let preview = mwb_preview_core(&mwb_epub()).unwrap();
+        let conn = mem_conn();
+        let preview = mwb_preview_core(&conn, &mwb_epub()).unwrap();
         // week1, week3 erkannt; info.xhtml hat „Woche 99?“ im Fließtext
         // (keine Überschrift) → keine Woche; extracted ignoriert.
         assert_eq!(preview.week_count, 2);
@@ -2213,7 +2252,8 @@ mod tests {
 
     #[test]
     fn mwb_detects_date_range_weeks() {
-        let preview = mwb_preview_core(&mwb_date_range_epub()).unwrap();
+        let conn = mem_conn();
+        let preview = mwb_preview_core(&conn, &mwb_date_range_epub()).unwrap();
         // Einleitung + Sonderseite haben keine Range; extracted ignoriert.
         // IDs laufen über die Dokumentreihenfolge, Titel stehen in
         // gemischter Schreibweise aus dem <title> (nicht Versalien).
@@ -2339,7 +2379,7 @@ mod tests {
         // Der Suchindex (extract_body_text) erfasst den Rich-Text: Marks
         // und Listeninhalte fließen durch, Antwort-Felder nicht.
         let mut conn = mem_conn();
-        let preview = mwb_preview_core(&mwb_rich_epub()).unwrap();
+        let preview = mwb_preview_core(&conn, &mwb_rich_epub()).unwrap();
         let weeks = vec![MwbWeekCommit {
             week_id: 4,
             title: "Woche 4 — Test".into(),
@@ -2361,7 +2401,7 @@ mod tests {
     #[test]
     fn mwb_commit_creates_workbook_notes_with_editable_title() {
         let mut conn = mem_conn();
-        let preview = mwb_preview_core(&mwb_epub()).unwrap();
+        let preview = mwb_preview_core(&conn, &mwb_epub()).unwrap();
         let weeks = vec![
             MwbWeekCommit { week_id: 1, title: "Mein Wochen-Titel".into() },
             MwbWeekCommit { week_id: 3, title: "Gideon — Woche 3".into() },
@@ -2394,9 +2434,51 @@ mod tests {
         // Kein leerer Titel möglich.
         let bad = vec![MwbWeekCommit { week_id: 1, title: "   ".into() }];
         let mut conn2 = mem_conn();
-        let preview2 = mwb_preview_core(&mwb_epub()).unwrap();
+        let preview2 = mwb_preview_core(&conn2, &mwb_epub()).unwrap();
         let err = mwb_commit_core(&mut conn2, &preview2.preview_id, &bad).unwrap_err();
         assert!(err.to_string().contains("leer"));
+    }
+
+    #[test]
+    fn mwb_preview_flags_existing_weeks_and_commit_skips_them() {
+        // Issue #13: zweiter Import desselben Arbeitshefts. Die Vorschau
+        // markiert vorhandene Wochen (`exists`), der Commit legt sie
+        // nicht doppelt an — auch wenn sie trotzdem ausgewählt werden.
+        let mut conn = mem_conn();
+        let preview1 = mwb_preview_core(&conn, &mwb_epub()).unwrap();
+        assert!(preview1.weeks.iter().all(|w| !w.exists));
+        let first = vec![MwbWeekCommit {
+            week_id: 1,
+            title: preview1.weeks[0].title.clone(),
+        }];
+        mwb_commit_core(&mut conn, &preview1.preview_id, &first).unwrap();
+
+        // Zweite Vorschau: Woche 1 existiert schon, Woche 3 nicht.
+        let preview2 = mwb_preview_core(&conn, &mwb_epub()).unwrap();
+        assert!(preview2.weeks[0].exists);
+        assert!(!preview2.weeks[1].exists);
+
+        // Beide Wochen auswählen: die vorhandene wird übersprungen.
+        let again = vec![
+            MwbWeekCommit {
+                week_id: 1,
+                title: preview2.weeks[0].title.clone(),
+            },
+            MwbWeekCommit {
+                week_id: 3,
+                title: preview2.weeks[1].title.clone(),
+            },
+        ];
+        let result = mwb_commit_core(&mut conn, &preview2.preview_id, &again).unwrap();
+        assert_eq!(result.note_count, 1); // nur Woche 3 neu angelegt
+        let workbook_notes: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM notes WHERE source_kind = 'workbook'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(workbook_notes, 2);
     }
 
     #[test]
@@ -2406,7 +2488,7 @@ mod tests {
         let mut conn = mem_conn();
         conn.execute("DELETE FROM tags WHERE name = 'Arbeitsheft'", [])
             .unwrap();
-        let preview = mwb_preview_core(&mwb_epub()).unwrap();
+        let preview = mwb_preview_core(&conn, &mwb_epub()).unwrap();
         let weeks = vec![MwbWeekCommit { week_id: 1, title: "Woche 1".into() }];
         mwb_commit_core(&mut conn, &preview.preview_id, &weeks).unwrap();
         let tagged: i64 = conn
@@ -2424,8 +2506,8 @@ mod tests {
 
     #[test]
     fn mwb_commit_without_selection_fails() {
-        let preview = mwb_preview_core(&mwb_epub()).unwrap();
         let mut conn = mem_conn();
+        let preview = mwb_preview_core(&conn, &mwb_epub()).unwrap();
         let err = mwb_commit_core(&mut conn, &preview.preview_id, &[]).unwrap_err();
         assert!(err.to_string().contains("Keine Woche"));
     }
@@ -2600,8 +2682,8 @@ mod tests {
     #[test]
     fn commit_rejects_wrong_staging_type() {
         // MWB-Vorschau kann nicht als NWT committet werden.
-        let mwb = mwb_preview_core(&mwb_epub()).unwrap();
         let mut conn = mem_conn();
+        let mwb = mwb_preview_core(&conn, &mwb_epub()).unwrap();
         let err = nwt_commit_core(&mut conn, &mwb.preview_id).unwrap_err();
         assert!(err.to_string().contains("NWT"));
     }

@@ -474,6 +474,9 @@ export interface NwtCommitResult {
 export interface MwbWeekPreview {
   weekId: number;
   title: string;
+  /** Wahr, wenn zu diesem Titel schon eine Arbeitsheft-Notiz existiert
+   * (Issue #13): Hinweis im Dialog, Kontrollfeld abgewählt + deaktiviert. */
+  exists: boolean;
 }
 
 /** Vorschau des MWB-Imports (spiegelt Rust `MwbPreview`). */
@@ -481,6 +484,15 @@ export interface MwbPreview {
   previewId: string;
   weekCount: number;
   weeks: MwbWeekPreview[];
+}
+
+/**
+ * Eine beim Commit übermittelte Woche (spiegelt Rust `MwbWeekCommit`):
+ * ID + (ggf. editierter) Titel.
+ */
+export interface MwbWeekSelection {
+  weekId: number;
+  title: string;
 }
 
 /** Ergebnis des MWB-Commits (spiegelt Rust `MwbCommitResult`). */
@@ -517,7 +529,7 @@ export async function mwbImportPreview(path: string): Promise<MwbPreview> {
  */
 export async function mwbImportCommit(
   previewId: string,
-  weeks: MwbWeekPreview[],
+  weeks: MwbWeekSelection[],
 ): Promise<MwbCommitResult> {
   if (!(await isTauri())) throw new Error(DESKTOP_ONLY_MWB);
   return invoke("mwb_import_commit", {
