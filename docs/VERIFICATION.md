@@ -157,3 +157,29 @@ Dialoge; sowie echtes Touch-, Keyboard- und Softkeyboard-Verhalten (3.4/3.6).
   Selection-Toolbar, Suche, Dialoge) auf echtem Gerät bzw. Browser — bewusst
   nicht abgehakt.
 - **GitHub-Secrets setzen + Release-Run erneut ausführen** (`docs/RELEASE.md`).
+
+## Nachtrag 2026-12-28: Import-Checks gegen echte Dateien
+
+Zwei Import-Fehler wurden an den echten Referenzdateien
+(`Examples/`, lokal und gitignored — gemäß Content-Regeln nicht im Repo
+verlinkt) festgestellt und behoben; verifiziert mit einem temporären,
+nicht eingecheckten `#[ignore]`-Test, die Logik selbst ist durch
+synthetische Fixture-Tests abgedeckt:
+
+- **Arbeitsheft (MWB):** Echtes Kapitel-EPUB markiert Wochen durch
+  Datums-Range-Überschriften („4.-10. Januar“, „29. März–4. April“), nicht
+  durch „Woche N“. `detect_week` erkennt jetzt zusätzlich Range-Überschriften
+  (Text beginnt mit Ziffer + deutscher Monatsname); Range-Wochen bekommen
+  fortlaufende IDs und den Titel aus `<title>` (gemischte Schreibweise,
+  nicht Versalien). Einleitungs- und Sonderseiten (z. B. Gedächtnismahl-
+  programm) werden nicht als Wochen gewertet. Ergebnis: beide echten Dateien
+  (Januar–Februar und März–Mai) je 8 Wochen, monatsübergreifende Ranges
+  korrekt, `-extracted`-Seiten ignoriert.
+- **NWT:** Die echte Combined-Volume-Datei trägt Buch-/Kapitel-Titel in
+  Editions-Schreibweisen, die vom Katalog abwichen („Ruth“, „1./2. Chronika“,
+  „Esther“, „Epheser“). Fünf Aliase ergänzt (`ruth`, `chronika`-Varianten,
+  `esther`, `epheser`). Ergebnis: 66 Bücher, 1189 Kapitel, 31078 Verse —
+  vollständige Validierung und Zwischenablage bestanden.
+
+Tests: `cargo test` 107 bestanden (darunter neue Range-/Alias-Tests),
+Frontend unverändert (372), `npm run check:content` bestanden.
