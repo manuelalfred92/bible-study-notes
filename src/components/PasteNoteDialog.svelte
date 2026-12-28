@@ -139,7 +139,7 @@
       <div class="modal-foot">
         <button
           type="button"
-          class="btn"
+          class="btn btn-outline"
           data-testid="paste-cancel"
           disabled={importFlow.busy}
           onclick={closeImportDialog}
@@ -284,17 +284,6 @@
   .modal-foot .spacer {
     flex: 1;
   }
-  .btn {
-    min-height: 44px;
-    padding: 0 16px;
-    border-radius: 12px;
-    font-size: 13.5px;
-    font-weight: 650;
-    color: var(--muted);
-    background: none;
-    border: 0;
-    cursor: pointer;
-  }
   .btn:hover {
     background: var(--panel-3);
     color: var(--text);
@@ -311,5 +300,13 @@
   .btn-primary:hover {
     background: var(--accent-dark);
     color: var(--on-accent);
+  }
+  @media (max-width: 1023px) {
+    .modal-foot .btn {
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: 10px;
+      font-size: 13px;
+    }
   }
 </style>

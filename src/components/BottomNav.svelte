@@ -16,6 +16,7 @@
     display: flex;
     align-items: stretch;
     justify-content: space-around;
+    gap: 6px;
     padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
     flex: none;
   }
@@ -26,13 +27,25 @@
     align-items: center;
     justify-content: center;
     gap: 3px;
-    padding: 4px 8px;
-    border-radius: 12px;
+    padding: 4px 4px;
+    border: 1px solid transparent;
+    border-radius: 10px;
     color: var(--faint);
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 650;
+    white-space: nowrap;
+  }
+  :global(.nav-item:hover) {
+    background: var(--panel-3);
+    color: var(--text);
   }
   :global(.nav-item.active) {
-    color: var(--accent-dark);
+    background: var(--accent);
+    color: var(--on-accent);
+    box-shadow: var(--accent-shadow);
+  }
+  :global(.nav-item.active:hover) {
+    background: var(--accent-dark);
+    color: var(--on-accent);
   }
 </style>

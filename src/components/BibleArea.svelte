@@ -701,23 +701,28 @@
     margin: 2px 0 10px;
   }
   .tt {
-    height: 31px;
-    padding: 0 12px;
-    border-radius: 999px;
-    border: 0;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 8px;
+    border: 1px solid transparent;
     display: inline-flex;
     align-items: center;
     font: inherit;
-    font-size: 11.5px;
+    font-size: 12px;
     font-weight: 650;
     color: var(--muted);
     background: var(--panel-3);
     cursor: pointer;
   }
+  .tt:not(.active):hover {
+    background: var(--panel-2);
+    border-color: var(--line-strong);
+    color: var(--text);
+  }
   .tt.active {
     background: var(--accent);
-    color: #fff;
-    box-shadow: 0 3px 9px rgba(47, 107, 79, 0.2);
+    color: var(--on-accent);
+    box-shadow: var(--accent-shadow);
   }
 
   .book-grid {
@@ -836,17 +841,25 @@
     margin: 0;
   }
   .icon-btn {
-    width: 44px;
-    height: 44px;
+    width: 30px;
+    height: 30px;
     border: 0;
-    border-radius: 12px;
+    border-radius: 8px;
     background: var(--panel-2);
     color: var(--muted);
-    font-size: 20px;
+    font-size: 18px;
     display: grid;
     place-items: center;
     cursor: pointer;
     flex: none;
+  }
+  @media (max-width: 1023px) {
+    .icon-btn {
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      font-size: 20px;
+    }
   }
   .icon-btn:disabled {
     opacity: 0.4;
@@ -902,14 +915,21 @@
     flex: none;
   }
   .chapter-select {
-    height: 44px;
-    border-radius: 12px;
-    border: 1px solid var(--line);
-    background: var(--panel-2);
+    height: 28px;
+    border-radius: 8px;
+    border: 1px solid var(--line-strong);
+    background: var(--panel);
     color: var(--text);
     font: inherit;
-    font-size: 13px;
+    font-size: 12px;
     padding: 0 8px;
+  }
+  @media (max-width: 1023px) {
+    .chapter-select {
+      height: 44px;
+      border-radius: 10px;
+      font-size: 13px;
+    }
   }
 
   /* Lange Kapitel (Psalm 119) scrollen vertikal, ohne Querüberlauf. */
@@ -981,13 +1001,13 @@
     color: var(--text);
   }
   .va-btn {
-    height: 36px;
-    border: 0;
-    border-radius: 10px;
-    padding: 0 12px;
+    height: 28px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 0 10px;
     font: inherit;
-    font-size: 11px;
-    font-weight: 700;
+    font-size: 11.5px;
+    font-weight: 650;
     cursor: pointer;
     background: var(--panel-3);
     color: var(--muted);

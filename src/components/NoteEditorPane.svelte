@@ -326,17 +326,22 @@
         {#if compact}
           <div class="note-meta compact-meta">
             <label class="sr-only" for="editor-category-compact">Kategorie</label>
-            <select
-              id="editor-category-compact"
-              class="pill pill-select"
-              data-testid="editor-category"
-              value={noteCategory}
-              onchange={changeCategory}
-            >
-              {#each CATEGORIES as cat (cat)}
-                <option value={cat}>{cat}</option>
-              {/each}
-            </select>
+            <span class="select-wrap">
+              <select
+                id="editor-category-compact"
+                class="pill pill-select"
+                data-testid="editor-category"
+                value={noteCategory}
+                onchange={changeCategory}
+              >
+                {#each CATEGORIES as cat (cat)}
+                  <option value={cat}>{cat}</option>
+                {/each}
+              </select>
+              <svg class="select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"
+                aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+            </span>
             {#if metaDate}<span class="meta-date">{metaDate}</span>{/if}
           </div>
         {/if}
@@ -353,17 +358,22 @@
         {#if !compact}
           <div class="note-meta">
             <label class="sr-only" for="editor-category">Kategorie</label>
-            <select
-              id="editor-category"
-              class="pill pill-select"
-              data-testid="editor-category"
-              value={noteCategory}
-              onchange={changeCategory}
-            >
-              {#each CATEGORIES as cat (cat)}
-                <option value={cat}>{cat}</option>
-              {/each}
-            </select>
+            <span class="select-wrap">
+              <select
+                id="editor-category"
+                class="pill pill-select"
+                data-testid="editor-category"
+                value={noteCategory}
+                onchange={changeCategory}
+              >
+                {#each CATEGORIES as cat (cat)}
+                  <option value={cat}>{cat}</option>
+                {/each}
+              </select>
+              <svg class="select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"
+                aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+            </span>
             {#if metaDate}<span class="meta-date">{metaDate}</span>{/if}
             {#if settings.autosave}
               <span class="saved-dot" role="status" data-testid="editor-saved-dot">
@@ -430,13 +440,21 @@
     flex: none;
   }
   .icon-btn {
-    width: 44px;
-    height: 44px;
-    border-radius: 12px;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
     display: grid;
     place-items: center;
     color: var(--muted);
     flex: none;
+  }
+  /* Touch-Ziele ≥ 44×44 px auf kompakten und mittleren Layouts (Task 3.4). */
+  @media (max-width: 1023px) {
+    .icon-btn {
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+    }
   }
   .icon-btn:hover {
     background: var(--panel-2);
@@ -497,18 +515,27 @@
     margin-top: 1px;
   }
   .btn-save {
-    height: 44px;
-    padding: 0 16px;
-    border-radius: 12px;
+    height: 28px;
+    padding: 0 11px;
+    border: 1px solid transparent;
+    border-radius: 8px;
     background: var(--accent);
     color: var(--on-accent);
     box-shadow: var(--accent-shadow);
     font-weight: 650;
-    font-size: 13.5px;
+    font-size: 12px;
     flex: none;
   }
   .btn-save:disabled {
     opacity: 0.6;
+  }
+  @media (max-width: 1023px) {
+    .btn-save {
+      height: 44px;
+      padding: 0 16px;
+      border-radius: 10px;
+      font-size: 13px;
+    }
   }
   .editor-scroll {
     flex: 1;
@@ -562,16 +589,23 @@
   .pill-select {
     appearance: none;
     -webkit-appearance: none;
-    min-height: 44px;
-    padding: 0 14px;
-    border-radius: 999px;
-    border: 0;
+    min-height: 28px;
+    padding: 0 24px 0 10px;
+    border-radius: 8px;
+    border: 1px solid transparent;
     font: inherit;
     font-size: 12px;
     font-weight: 650;
     color: var(--accent-dark);
     background: var(--accent-soft);
     cursor: pointer;
+  }
+  @media (max-width: 1023px) {
+    .pill-select {
+      min-height: 44px;
+      padding: 0 26px 0 14px;
+      border-radius: 10px;
+    }
   }
   .meta-date {
     color: var(--muted);

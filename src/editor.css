@@ -144,11 +144,11 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 40px;
-  padding: 0 5px;
+  height: 34px;
+  padding: 0 4px;
   background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: 11px;
+  border-radius: 9px;
   margin-bottom: 20px;
   flex: none;
   overflow-x: auto;
@@ -158,14 +158,14 @@
   display: none;
 }
 .editor-toolbar .tool-btn {
-  height: 30px;
-  min-width: 30px;
+  height: 28px;
+  min-width: 28px;
   padding: 0 7px;
   border-radius: 7px;
   display: grid;
   place-items: center;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
   border: 0;
   background: none;

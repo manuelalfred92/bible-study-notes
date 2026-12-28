@@ -10,6 +10,8 @@
  * Keine Komponente darf unge-theme-te Festfarben verwenden.
  */
 :root {
+  color-scheme: light;
+
   /* Flächen & Linien (Mockup common.css :root) */
   --bg: #f2f1ec;
   --panel: #fffefa;
@@ -55,6 +57,8 @@
 /* Dunkles Design (Mockup dark.css body.dark). theme.svelte.ts setzt die
  * Token zur Laufzeit inline; diese Werte sichern den First Paint in Dunkel. */
 :root.dark {
+  color-scheme: dark;
+
   --bg: #0f1310;
   --panel: #181d19;
   --panel-2: #1c221d;
@@ -103,10 +107,27 @@ body {
   height: 100%;
 }
 
+/* Native Button-/Select-Chrome (unter WebKitGTK grau abgeschrägt, im
+   Dunkelmodus sogar hell) entschärfen — 1:1 wie docs/mockups/common.css:35.
+   Komponenten-eigene Regeln (z. B. .btn-outline, .chip.active) gewinnen. */
 button {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
   font: inherit;
   color: inherit;
   cursor: pointer;
+}
+
+/* Das Options-Popup nativer <select> zeichnet das OS (GTK / Android /
+   WKWebView); color-scheme und Token-Farben halten es im Farbschema. */
+select,
+option {
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
 }
 
 :focus-visible {

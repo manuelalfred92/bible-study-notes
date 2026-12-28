@@ -15,6 +15,7 @@
     type="button"
     class={["nav-item", ui.activeArea === item.id && "active"]}
     aria-label={item.label}
+    title={item.label}
     aria-current={ui.activeArea === item.id ? "page" : undefined}
     data-nav={item.id}
     onclick={() => setActiveArea(item.id)}

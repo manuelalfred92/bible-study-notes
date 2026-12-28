@@ -16,14 +16,16 @@
     display: flex;
     align-items: stretch;
     justify-content: center;
-    gap: 6px;
+    gap: 8px;
     padding: 0 12px;
     flex: none;
   }
   :global(.nav-item) {
-    height: 100%;
+    height: 44px;
     min-width: 44px;
     padding: 0 14px;
+    border: 1px solid transparent;
+    border-radius: 9px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -31,14 +33,19 @@
     color: var(--muted);
     font-size: 13px;
     font-weight: 600;
-    border-bottom: 3px solid transparent;
   }
   :global(.nav-item:hover) {
     background: var(--panel-3);
+    color: var(--text);
   }
   :global(.nav-item.active) {
-    color: var(--accent-dark);
-    border-bottom-color: var(--accent);
-    font-weight: 750;
+    background: var(--accent);
+    color: var(--on-accent);
+    box-shadow: var(--accent-shadow);
+    font-weight: 700;
+  }
+  :global(.nav-item.active:hover) {
+    background: var(--accent-dark);
+    color: var(--on-accent);
   }
 </style>

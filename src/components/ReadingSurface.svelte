@@ -450,10 +450,10 @@
     min-width: 0;
   }
   .icon-btn {
-    width: 34px;
-    height: 34px;
+    width: 30px;
+    height: 30px;
     border: 0;
-    border-radius: 10px;
+    border-radius: 8px;
     background: transparent;
     color: var(--muted);
     font-size: 18px;
@@ -498,12 +498,12 @@
     display: inline-flex;
     align-items: center;
     height: 22px;
-    padding: 0 9px;
-    border-radius: 999px;
+    padding: 0 8px;
+    border-radius: 6px;
     font-size: 10.5px;
     font-weight: 700;
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
   }
   .pill.neutral {
     background: var(--panel-3);
@@ -511,7 +511,7 @@
   }
   .pill.accent {
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-dark);
   }
 
   .rs-nav {
@@ -604,20 +604,26 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    padding: 5px 9px;
+    height: 28px;
+    padding: 0 9px;
     border-radius: 8px;
-    background: var(--panel);
-    border: 1px solid var(--line);
+    background: var(--panel-3);
+    border: 1px solid transparent;
     font: inherit;
     font-size: 11.5px;
     font-weight: 650;
     color: var(--muted);
     cursor: pointer;
   }
+  .ref-chip:not(.active):hover {
+    background: var(--panel-2);
+    border-color: var(--line-strong);
+    color: var(--text);
+  }
   .ref-chip.active {
     background: var(--accent-soft);
     border-color: var(--accent);
-    color: var(--accent);
+    color: var(--accent-dark);
   }
   .rs-hinweis {
     font-size: 11px;

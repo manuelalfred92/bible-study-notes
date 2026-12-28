@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { ui, requestCloseCompactEditor } from "../lib/state.svelte";
   import { currentLayout, watchLayout } from "../lib/layout.svelte";
+  import { initSidebar, sidebarCollapsed } from "../lib/sidebar.svelte";
   import {
     reading,
     readerSurfaceFor,
@@ -21,9 +22,13 @@
   import DeleteNoteDialog from "./DeleteNoteDialog.svelte";
 
   // Layout wird bei Resize/Orientierung neu berechnet (Task 3.1/3.5).
-  onMount(() => watchLayout());
+  onMount(() => {
+    initSidebar();
+    return watchLayout();
+  });
 
   const layout = $derived(currentLayout());
+  const collapsed = $derived(layout === "expanded" && sidebarCollapsed());
 
   // Lesefläche (Task 8.7): Sidebar-Modus braucht eine zusätzliche
   // Raster-Spalte; die Breite hängt von der Viewport-Begrenzung ab und
@@ -55,6 +60,7 @@
   class={[
     "app-shell",
     `layout-${layout}`,
+    collapsed && "nav-collapsed",
     surface === "sidebar"
       ? settings.readerSidebarSide === "left"
         ? "reader-left"
@@ -104,15 +110,20 @@
 
 <style>
   .app-shell {
+    --nav-w: 236px;
     height: 100%;
     width: 100%;
     display: grid;
     background: var(--panel);
   }
+  /* Eingeklappte Seitenleiste: schmale Icon-Spalte (nur expanded). */
+  .app-shell.nav-collapsed {
+    --nav-w: 60px;
+  }
 
   /* Drei Pane (expanded) */
   .layout-expanded {
-    grid-template-columns: 236px 332px 1fr;
+    grid-template-columns: var(--nav-w) 332px 1fr;
     grid-template-rows: 1fr;
     grid-template-areas: "nav list editor";
   }
@@ -147,7 +158,7 @@
   /* Bereiche ohne Notiz-Pane (Bibel, Import, Einstellungen) nutzen das
      "main"-Gebiet; die Notizen-Gitter bleiben unverändert. */
   .layout-expanded[data-area]:not([data-area="notizen"]) {
-    grid-template-columns: 236px 1fr;
+    grid-template-columns: var(--nav-w) 1fr;
     grid-template-areas: "nav main";
   }
   .layout-medium[data-area]:not([data-area="notizen"]) {
@@ -165,19 +176,19 @@
      --reader-w (aus readerSidebarWidthPx(), bei Resize neu berechnet).
      Die nicht-notizen-Gitter haben Vorrang (höhere Spezifität). */
   .layout-expanded.reader-right {
-    grid-template-columns: 236px 332px 1fr var(--reader-w);
+    grid-template-columns: var(--nav-w) 332px 1fr var(--reader-w);
     grid-template-areas: "nav list editor reader";
   }
   .layout-expanded.reader-left {
-    grid-template-columns: var(--reader-w) 236px 332px 1fr;
+    grid-template-columns: var(--reader-w) var(--nav-w) 332px 1fr;
     grid-template-areas: "reader nav list editor";
   }
   .layout-expanded[data-area]:not([data-area="notizen"]).reader-right {
-    grid-template-columns: 236px 1fr var(--reader-w);
+    grid-template-columns: var(--nav-w) 1fr var(--reader-w);
     grid-template-areas: "nav main reader";
   }
   .layout-expanded[data-area]:not([data-area="notizen"]).reader-left {
-    grid-template-columns: var(--reader-w) 236px 1fr;
+    grid-template-columns: var(--reader-w) var(--nav-w) 1fr;
     grid-template-areas: "reader nav main";
   }
   .layout-medium.reader-right {

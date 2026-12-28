@@ -408,8 +408,8 @@
   .pill {
     display: inline-flex;
     align-items: center;
-    border-radius: 999px;
-    padding: 4px 10px;
+    border-radius: 6px;
+    padding: 3px 8px;
     font-size: 11px;
     font-weight: 700;
     letter-spacing: 0.02em;
@@ -550,13 +550,13 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    padding: 0 15px;
-    border-radius: 13px;
+    gap: 7px;
+    padding: 0 11px;
+    border-radius: 8px;
     font-weight: 650;
-    font-size: 13px;
+    font-size: 12px;
     white-space: nowrap;
-    border: 0;
+    border: 1px solid transparent;
   }
   .sheet-actions {
     display: flex;
@@ -565,6 +565,8 @@
   }
   .sheet-actions .btn {
     height: 44px;
+    border-radius: 10px;
+    font-size: 13px;
   }
   .btn-outline {
     flex: 0.7;

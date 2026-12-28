@@ -49,12 +49,23 @@ function cssRule(src: string, selector: string): string {
   return src.slice(open + 1, close);
 }
 
-/** Prüft, dass eine CSS-Regel die genannten Deklarationen enthält (44×44-Ziele). */
+/** Prüft, dass eine CSS-Regel die genannten Deklarationen enthält. */
 function expectDeclarations(src: string, selector: string, decls: string[]): void {
   const block = cssRule(src, selector);
   expect(block, `CSS-Regel "${selector}" gefunden`).not.toBe("");
   for (const decl of decls) {
     expect(block, `"${selector}" enthält "${decl}"`).toContain(decl);
+  }
+}
+
+/** Prüft eine Regel innerhalb eines @media-Blocks (Touch-Ziele < 1024 px). */
+function expectMediaDeclarations(src: string, selector: string, decls: string[]): void {
+  const mediaBlocks = src.match(/@media \(max-width: 1023px\)\s*\{[\s\S]*?\n  \}/g) ?? [];
+  const combined = mediaBlocks.join("\n");
+  expect(combined, `Media-Query für "${selector}" gefunden`).toContain(selector);
+  const block = cssRule(combined, selector);
+  for (const decl of decls) {
+    expect(block, `"${selector}" enthält im Touch-Layout "${decl}"`).toContain(decl);
   }
 }
 
@@ -127,6 +138,30 @@ describe("AppShell Layouts (Tasks 3.1–3.3)", () => {
     expect(screen.getByTestId("sidebar-nav")).toBeTruthy();
     expect(screen.getByTestId("note-list")).toBeTruthy();
     expect(screen.getByTestId("note-editor")).toBeTruthy();
+  });
+
+  it("klappt die linke Navigation ein und wieder aus", async () => {
+    setViewport(1440);
+    localStorage.clear();
+    render(AppShell);
+    const shell = document.querySelector(".app-shell")!;
+    const nav = screen.getByTestId("sidebar-nav");
+    const toggle = screen.getByTestId("sidebar-toggle");
+    expect(nav.getAttribute("data-collapsed")).toBe("false");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+    await fireEvent.click(toggle);
+    expect(nav.getAttribute("data-collapsed")).toBe("true");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(shell.classList.contains("nav-collapsed")).toBe(true);
+    expect(localStorage.getItem("bnotes.sidebar.collapsed.v1")).toBe("1");
+    // Navigationsziele bleiben per aria-label/title erreichbar.
+    expect(screen.getByLabelText("Bibel").getAttribute("title")).toBe("Bibel");
+
+    await fireEvent.click(toggle);
+    expect(nav.getAttribute("data-collapsed")).toBe("false");
+    expect(shell.classList.contains("nav-collapsed")).toBe(false);
+    localStorage.clear();
   });
 
   it("schaltet Bereiche über die Navigation und markiert das aktive Element (Task 3.2)", async () => {
@@ -247,13 +282,12 @@ describe("Zustandserhalt über Layoutwechsel (Task 3.5)", () => {
   it("behält aktive Kategorie beim Wechsel der Pane-Anordnung", async () => {
     setViewport(1440);
     render(AppShell);
-    // Chips tragen eine Zählmarke („Kongress 2“), daher Teiltreffer per Regex.
-    const kongress = screen.getByRole("button", { name: /Kongress/ });
+    const trigger = screen.getByTestId("cat-chips");
+    await fireEvent.click(trigger);
+    const kongress = screen.getByRole("option", { name: /Kongress/ });
     await fireEvent.click(kongress);
     setViewport(768);
-    const chips = screen.getByTestId("cat-chips");
-    const active = chips.querySelector(".chip.active");
-    expect(active?.textContent).toContain("Kongress");
+    expect(screen.getByTestId("cat-chips").textContent).toContain("Kongress");
   });
 
   it("merkt und stellt die Listen-Scrollposition beim Pane-Wechsel wieder her", async () => {
@@ -292,18 +326,25 @@ describe("Touch- und Typografie-Regeln (Task 3.4)", () => {
     expect(screen.getByLabelText("Zurück zur Liste")).toBeTruthy();
   });
 
-  it("deklariert 44×44-Ziele und Typografie-Regeln in der CSS-Quelle", () => {
+  it("deklariert kompakte Desktop-Buttons, 44×44-Touchziele und Typografie-Regeln in der CSS-Quelle", () => {
     // jsdom wertet Svelte-Scoped-Styles nicht aus (Probe: kein einziger
     // <style>-Tag im Dokument), die Größenangaben werden deshalb direkt an
     // der CSS-Quelle geprüft — deterministisch und ohne Layout-Engine.
-    expectDeclarations(noteListSrc, ".icon-btn", ["width: 44px", "height: 44px"]);
+    // Desktop: einheitlich kompakte Skala (28–30 px, Radio-Button-Größe);
+    // die Hauptnavigation behält ihre 44 px (Wunsch: Größe unverändert).
+    expectDeclarations(noteListSrc, ".icon-btn", ["width: 30px", "height: 30px"]);
+    expectDeclarations(noteListSrc, ".cat-trigger", ["width: 100%", "height: 44px"]);
+    expectDeclarations(noteListSrc, ".cat-option", ["height: 44px"]);
+    expectDeclarations(noteEditorSrc, ".icon-btn", ["width: 30px", "height: 30px"]);
+    expectDeclarations(noteEditorSrc, ".btn-save", ["height: 28px"]);
+    expectDeclarations(sidebarNavSrc, ".nav-item", ["height: 44px"]);
+    // Compact/medium: Touch-Ziele ≥ 44×44 px (Task 3.4).
     expectDeclarations(noteListSrc, ".search-box", ["height: 44px"]);
-    expectDeclarations(noteListSrc, ".chip", ["min-height: 44px"]);
-    expectDeclarations(noteEditorSrc, ".icon-btn", ["width: 44px", "height: 44px"]);
-    expectDeclarations(noteEditorSrc, ".btn-save", ["height: 44px"]);
     expectDeclarations(bottomNavSrc, ".nav-item", ["min-width: 44px", "min-height: 44px"]);
     expectDeclarations(tabStripSrc, ".nav-item", ["min-width: 44px"]);
-    expectDeclarations(sidebarNavSrc, ".nav-item", ["height: 44px"]);
+    expectMediaDeclarations(noteListSrc, ".icon-btn", ["width: 44px", "height: 44px"]);
+    expectMediaDeclarations(noteEditorSrc, ".icon-btn", ["width: 44px", "height: 44px"]);
+    expectMediaDeclarations(noteEditorSrc, ".btn-save", ["height: 44px"]);
     // Typografie (Task 3.4): Basistext ≥ 16px, saubere Umbruchregeln,
     // sichtbare Fokus-Ringe für Tastaturbedienung.
     expect(appCss).toContain("--font-size: 16px");

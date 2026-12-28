@@ -42,19 +42,20 @@
   border: 0;
 }
 
-/* --- Buttons (Mockup common.css .btn) ------------------------------------- */
+/* --- Buttons (einheitlich kompakte Skala wie die segmentierten Radio-Buttons:
+       28 px Höhe, 8 px Radius, 12 px Schrift; 44 px auf Touch-Layouts) ------ */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  height: 38px;
-  padding: 0 15px;
-  border: 0;
-  border-radius: 11px;
+  gap: 7px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   font-family: inherit;
   font-weight: 650;
-  font-size: 13.5px;
+  font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -65,10 +66,10 @@
 .btn-primary {
   background: var(--accent);
   color: var(--on-accent);
-  box-shadow: 0 3px 10px rgba(47, 107, 79, 0.22);
+  box-shadow: var(--accent-shadow);
 }
 .btn-outline {
-  border: 1px solid var(--line-strong);
+  border-color: var(--line-strong);
   background: var(--panel);
   color: var(--text);
 }
@@ -81,24 +82,41 @@
   color: #fff;
 }
 .btn-sm {
-  height: 32px;
-  padding: 0 11px;
-  border-radius: 9px;
-  font-size: 12.5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+}
+/* Touch-Ziele ≥ 44×44 px auf kompakten und mittleren Layouts (Task 3.4). */
+@media (max-width: 1023px) {
+  .btn,
+  .btn-sm {
+    min-height: 44px;
+    padding: 0 14px;
+    border-radius: 10px;
+    font-size: 13px;
+  }
 }
 
-/* --- Icon-Button (Mockup common.css .icon-btn) ---------------------------- */
+/* --- Icon-Button ---------------------------------------------------------- */
 .icon-btn {
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   border: 0;
-  border-radius: 9px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
   color: var(--muted);
   background: transparent;
   cursor: pointer;
   flex: none;
+}
+@media (max-width: 1023px) {
+  .icon-btn {
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+  }
 }
 .icon-btn:hover {
   background: var(--panel-3);
@@ -112,8 +130,8 @@
 
 /* --- Suchfeld (Mockup common.css .search-box) ------------------------------ */
 .search-box {
-  height: 38px;
-  border-radius: 11px;
+  height: 32px;
+  border-radius: 9px;
   background: #efeee8;
   display: flex;
   align-items: center;
@@ -199,43 +217,52 @@
 .side-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 6px;
 }
 
 .side-item {
   height: 36px;
   width: 100%;
-  border: 0;
-  border-radius: 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
   padding: 0 10px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   background: transparent;
   font-family: inherit;
-  color: #4b5850;
-  font-size: 13.5px;
-  font-weight: 550;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
   text-align: left;
   cursor: pointer;
+}
+.side-item:hover {
+  background: var(--panel-3);
+  color: var(--text);
 }
 .side-item .ico {
   width: 17px;
   height: 17px;
 }
 .side-item.active {
-  background: #fff;
-  color: var(--accent-dark);
+  background: var(--accent);
+  color: var(--on-accent);
   font-weight: 700;
-  box-shadow: var(--shadow-soft);
+  box-shadow: var(--accent-shadow);
+}
+.side-item.active:hover {
+  background: var(--accent-dark);
+  color: var(--on-accent);
 }
 .dark .side-item {
   color: #aab6ad;
 }
-.dark .side-item.active {
-  background: #202721;
-  color: var(--accent-dark);
-  box-shadow: inset 0 0 0 1px #2c352e;
+.dark .side-item.active,
+.dark .side-item.active:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: var(--accent-shadow);
 }
 
 .sidebar-bottom {
@@ -412,7 +439,7 @@
 .segmented {
   display: inline-flex;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: 9px;
   background: var(--panel-3);
   border: 1px solid var(--line);
   flex: none;
@@ -421,13 +448,13 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
-  padding: 0 11px;
+  height: 26px;
+  padding: 0 10px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 650;
   color: var(--muted);
   white-space: nowrap;
@@ -485,13 +512,13 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 32px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 9px;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--panel);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 650;
   color: var(--text);
   flex: none;
@@ -825,12 +852,12 @@ select.mini-select {
   margin-top: 1px;
 }
 .search-result-group {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--accent-dark);
   background: var(--accent-soft);
-  border-radius: 99px;
-  padding: 3px 9px;
+  border-radius: 7px;
+  padding: 3px 8px;
   flex: none;
 }
 .search-empty {
@@ -903,9 +930,9 @@ select.mini-select {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 9px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
   background: var(--panel-3);
   border: 1px solid var(--line);
   font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
@@ -926,8 +953,8 @@ select.mini-select {
   flex: none;
 }
 .mini-chip-list span {
-  height: 26px;
-  border-radius: 8px;
+  height: 24px;
+  border-radius: 7px;
   padding: 0 8px;
   display: inline-flex;
   align-items: center;
