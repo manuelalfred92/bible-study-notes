@@ -26,7 +26,24 @@ import {
   ui,
 } from "../lib/state.svelte";
 import { initSettings, resetSettings, setBool } from "../lib/settings.svelte";
+import { appStatus, resetAppStatus } from "../lib/status.svelte";
 import { isRichDocJSON } from "../lib/richtext";
+
+/** NWT-Simulationsstatus für die Einfüge-Tests (7.x). */
+function appStatusSetHasBible(v: boolean): void {
+  appStatus.hasBible = v;
+}
+
+// Task 7.x: Im Test gilt die NWT als importiert — mit synthetischem
+// Versentext (keine echten Publications-Inhalte, Spec-Regel).
+vi.mock("../lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/api")>();
+  return {
+    ...actual,
+    bibleChapterVerseCount: vi.fn(async () => 12),
+    bibleVerseText: vi.fn(async () => "Synthetischer Versentext."),
+  };
+});
 
 async function seedNote(title: string, body: string): Promise<string> {
   const note = await backend.createNote({
@@ -56,6 +73,7 @@ beforeEach(async () => {
   notes.splice(0, notes.length);
   await backend.resetAll();
   resetSettings();
+  resetAppStatus();
   localStorage.clear();
   await initSettings();
 });
@@ -91,15 +109,27 @@ describe("Explizites Speichern (Autosave aus)", () => {
 
   it("Erstentwurf: Titel + Bibelstelle speichern und Entwurf migrieren", async () => {
     setIsNewNote(true);
+    appStatusSetHasBible(true);
     render(NoteEditorPane);
     const title = screen.getByTestId("editor-title") as HTMLInputElement;
     title.value = "Meine Notiz";
     await fireEvent.input(title);
     await fireEvent.click(screen.getByTestId("insert-bible-quote"));
-    // Caption bleibt als Attribut-Text erhalten (nicht editierbarer Text).
+    // Picker (Toolbar-Modus): Psalm → Kapitel 37 → Vers 10 bestätigen.
+    await fireEvent.click(await screen.findByTestId("picker-book-19"));
+    await fireEvent.click(await screen.findByTestId("picker-chapter-37"));
+    await fireEvent.click(await screen.findByTestId("picker-verse-10"));
+    expect(screen.getByTestId("picker-summary").textContent).toContain(
+      "Psalm 37:10 · 1 Vers",
+    );
+    await fireEvent.click(screen.getByTestId("picker-confirm"));
     const body = screen.getByTestId("editor-body");
-    expect(body.textContent ?? "").toContain("Neue Bibelstelle");
-    expect(body.querySelector(".quote-ref")?.textContent).toBe("Neue Bibelstelle · NWT");
+    // Referenz im Kurz-Format („Ps 37:10"), Zitat mit synthetischem Text.
+    await vi.waitFor(() => {
+      expect(body.textContent ?? "").toContain("Ps 37:10");
+    });
+    expect(body.querySelector(".quote-ref")?.textContent).toBe("Ps 37:10 · NWT");
+    expect(body.textContent).toContain("Synthetischer Versentext.");
 
     await fireEvent.click(screen.getByTestId("editor-save"));
     await vi.waitFor(() => {
@@ -114,8 +144,9 @@ describe("Explizites Speichern (Autosave aus)", () => {
     // Rich-Text landete als Dokument-JSON im Backend.
     const full = await backend.getNote(id!);
     expect(isRichDocJSON(full.bodyJson)).toBe(true);
-    // Caption ist Attribut, nicht Text — der Zitatabsatz ist noch leer.
-    expect(full.bodyText).toBe("");
+    // Caption ist Attribut (nicht editierbarer Text); der Zitatabsatz
+    // enthält den Vers-Text der (simulierten) NWT.
+    expect(full.bodyText).toContain("Synthetischer Versentext.");
   });
 
   it("Strg+S sichert den Entwurf", async () => {
@@ -226,17 +257,26 @@ describe("Werkzeugleiste (Task 6.1)", () => {
     expect(bold.getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("Bibelstelle einfügen legt einen editierbaren Zitatabsatz an", async () => {
+  it("Bibelstelle einfügen: Picker führt von Buch über Kapitel zum Vers", async () => {
     setIsNewNote(true);
+    appStatusSetHasBible(true);
     setBool("autosave", false);
     render(NoteEditorPane);
     await fireEvent.click(screen.getByTestId("insert-bible-quote"));
+    // Toolbar-Modus ohne Trigger: volle Buchliste (Test-ID 1 = 1. Mose).
+    await screen.findByTestId("picker-book-1");
+    await fireEvent.click(screen.getByTestId("picker-book-19"));
+    await fireEvent.click(await screen.findByTestId("picker-chapter-37"));
+    await fireEvent.click(await screen.findByTestId("picker-verse-10"));
+    await fireEvent.click(screen.getByTestId("picker-confirm"));
     const body = screen.getByTestId("editor-body");
+    await vi.waitFor(() => {
+      expect(body.querySelector("blockquote.quote-block")).toBeTruthy();
+    });
     const quote = body.querySelector("blockquote.quote-block");
-    expect(quote).toBeTruthy();
-    // Caption aus Attributen, Inhalt als editierbarer Absatz darunter.
-    expect(quote?.querySelector(".quote-ref")?.textContent).toBe("Neue Bibelstelle · NWT");
-    expect(quote?.querySelector("p")).toBeTruthy();
+    // Caption aus Attributen, editierbarer Zitatabsatz mit Vers-Text.
+    expect(quote?.querySelector(".quote-ref")?.textContent).toBe("Ps 37:10 · NWT");
+    expect(quote?.querySelector("p")?.textContent).toContain("Synthetischer Versentext.");
     expect(drafts["neu"].dirty).toBe(true);
   });
 });

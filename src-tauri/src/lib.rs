@@ -5,10 +5,13 @@
 //! optionalen GitHub-Update-Check und dem Browser-Übergabe-Link-out der
 //! externen Suche. Keine gebündelten JW-Inhalte.
 
+mod books;
+mod bible;
 mod data;
 mod db;
 mod model;
 mod notes;
+mod references;
 mod settings;
 mod status;
 
@@ -61,6 +64,12 @@ pub fn run() {
             settings::settings_set,
             data::data_reset_all,
             status::app_status,
+            references::books_catalog,
+            references::books_prefix,
+            references::references_parse,
+            references::references_format,
+            bible::bible_verse_text,
+            bible::bible_chapter_verse_count,
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der App");

@@ -1,0 +1,173 @@
+/**
+ * RichTextEditor (Tasks 7.6/7.10): Inline-Markierung erkannter
+ * Bibelstellen (an/aus, Ganz-Wörter-Regel), Klick-Aktivierung und der
+ * Tippvorschlag-Chip („Meintest du …?“ — Übernehmen ersetzt bewusst nur
+ * die Referenz-Spanne, Ignorieren lässt den Text unverändert).
+ *
+ * Der Vorschlag-Check ist debounced; ein Settings-Toggle stößt ihn nach
+ * dem Mount garantiert neu an (der Editor-View ist dann gesetzt).
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import RichTextEditor from "./RichTextEditor.svelte";
+import { resetSettings, setSetting } from "../lib/settings.svelte";
+import type { DocJSON } from "../lib/richtext";
+
+function docWithText(text: string): DocJSON {
+  return {
+    type: "doc",
+    content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+  };
+}
+
+function refSpans(): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>(".bible-ref"));
+}
+
+/** Wartet, bis der Editor gemountet ist (Werkzeugleiste = sicherster Marker). */
+async function waitMounted(): Promise<void> {
+  await vi.waitFor(() => expect(screen.getByTestId("editor-toolbar")).toBeTruthy());
+}
+
+/** Stößt den debounced Vorschlag-Check nach dem Mount neu an. */
+function retriggerSuggestionCheck(): void {
+  setSetting("typoSuggestions", false);
+  setSetting("typoSuggestions", true);
+}
+
+beforeEach(() => {
+  resetSettings();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("Inline-Markierung erkannter Bibelstellen (7.6)", () => {
+  it("markiert Referenzen und trägt Buch-/Positions-Attribute", async () => {
+    render(RichTextEditor, {
+      props: { value: docWithText("Vergleiche Psalm 37:10–12 mit Johannes 3,16.") },
+    });
+    await vi.waitFor(() => expect(refSpans().length).toBe(2));
+    const texts = refSpans().map((el) => el.textContent);
+    expect(texts).toContain("Psalm 37:10–12");
+    expect(texts).toContain("Johannes 3,16");
+    const books = refSpans().map((el) => el.getAttribute("data-ref-book"));
+    expect(books).toContain("19"); // Psalm
+    expect(books).toContain("43"); // Johannes
+  });
+
+  it("„Bibelstellen im Text markieren“ aus blendet aus, an blendet ein", async () => {
+    render(RichTextEditor, { props: { value: docWithText("Siehe Psalm 23.") } });
+    await vi.waitFor(() => expect(refSpans().length).toBe(1));
+    setSetting("highlightReferences", false);
+    await vi.waitFor(() => expect(refSpans().length).toBe(0));
+    setSetting("highlightReferences", true);
+    await vi.waitFor(() => expect(refSpans().length).toBe(1));
+  });
+
+  it("Ganz-Wörter-Regel: mitten im Wort beginnt keine Markierung", async () => {
+    render(RichTextEditor, { props: { value: docWithText("GrenzfallPsalm 37,10") } });
+    await waitMounted();
+    // Ein Makrotask reicht, damit der Mount-Deko-Lauf abgeschlossen ist.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(refSpans().length).toBe(0);
+  });
+
+  it("Klick auf eine Markierung meldet das Buch und aktiviert sie", async () => {
+    const onActivate = vi.fn();
+    render(RichTextEditor, {
+      props: {
+        value: docWithText("Vergleiche Psalm 37:10 mit Johannes 3,16."),
+        onReferenceActivate: onActivate,
+      },
+    });
+    await vi.waitFor(() => expect(refSpans().length).toBe(2));
+    const psalm = refSpans().find((el) => el.textContent === "Psalm 37:10");
+    expect(psalm).toBeTruthy();
+    await fireEvent.click(psalm as HTMLElement);
+    expect(onActivate).toHaveBeenCalledTimes(1);
+    const arg = onActivate.mock.calls[0][0] as { book: number; from: number; to: number };
+    expect(arg.book).toBe(19);
+    expect(arg.from).toBe(arg.to); // Editor meldet die Startposition.
+    await vi.waitFor(() =>
+      expect((psalm as HTMLElement).className).toContain("bible-ref-active"),
+    );
+  });
+
+  it("externe Dokumentänderung baut die Markierungen neu auf (keine veralteten Spans)", async () => {
+    const { rerender } = render(RichTextEditor, {
+      props: { value: docWithText("Siehe Psalm 23.") },
+    });
+    await vi.waitFor(() => expect(refSpans().length).toBe(1));
+    expect(refSpans()[0].textContent).toBe("Psalm 23");
+    // Neuer Inhalt: alte Deko muss verschwinden, neue erscheinen.
+    await rerender({ value: docWithText("Siehe Römer 8.") });
+    await vi.waitFor(() => expect(refSpans().length).toBe(1));
+    expect(refSpans()[0].textContent).toBe("Römer 8");
+    expect(refSpans()[0].getAttribute("data-ref-book")).toBe("45");
+  });
+
+  it("Klick ohne Markierung meldet nichts", async () => {
+    const onActivate = vi.fn();
+    const { container } = render(RichTextEditor, {
+      props: { value: docWithText("Nur Text."), onReferenceActivate: onActivate },
+    });
+    await waitMounted();
+    const mount = container.querySelector(".editor-mount") as HTMLElement;
+    await fireEvent.click(mount);
+    expect(onActivate).not.toHaveBeenCalled();
+  });
+});
+
+describe("Tippvorschlag-Chip (7.10)", () => {
+  it("„Johaness 3,16“ ergibt „Meintest du Johannes 3:16?“", async () => {
+    render(RichTextEditor, { props: { value: docWithText("Johaness 3,16") } });
+    await waitMounted();
+    retriggerSuggestionCheck();
+    await screen.findByTestId("ref-suggestion");
+    expect(screen.getByText("Meintest du Johannes 3:16?")).toBeTruthy();
+  });
+
+  it("Übernehmen ersetzt nur die Referenz-Spanne (Kurz-Form „Joh 3:16“)", async () => {
+    const onChange = vi.fn();
+    render(RichTextEditor, {
+      props: { value: docWithText("Johaness 3,16"), onChange },
+    });
+    await waitMounted();
+    retriggerSuggestionCheck();
+    await screen.findByTestId("ref-suggestion");
+    await fireEvent.click(screen.getByTestId("suggestion-apply"));
+    await vi.waitFor(() => {
+      const calls = onChange.mock.calls;
+      expect(calls.length).toBeGreaterThan(0);
+      const json = JSON.stringify(calls.at(-1)?.[0]);
+      expect(json).toContain("Joh 3:16");
+      expect(json).not.toContain("Johaness");
+    });
+    // Nach Übernehmen bleibt kein Vorschlag übrig.
+    expect(screen.queryByTestId("ref-suggestion")).toBeNull();
+  });
+
+  it("Ignorieren lässt den Text unverändert und blendet den Chip aus", async () => {
+    const onChange = vi.fn();
+    render(RichTextEditor, {
+      props: { value: docWithText("Johaness 3,16"), onChange },
+    });
+    await waitMounted();
+    retriggerSuggestionCheck();
+    await screen.findByTestId("ref-suggestion");
+    await fireEvent.click(screen.getByTestId("suggestion-ignore"));
+    expect(screen.queryByTestId("ref-suggestion")).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("mit „Tippfehler-Vorschläge“ aus erscheint kein Chip", async () => {
+    render(RichTextEditor, { props: { value: docWithText("Johaness 3,16") } });
+    await waitMounted();
+    retriggerSuggestionCheck();
+    setSetting("typoSuggestions", false); // am Ende muss AUS stehen.
+    await new Promise((r) => setTimeout(r, 400)); // Debounce abwarten.
+    expect(screen.queryByTestId("ref-suggestion")).toBeNull();
+  });
+});

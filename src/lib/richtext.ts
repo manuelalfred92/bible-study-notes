@@ -71,13 +71,19 @@ const bibleQuoteNode: NodeSpec = {
   ],
   toDOM(node) {
     const reference = (node.attrs.reference as string) || "Neue Bibelstelle";
+    // Zitat-Stil (Task 7.5): „Zitatblock“ (Standard), „Kursiv“, „Eigener
+    // Absatz“ —Caption (Referenz · Übersetzung) bleibt in allen Stilen
+    // erhalten, damit der Zitattext immer mit seiner Referenz verknüpft ist.
+    const style = (node.attrs.style as string) || "block";
+    const styleClass =
+      style === "italic" ? "quote-italic" : style === "paragraph" ? "quote-paragraph" : "quote-block";
     return [
       "blockquote",
       {
-        class: "quote-block",
-        "data-quote-reference": node.attrs.reference as string,
+        class: styleClass,
+        "data-quote-reference": reference,
         "data-quote-translation": node.attrs.translation as string,
-        "data-quote-style": node.attrs.style as string,
+        "data-quote-style": style,
       },
       // Caption + Content-Loch (0): der editierbare Zitattext folgt darunter.
       // Das Loch muss Einzelkind seines Parent-Knotens sein (renderSpec),
@@ -170,6 +176,9 @@ export function bodyTextFromDocJSON(json: unknown): string {
   }
 }
 
+/** Zitat-Stile des `bibleQuote`-Knotens (Einstellung „Zitat-Stil"). */
+export type BibleQuoteStyle = "block" | "italic" | "paragraph";
+
 /**
  * Command: fügt an der Selektion einen `bibleQuote`-Knoten ein (Task 6.4).
  * Der Cursor landet im Zitatabsatz; umliegenden Text ersetzt die Einfüge-
@@ -178,7 +187,7 @@ export function bodyTextFromDocJSON(json: unknown): string {
 export function insertBibleQuote(
   reference: string,
   text = "",
-  style: "block" | "inline" = "block",
+  style: BibleQuoteStyle = "block",
 ): Command {
   return (state, dispatch) => {
     const quoteType = state.schema.nodes.bibleQuote;

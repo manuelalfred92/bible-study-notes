@@ -177,9 +177,14 @@ describe("AppShell Layouts (Tasks 3.1–3.3)", () => {
     const title = screen.getByTestId("editor-title") as HTMLInputElement;
     title.value = "Erstentwurf";
     await fireEvent.input(title);
-    // Inhalt über die Toolbar: fügt einen bibleQuote-Knoten ein.
+    // Inhalt über die Toolbar: der Referenz-Picker (Task 7.8) öffnet sich.
+    // Buch wählen und das ganze Kapitel einfügen — funktioniert auch ohne
+    // importierte Bibel-DB (nur Referenz, kein Zitat).
     await fireEvent.click(screen.getByTestId("insert-bible-quote"));
-    expect(screen.getByTestId("editor-body").textContent).toContain("Neue Bibelstelle");
+    await fireEvent.click(await screen.findByTestId("picker-book-19"));
+    await fireEvent.click(await screen.findByTestId("picker-confirm-chapter"));
+    // Referenz-Format steht standardmäßig auf „Kurz“ → Abkürzung „Ps“.
+    expect(screen.getByTestId("editor-body").textContent).toContain("Ps 1");
     await fireEvent.click(screen.getByTestId("editor-save"));
 
     // save() ist async: auf das Erscheinen in der Liste warten. Die Brocken-
@@ -194,9 +199,9 @@ describe("AppShell Layouts (Tasks 3.1–3.3)", () => {
     expect(id).toBeTruthy();
     expect(drafts[id!]).toMatchObject({
       title: "Erstentwurf",
-      // Caption ist Attribut des bibleQuote-Knotens — der Zitatabsatz ist
-      // noch leer, daher bleibt bodyText leer (Spiegel des Dokuments).
-      bodyText: "",
+      // Ohne importierte NWT-DB entsteht kein bibleQuote-Knoten, sondern nur
+      // der Referentext („Kurz“-Format → „Ps 1“) als gewöhnlicher Text.
+      bodyText: "Ps 1",
       dirty: false,
       loaded: true,
     });

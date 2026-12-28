@@ -1,5 +1,15 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { Backend } from "./state.svelte";
+import {
+  BOOKS,
+  booksByPrefix,
+  formatReference,
+  parseReferences,
+  type BookInfo,
+  type FormatStyle,
+  type ParseResult,
+  type ReferenceBody,
+} from "./referenceEngine";
 
 /**
  * Dünne, typisierte Wrapper um die Tauri-IPC-Befehle.
@@ -184,4 +194,77 @@ function docShell(bodyText: string): unknown {
       ? [{ type: "paragraph", content: [{ type: "text", text: bodyText }] }]
       : [],
   };
+}
+
+// ---------------------------------------------------------------------------
+// Bibel-Referenzen (Task-Gruppe 7)
+// ---------------------------------------------------------------------------
+
+export type { BookInfo, ReferenceBody, ParseResult } from "./referenceEngine";
+export type { FormatStyle } from "./referenceEngine";
+
+/** Ein zum Formatierender Eintrag (spiegelt Rust `FormatItem`). */
+export interface FormatItem {
+  book: number;
+  body: ReferenceBody;
+}
+
+/** Kompletter Buchkatalog (66 Bücher) für Picker und Offline-Nutzung. */
+export async function booksCatalog(): Promise<BookInfo[]> {
+  if (!(await isTauri())) return [...BOOKS];
+  return invoke("books_catalog");
+}
+
+/** Präfix-Suche im Buchkatalog („Vorschläge ab"-Auslöser des Pickers). */
+export async function booksPrefix(
+  prefix: string,
+  limit = 30,
+): Promise<BookInfo[]> {
+  if (!(await isTauri())) return booksByPrefix(prefix, limit);
+  return invoke("books_prefix", { prefix, limit });
+}
+
+/**
+ * Parst Referenzen aus Text. Rust prüft Vers-Grenzen gegen die importierte
+ * NWT; der Browser-Fallback kennt nur Kapitel-Grenzen aus dem Katalog.
+ * Achtung: Rust liefert Byte-Spans, der Fallback UTF-16-Spans.
+ */
+export async function referencesParse(text: string): Promise<ParseResult> {
+  if (!(await isTauri())) return parseReferences(text);
+  return invoke("references_parse", { text });
+}
+
+/** Formatiert Referenzen Liste-Weise (Kurz/Lang) — Canonical für Einfügen. */
+export async function referencesFormat(
+  items: FormatItem[],
+  style: FormatStyle,
+): Promise<string[]> {
+  if (!(await isTauri())) {
+    return items.map((item) => formatReference(item.book, item.body, style) ?? "");
+  }
+  return invoke("references_format", { items, style });
+}
+
+/**
+ * Vers-Text einer Spanne aus der importierten NWT. `null` = NWT fehlt oder
+ * Spanne leer (Einfüge-Service zeigt dann die Import-Aufforderung und
+ * fügt nur die Referenz ein).
+ */
+export async function bibleVerseText(
+  book: number,
+  chapter: number,
+  from: number,
+  to: number,
+): Promise<string | null> {
+  if (!(await isTauri())) return null;
+  return invoke("bible_verse_text", { book, chapter, from, to });
+}
+
+/** Vers-Anzahl eines Kapitels (Vers-Raster im Picker). `null` = NWT fehlt. */
+export async function bibleChapterVerseCount(
+  book: number,
+  chapter: number,
+): Promise<number | null> {
+  if (!(await isTauri())) return null;
+  return invoke("bible_chapter_verse_count", { book, chapter });
 }

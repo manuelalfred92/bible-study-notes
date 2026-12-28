@@ -95,6 +95,47 @@
   content: "“";
 }
 
+/* Zitat-Stil „Kursiv“ (Task 7.5): ohne Block-Fläche, nur Kursivtext mit
+   kleiner Referenz-Zeile — bleibt über Caption mit der Referenz verknüpft. */
+.ProseMirror .quote-italic {
+  margin: 0 0 0.75em;
+  padding: 0;
+  border-left: 0;
+  background: none;
+}
+.ProseMirror .quote-italic .quote-ref {
+  color: var(--faint);
+  font-weight: 600;
+}
+.ProseMirror .quote-italic p {
+  font-style: italic;
+  color: var(--muted);
+}
+.ProseMirror .quote-italic p::before,
+.ProseMirror .quote-italic p::after {
+  content: none;
+}
+
+/* Zitat-Stil „Eigener Absatz“: normaler Absatz mit Referenz-Caption,
+   ohne Zitat-Optik — weiterhin strukturierter Knoten. */
+.ProseMirror .quote-paragraph {
+  margin: 0 0 0.75em;
+  padding: 0;
+  border-left: 0;
+  background: none;
+}
+.ProseMirror .quote-paragraph .quote-ref {
+  color: var(--muted);
+  font-weight: 650;
+}
+.ProseMirror .quote-paragraph p {
+  font-style: normal;
+}
+.ProseMirror .quote-paragraph p::before,
+.ProseMirror .quote-paragraph p::after {
+  content: none;
+}
+
 /* --- Formatierungs-Werkzeugleiste (Task 6.1) ------------------------------
    Desktop/Medium (Mockup common.css `.toolbar`): eigenständige, abgerundete
    Leiste über dem Text. Phone (Mockup `.phone-toolbar`): volle Leiste unten
