@@ -365,6 +365,12 @@ describe("Touch- und Typografie-Regeln (Task 3.4)", () => {
     // die Hauptnavigation behält ihre 44 px (Wunsch: Größe unverändert).
     expectDeclarations(noteListSrc, ".icon-btn", ["width: 30px", "height: 30px"]);
     expectDeclarations(noteListSrc, ".cat-trigger", ["width: 100%", "height: 44px"]);
+    // Issue #12: Verwaltungs-Button neben dem Filter-Dropdown auf die
+    // gleiche Höhe (44 px) gebracht — beide Buttons gleich hoch.
+    expectDeclarations(noteListSrc, ".tag-manage", [
+      "width: 44px",
+      "height: 44px",
+    ]);
     expectDeclarations(noteListSrc, ".cat-option", ["height: 44px"]);
     // Task 5.1: Hover-Zustand der Notizkarten im Button-Stil (hell + dunkel).
     expectDeclarations(noteListSrc, ".note-card:hover", [

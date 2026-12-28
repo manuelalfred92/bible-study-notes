@@ -476,6 +476,12 @@
   }
   .tag-manage {
     flex: none;
+    /* Issue #12: gleiche Höhe wie das Filter-Dropdown (44 px wie das
+       Suchfeld) — der schmale 30-px-Icon-Button wirkte neben dem
+       Dropdown wie ein Fehlbetrag; auf Touch-Layouts gilt ohnehin 44 px. */
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
     border: 1px solid var(--line-strong);
     background: var(--panel-3);
     color: var(--muted);
