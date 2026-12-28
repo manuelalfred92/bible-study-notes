@@ -556,6 +556,7 @@ function memoryBackend(): Backend {
         category: n.category,
         createdAt: n.createdAt,
         updatedAt: n.updatedAt,
+        tags: n.tags,
       }));
     },
     async getNote(id) {
@@ -575,6 +576,7 @@ function memoryBackend(): Backend {
         sourceKind: sourceKind ?? "manual",
         createdAt: now(),
         updatedAt: now(),
+        tags: [],
       };
       store.set(id, n);
       return n;

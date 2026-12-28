@@ -31,7 +31,7 @@ use zip::ZipArchive;
 use crate::books;
 use crate::db::Db;
 use crate::model::Category;
-use crate::notes::{create_note, fold_text as fold, now_rfc3339, NoteCreateInput};
+use crate::notes::{create_note_in_tx, fold_text as fold, now_rfc3339, NoteCreateInput};
 use crate::AppError;
 
 /// Voller Text eines Elementbaums (für Titel und Überschriften).
@@ -1517,8 +1517,9 @@ pub(crate) fn mwb_commit_core(
             body_json: w.body_json.clone(),
             category: Category::Arbeitsheft,
             source_kind: Some("workbook".to_string()),
+            tags: None,
         };
-        create_note(&tx, input)?;
+        create_note_in_tx(&tx, input)?;
         note_count += 1;
     }
     tx.commit()?;

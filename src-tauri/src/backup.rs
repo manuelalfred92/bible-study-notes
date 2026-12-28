@@ -58,8 +58,9 @@ struct Manifest {
     exported_at: Option<String>,
 }
 
-/// Eine Notiz wie in `data.json`; `body_json` bleibt der exakte JSON-String
-/// der Datenbank (Round-Trip ohne Neu-Serialisierung).
+/// Eine Notiz wie in `data.json`; `body_json` bleibt der exakter JSON-String
+/// der Datenbank (Round-Trip ohne Neu-Serialisierung). `tags` sind die
+/// Kennungen der zugeordneten Tags (leer bei alten Backups ohne Tag-Feld).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupNote {
@@ -70,6 +71,16 @@ struct BackupNote {
     source_kind: String,
     created_at: String,
     updated_at: String,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+/// Ein Tag wie in `data.json` (Nutzer-Metadatum, kein importierter Inhalt).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupTag {
+    id: String,
+    name: String,
 }
 
 /// `data.json` vor der Validierung (Notizen als rohe Werte).
@@ -78,6 +89,10 @@ struct BackupNote {
 struct BackupDataRaw {
     notes: Vec<Value>,
     settings: Value,
+    /// `None` = altes Backup ohne Tag-Unterstützung (Feld fehlt);
+    /// `Some` = Tag-Liste vorhanden (auch leer).
+    #[serde(default)]
+    tags: Option<Vec<Value>>,
 }
 
 /// Zwischenablage eines validierten Backups (Vorschau → Commit).
@@ -85,6 +100,7 @@ struct BackupDataRaw {
 pub(crate) struct StagedBackup {
     notes: Vec<BackupNote>,
     settings: Map<String, Value>,
+    tags: Option<Vec<BackupTag>>,
     app_version: String,
     exported_at: Option<String>,
 }
@@ -149,6 +165,9 @@ pub struct BackupCommitResult {
     pub inserted: usize,
     pub updated: usize,
     pub settings_restored: usize,
+    /// Beim Ersetzen übernommene Tags; beim Zusammenführen die neu
+    /// eingefügten Tags (0, wenn das Backup keine Tag-Liste enthält).
+    pub tags_restored: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -166,7 +185,19 @@ fn backup_export_core(conn: &rusqlite::Connection, path: &Path) -> Result<usize,
         "SELECT id, title, body_json, category, source_kind, created_at, updated_at
          FROM notes ORDER BY updated_at",
     )?;
-    let backup_notes: Vec<BackupNote> = stmt
+    // Tag-Zuordnungen gesammelt abfragen (Notiz-ID → Tag-Kennungen, nach
+    // Tag-Name sortiert für deterministische Ausgabe).
+    let mut link_stmt = conn.prepare(
+        "SELECT nt.note_id, nt.tag_id FROM note_tags nt
+         JOIN tags t ON t.id = nt.tag_id
+         ORDER BY t.name",
+    )?;
+    let links = link_stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut backup_notes: Vec<BackupNote> = stmt
         .query_map([], |row| {
             Ok(BackupNote {
                 id: row.get("id")?,
@@ -176,6 +207,31 @@ fn backup_export_core(conn: &rusqlite::Connection, path: &Path) -> Result<usize,
                 source_kind: row.get("source_kind")?,
                 created_at: row.get("created_at")?,
                 updated_at: row.get("updated_at")?,
+                tags: Vec::new(),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    {
+        // Zuordnungen gesammelt: Notiz-ID → Tag-Kennungen (sortiert nach
+        // Tag-Name, da die Abfrage bereits ORDER BY t.name hat).
+        let mut links_by_note: HashMap<String, Vec<String>> = HashMap::new();
+        for (note_id, tag_id) in links {
+            links_by_note.entry(note_id).or_default().push(tag_id);
+        }
+        for note in backup_notes.iter_mut() {
+            if let Some(tags) = links_by_note.remove(note.id.as_str()) {
+                note.tags = tags;
+            }
+        }
+    }
+
+    // Alle Tags der Datenbank (alphabetisch nach Name).
+    let mut tag_stmt = conn.prepare("SELECT id, name FROM tags ORDER BY name")?;
+    let backup_tags: Vec<BackupTag> = tag_stmt
+        .query_map([], |row| {
+            Ok(BackupTag {
+                id: row.get(0)?,
+                name: row.get(1)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -192,6 +248,7 @@ fn backup_export_core(conn: &rusqlite::Connection, path: &Path) -> Result<usize,
     let data_json = serde_json::to_string_pretty(&serde_json::json!({
         "notes": backup_notes,
         "settings": settings_map,
+        "tags": backup_tags,
     }))
     .map_err(|e| invalid(format!("{e}")))?;
 
@@ -298,9 +355,15 @@ fn parse_backup(bytes: &[u8]) -> Result<StagedBackup, AppError> {
         .clone();
 
     let mut seen_ids: HashSet<String> = HashSet::new();
+    // Tags zuerst parsen: Notiz-Zuordnungen werden gegen diese Liste geprüft.
+    let staged_tags = parse_backup_tags(data.tags)?;
+    let known_tag_ids: HashSet<String> = staged_tags
+        .as_ref()
+        .map(|tags| tags.iter().map(|t| t.id.clone()).collect())
+        .unwrap_or_default();
     let mut staged_notes: Vec<BackupNote> = Vec::with_capacity(data.notes.len());
     for (i, value) in data.notes.iter().enumerate() {
-        let note = parse_backup_note(value, i + 1)?;
+        let note = parse_backup_note(value, i + 1, &known_tag_ids)?;
         if !seen_ids.insert(note.id.clone()) {
             return Err(invalid(format!(
                 "Notiz {}: doppelte Kennung im Backup.",
@@ -313,14 +376,69 @@ fn parse_backup(bytes: &[u8]) -> Result<StagedBackup, AppError> {
     Ok(StagedBackup {
         notes: staged_notes,
         settings: settings_map,
+        tags: staged_tags,
         app_version: manifest.app_version.unwrap_or_else(|| "unbekannt".to_string()),
         exported_at: manifest.exported_at,
     })
 }
 
+/// Parst und validiert die Tag-Liste aus `data.json`. `None` (Feld fehlt)
+/// bedeutet ein altes Backup ohne Tags; sonst werden Kennung (UUID), Name
+/// (nicht leer), doppelte Kennungen und doppelte Namen (Falt-Form, also
+/// Groß-/Kleinschreibung und Umlaute egal) geprüft.
+fn parse_backup_tags(raw: Option<Vec<Value>>) -> Result<Option<Vec<BackupTag>>, AppError> {
+    let Some(raw) = raw else { return Ok(None) };
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut seen_folds: HashSet<String> = HashSet::new();
+    let mut tags: Vec<BackupTag> = Vec::with_capacity(raw.len());
+    for (i, value) in raw.iter().enumerate() {
+        let pos = i + 1;
+        let obj = value
+            .as_object()
+            .ok_or_else(|| invalid(format!("Tag {pos}: erwartet ein Objekt.")))?;
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| invalid(format!("Tag {pos}: fehlende Kennung (id).")))?;
+        if Uuid::parse_str(id).is_err() {
+            return Err(invalid(format!(
+                "Tag {pos}: ungültige Kennung (erwartet UUID)."
+            )));
+        }
+        if !seen_ids.insert(id.to_string()) {
+            return Err(invalid(format!(
+                "Tag {pos}: doppelte Kennung im Backup."
+            )));
+        }
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid(format!("Tag {pos}: fehlender Name.")))?;
+        if name.trim().is_empty() {
+            return Err(invalid(format!("Tag {pos}: leerer Name.")));
+        }
+        let fold = crate::notes::fold_text(name);
+        if !seen_folds.insert(fold) {
+            return Err(invalid(format!(
+                "Tag {pos}: doppelter Tag-Name „{name}“ im Backup."
+            )));
+        }
+        tags.push(BackupTag {
+            id: id.to_string(),
+            name: name.to_string(),
+        });
+    }
+    Ok(Some(tags))
+}
+
 /// Validiert eine einzelne Notizzeile aus `data.json` (Form, Pflichtfelder,
-/// Kategorien, Kennungen, Zeitstempel).
-fn parse_backup_note(value: &Value, pos: usize) -> Result<BackupNote, AppError> {
+/// Kategorien, Kennungen, Zeitstempel, Tag-Verweise).
+fn parse_backup_note(
+    value: &Value,
+    pos: usize,
+    known_tag_ids: &HashSet<String>,
+) -> Result<BackupNote, AppError> {
     let obj = value
         .as_object()
         .ok_or_else(|| invalid(format!("Notiz {pos}: erwartet ein Objekt.")))?;
@@ -377,6 +495,38 @@ fn parse_backup_note(value: &Value, pos: usize) -> Result<BackupNote, AppError> 
     let created_at = timestamp("createdAt", string_field("createdAt"))?;
     let updated_at = timestamp("updatedAt", string_field("updatedAt"))?;
 
+    // Tag-Zuordnungen (optional; altes Backup ohne Feld → leer). Jede
+    // Kennung muss in der Tag-Liste des Backups vorkommen.
+    let mut tags: Vec<String> = Vec::new();
+    if let Some(raw_tags) = value.get("tags") {
+        if raw_tags.is_null() {
+            // Explizites null wie fehlendes Feld.
+        } else {
+            let arr = raw_tags.as_array().ok_or_else(|| {
+                invalid(format!("Notiz {pos}: tags muss eine Liste sein."))
+            })?;
+            for (j, tag_value) in arr.iter().enumerate() {
+                let tag_id = tag_value.as_str().ok_or_else(|| {
+                    invalid(format!("Notiz {pos}: Tag-Eintrag {} ist keine Kennung.", j + 1))
+                })?;
+                if tag_id.trim().is_empty() {
+                    return Err(invalid(format!(
+                        "Notiz {pos}: leerer Tag-Verweis (Eintrag {}).",
+                        j + 1
+                    )));
+                }
+                if !known_tag_ids.contains(tag_id) {
+                    return Err(invalid(format!(
+                        "Notiz {pos}: unbekannter Tag-Verweis „{tag_id}“ (nicht in der Tag-Liste)."
+                    )));
+                }
+                if !tags.contains(&tag_id.to_string()) {
+                    tags.push(tag_id.to_string());
+                }
+            }
+        }
+    }
+
     Ok(BackupNote {
         id,
         title,
@@ -385,6 +535,7 @@ fn parse_backup_note(value: &Value, pos: usize) -> Result<BackupNote, AppError> 
         source_kind,
         created_at,
         updated_at,
+        tags,
     })
 }
 
@@ -535,14 +686,88 @@ fn insert_note_row(
     Ok(())
 }
 
+/// Ordnet Backup-Tags den lokalen Kennungen zu und ergänzt fehlende Tags.
+/// Regel: gleiche Kennung → lokal bleibt (wie bei Notizen ohne Zeitstempel
+/// gewinnt der lokale Stand); sonst gleicher Name (Falt-Form, Umlaute und
+/// Groß-/Kleinschreibung egal) → Zuordnung auf den vorhandenen lokalen Tag;
+/// sonst neuer Tag wird mit seiner Backup-Kennung eingefügt. Liefert die
+/// Zuordnung (Backup-Kennung → lokale Kennung) und die Anzahl eingefügter
+/// Tags. Muss innerhalb der Import-Transaktion laufen.
+fn merge_tags(
+    tx: &rusqlite::Connection,
+    backup_tags: &[BackupTag],
+) -> Result<(HashMap<String, String>, usize), AppError> {
+    let mut map: HashMap<String, String> = HashMap::new();
+    let mut inserted = 0usize;
+    for tag in backup_tags {
+        // Gleiche Kennung vorhanden?
+        let by_id: Option<String> = tx
+            .query_row("SELECT id FROM tags WHERE id = ?1", params![tag.id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if by_id.is_some() {
+            map.insert(tag.id.clone(), tag.id.clone());
+            continue;
+        }
+        // Gleicher Name (gefaltet) unter anderer Kennung?
+        let fold = notes::fold_text(&tag.name);
+        let by_name: Option<String> = tx
+            .query_row("SELECT id FROM tags WHERE name_fold = ?1", params![fold], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        if let Some(local_id) = by_name {
+            map.insert(tag.id.clone(), local_id);
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO tags (id, name, name_fold, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![tag.id, tag.name, fold, notes::now_rfc3339()],
+        )?;
+        map.insert(tag.id.clone(), tag.id.clone());
+        inserted += 1;
+    }
+    Ok((map, inserted))
+}
+
+/// Setzt die Tag-Zuordnungen einer Notiz (Kennungen sind bereits lokal
+/// gemappt); bestehende Zuordnungen werden ersetzt.
+fn set_note_tag_links(
+    tx: &rusqlite::Connection,
+    note_id: &str,
+    tag_ids: &[String],
+) -> Result<(), AppError> {
+    tx.execute("DELETE FROM note_tags WHERE note_id = ?1", params![note_id])?;
+    for tag_id in tag_ids {
+        tx.execute(
+            "INSERT OR IGNORE INTO note_tags (note_id, tag_id) VALUES (?1, ?2)",
+            params![note_id, tag_id],
+        )?;
+    }
+    Ok(())
+}
+
 /// Zusammenführen: lokale-only-Notizen bleiben, neue UUIDs werden eingefügt,
 /// gleiche UUIDs nur aktualisiert, wenn die Backup-Fassung neuer ist.
+/// Tags werden nach Kennung und Name zusammengeführt; die Zuordnungen
+/// eingefügter und aktualisierter Notizen kommen aus dem Backup.
 /// Einstellungen bleiben beim Zusammenführen unangetastet (Spec).
 fn backup_merge(
     conn: &mut rusqlite::Connection,
     staged: StagedBackup,
 ) -> Result<BackupCommitResult, AppError> {
     let tx = conn.transaction()?;
+    // Tags zuerst, damit Notiz-Zuordnungen auf gültige Kennungen zeigen.
+    let (tag_map, tags_inserted) = match &staged.tags {
+        Some(tags) => merge_tags(&tx, tags)?,
+        None => (HashMap::new(), 0),
+    };
+    let map_tags = |ids: &[String]| -> Vec<String> {
+        ids.iter()
+            .filter_map(|id| tag_map.get(id).cloned())
+            .collect()
+    };
     let mut inserted = 0usize;
     let mut updated = 0usize;
     for note in &staged.notes {
@@ -554,6 +779,7 @@ fn backup_merge(
         match exists {
             None => {
                 insert_note_row(&tx, note)?;
+                set_note_tag_links(&tx, &note.id, &map_tags(&note.tags))?;
                 inserted += 1;
             }
             Some(_) => {
@@ -588,9 +814,16 @@ fn backup_merge(
                             note.id,
                         ],
                     )?;
+                    // Die neuere Backup-Fassung bringt auch ihre Zuordnungen
+                    // mit — außer das Backup hat gar keine Tag-Liste (dann
+                    // bleiben die lokalen Zuordnungen der Notiz erhalten).
+                    if staged.tags.is_some() {
+                        set_note_tag_links(&tx, &note.id, &map_tags(&note.tags))?;
+                    }
                     updated += 1;
                 }
-                // Ältere oder gleich alte Backup-Fassung: lokale Fassung bleibt.
+                // Ältere oder gleich alte Backup-Fassung: lokale Fassung bleibt
+                // (inklusive ihrer Zuordnungen).
             }
         }
     }
@@ -599,13 +832,16 @@ fn backup_merge(
         inserted,
         updated,
         settings_restored: 0,
+        tags_restored: tags_inserted,
     })
 }
 
 /// Ersetzen: alle Notizen werden durch die Backup-Notizen ersetzt und die
-/// Einstellungen wiederhergestellt. Die lokale Bibel-Datenbank bleibt
-/// erhalten (Spec) — `bible_*`- und `reading_state`-Tabellen werden nie
-/// angefasst.
+/// Einstellungen wiederhergestellt. Enthält das Backup eine Tag-Liste, wird
+/// auch die Tag-Liste vollständig ersetzt (Zuordnungen verschwinden per
+/// Kaskade mit den Notizen bzw. Tags). Fehlt sie (altes Backup), bleiben
+/// lokale Tags unangetastet. Die lokale Bibel-Datenbank bleibt erhalten
+/// (Spec) — `bible_*`- und `reading_state`-Tabellen werden nie angefasst.
 fn backup_replace(
     conn: &mut rusqlite::Connection,
     staged: StagedBackup,
@@ -615,9 +851,24 @@ fn backup_replace(
     for note in &staged.notes {
         notes::validate_title(&note.title)?;
     }
+    // Tags vor den Notizen einsetzen: Zuordnungen verlangen existierende Tags.
+    let mut tags_restored = 0usize;
+    if let Some(backup_tags) = &staged.tags {
+        tx.execute("DELETE FROM tags", [])?;
+        for tag in backup_tags {
+            tx.execute(
+                "INSERT INTO tags (id, name, name_fold, created_at) VALUES (?1, ?2, ?3, ?4)",
+                params![tag.id, tag.name, notes::fold_text(&tag.name), notes::now_rfc3339()],
+            )?;
+            tags_restored += 1;
+        }
+    }
     tx.execute("DELETE FROM notes", [])?;
     for note in &staged.notes {
         insert_note_row(&tx, note)?;
+        if staged.tags.is_some() {
+            set_note_tag_links(&tx, &note.id, &note.tags)?;
+        }
     }
     let settings_restored = settings::restore_from_backup(&tx, &staged.settings)?;
     tx.commit()?;
@@ -625,6 +876,7 @@ fn backup_replace(
         inserted: staged.notes.len(),
         updated: 0,
         settings_restored,
+        tags_restored,
     })
 }
 
@@ -1056,6 +1308,7 @@ mod tests {
             source_kind: "manual".to_string(),
             created_at: T1.to_string(),
             updated_at: updated.to_string(),
+            tags: Vec::new(),
         }
     }
 
@@ -1143,6 +1396,58 @@ mod tests {
                 serde_json::json!({"notes": notes, "settings": settings}).to_string(),
             ),
         ])
+    }
+
+    /// Wie `backup_bytes`, aber mit expliziter Tag-Liste in `data.json`.
+    fn backup_bytes_with_tags(notes: Vec<Value>, settings: Value, tags: Value) -> Vec<u8> {
+        build_zip(&[
+            ("manifest.json", manifest_json(BACKUP_FORMAT, SCHEMA_VERSION)),
+            (
+                "data.json",
+                serde_json::json!({"notes": notes, "settings": settings, "tags": tags}).to_string(),
+            ),
+        ])
+    }
+
+    /// Legt einen Tag in der Datenbank an und liefert seine Kennung.
+    fn insert_tag(db: &Db, name: &str) -> String {
+        let conn = db.0.lock().unwrap();
+        crate::tags::create_tag(&conn, name).unwrap().id
+    }
+
+    /// Ordnet einer Notiz einen Tag zu (direkt, ohne Command-Schicht).
+    fn link_note_tag(db: &Db, note_id: &str, tag_id: &str) {
+        let conn = db.0.lock().unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO note_tags (note_id, tag_id) VALUES (?1, ?2)",
+            params![note_id, tag_id],
+        )
+        .unwrap();
+    }
+
+    /// Liefert die (Kennung, Name)-Paare aller Tags, sortiert nach Name.
+    fn fetch_tags(db: &Db) -> Vec<(String, String)> {
+        let conn = db.0.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT id, name FROM tags ORDER BY name").unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
+    /// Liefert die Tag-Kennungen einer Notiz, sortiert.
+    fn fetch_note_tags(db: &Db, note_id: &str) -> Vec<String> {
+        let conn = db.0.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT nt.tag_id FROM note_tags nt JOIN tags t ON t.id = nt.tag_id
+                 WHERE nt.note_id = ?1 ORDER BY t.name",
+            )
+            .unwrap();
+        stmt.query_map(params![note_id], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
     }
 
     fn read_entry(bytes: &[u8], name: &str) -> String {
@@ -1267,6 +1572,267 @@ mod tests {
         assert!(!obj.contains_key("readingState"));
         assert!(!obj.contains_key("bibleMeta"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ----- Tags im Backup ---------------------------------------------------
+
+    #[test]
+    fn export_includes_tags_and_note_links() {
+        let db = test_db();
+        insert_local(&db, &make_note(ID_A, "Notiz A", T2));
+        insert_local(&db, &make_note(ID_B, "Notiz B", T3));
+        let tag_studie = insert_tag(&db, "Studie");
+        let tag_vortrag = insert_tag(&db, "Vortrag");
+        link_note_tag(&db, ID_A, &tag_studie);
+        link_note_tag(&db, ID_A, &tag_vortrag);
+
+        let dir = temp_dir("tags-export");
+        let path = dir.join("sicherung.bnotes");
+        {
+            let conn = db.0.lock().unwrap();
+            backup_export_core(&conn, &path).unwrap();
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let data: Value = serde_json::from_str(&read_entry(&bytes, "data.json")).unwrap();
+
+        // Tag-Liste alphabetisch nach Name, mit Kennung und Name.
+        let tags = data["tags"].as_array().unwrap();
+        assert_eq!(tags.len(), 2);
+        assert_eq!(tags[0]["name"], serde_json::json!("Studie"));
+        assert_eq!(tags[0]["id"], serde_json::json!(tag_studie));
+        assert_eq!(tags[1]["name"], serde_json::json!("Vortrag"));
+        assert_eq!(tags[1]["id"], serde_json::json!(tag_vortrag));
+
+        // Notiz A trägt beide Zuordnungen (nach Tag-Name sortiert),
+        // Notiz B keine.
+        let notes_out = data["notes"].as_array().unwrap();
+        let note_a = notes_out
+            .iter()
+            .find(|n| n["id"] == serde_json::json!(ID_A))
+            .unwrap();
+        let note_b = notes_out
+            .iter()
+            .find(|n| n["id"] == serde_json::json!(ID_B))
+            .unwrap();
+        assert_eq!(
+            note_a["tags"],
+            serde_json::json!([tag_studie, tag_vortrag])
+        );
+        assert_eq!(note_b["tags"], serde_json::json!([]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn backup_roundtrip_preserves_tags_and_links() {
+        let db1 = test_db();
+        insert_local(&db1, &make_note(ID_A, "Notiz A", T2));
+        insert_local(&db1, &make_note(ID_B, "Notiz B", T3));
+        let tag_studie = insert_tag(&db1, "Studie");
+        let tag_vortrag = insert_tag(&db1, "Vortrag");
+        link_note_tag(&db1, ID_A, &tag_studie);
+        link_note_tag(&db1, ID_A, &tag_vortrag);
+
+        let dir = temp_dir("tags-roundtrip");
+        let path = dir.join("sicherung.bnotes");
+        {
+            let conn = db1.0.lock().unwrap();
+            backup_export_core(&conn, &path).unwrap();
+        }
+        let bytes = std::fs::read(&path).unwrap();
+
+        // Import in eine leere Datenbank (Ersetzen): Tags und Zuordnungen
+        // bleiben erhalten.
+        let db2 = test_db();
+        {
+            let mut conn = db2.0.lock().unwrap();
+            let staged = parse_backup(&bytes).unwrap();
+            let result = backup_import_commit_core(&mut conn, staged, "replace").unwrap();
+            assert_eq!(result.tags_restored, 2);
+        }
+        assert_eq!(fetch_tags(&db2), fetch_tags(&db1));
+        assert_eq!(fetch_note_tags(&db2, ID_A), vec![tag_studie.clone(), tag_vortrag.clone()]);
+        assert!(fetch_note_tags(&db2, ID_B).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn merge_maps_tags_by_id_and_name() {
+        let db = test_db();
+        insert_local(&db, &make_note(ID_A, "A alt", T1));
+        insert_local(&db, &make_note(ID_B, "B nur lokal", T1));
+        let local_studie = insert_tag(&db, "Studie");
+        link_note_tag(&db, ID_A, &local_studie);
+        link_note_tag(&db, ID_B, &local_studie);
+
+        // Backup: „Vortrag“ ist neu; „studie“ hat eine andere Kennung,
+        // faltet aber auf denselben Namen wie der lokale Tag „Studie“.
+        let backup_vortrag = Uuid::new_v4().to_string();
+        let backup_studie = Uuid::new_v4().to_string();
+        let mut note_a_new = make_note(ID_A, "A aus Backup", T3);
+        note_a_new.tags = vec![backup_vortrag.clone(), backup_studie.clone()];
+        let mut note_c = make_note(ID_C, "C neu", T2);
+        note_c.tags = vec![backup_studie.clone()];
+        let backup = backup_bytes_with_tags(
+            vec![
+                serde_json::to_value(&note_a_new).unwrap(),
+                serde_json::to_value(&note_c).unwrap(),
+            ],
+            serde_json::json!({}),
+            serde_json::json!([
+                {"id": backup_vortrag, "name": "Vortrag"},
+                {"id": backup_studie, "name": "studie"},
+            ]),
+        );
+        {
+            let mut conn = db.0.lock().unwrap();
+            let staged = parse_backup(&backup).unwrap();
+            let result = backup_import_commit_core(&mut conn, staged, "merge").unwrap();
+            assert_eq!(result.inserted, 1);
+            assert_eq!(result.updated, 1);
+            // Nur „Vortrag“ wird eingefügt; „studie“ mappt auf den lokalen Tag.
+            assert_eq!(result.tags_restored, 1);
+        }
+        // Tag-Liste: Studie (lokal, unverändert) + Vortrag (neu aus Backup).
+        let tags = fetch_tags(&db);
+        assert_eq!(tags.len(), 2);
+        assert!(tags.contains(&(local_studie.clone(), "Studie".to_string())));
+        assert!(tags.contains(&(backup_vortrag.clone(), "Vortrag".to_string())));
+        // Die Backup-Kennung von „studie“ wurde nicht eingefügt.
+        assert!(!tags.iter().any(|(id, _)| *id == backup_studie));
+
+        // A wurde aktualisiert und trägt die gemappten Zuordnungen
+        // (sortiert nach Tag-Name: „Studie“, „Vortrag“).
+        assert_eq!(
+            fetch_note_tags(&db, ID_A),
+            vec![local_studie.clone(), backup_vortrag.clone()]
+        );
+        // C wurde eingefügt und trägt den gemappten Tag.
+        assert_eq!(fetch_note_tags(&db, ID_C), vec![local_studie.clone()]);
+        // B (nur lokal, nicht im Backup) behält seine Zuordnung.
+        assert_eq!(fetch_note_tags(&db, ID_B), vec![local_studie.clone()]);
+    }
+
+    #[test]
+    fn replace_swaps_tags_completely() {
+        let db = test_db();
+        insert_local(&db, &make_note(ID_A, "A lokal", T1));
+        let local_tag = insert_tag(&db, "Studie");
+        link_note_tag(&db, ID_A, &local_tag);
+
+        let backup_tag = Uuid::new_v4().to_string();
+        let mut note_c = make_note(ID_C, "C aus Backup", T2);
+        note_c.tags = vec![backup_tag.clone()];
+        let backup = backup_bytes_with_tags(
+            vec![serde_json::to_value(&note_c).unwrap()],
+            serde_json::json!({}),
+            serde_json::json!([{"id": backup_tag, "name": "Neu"}]),
+        );
+        {
+            let mut conn = db.0.lock().unwrap();
+            let staged = parse_backup(&backup).unwrap();
+            let result = backup_import_commit_core(&mut conn, staged, "replace").unwrap();
+            assert_eq!(result.tags_restored, 1);
+        }
+        // Nur der Backup-Tag existiert; der lokale Tag ist weg.
+        assert_eq!(fetch_tags(&db), vec![(backup_tag.clone(), "Neu".to_string())]);
+        assert_eq!(fetch_note_tags(&db, ID_C), vec![backup_tag.clone()]);
+        assert!(fetch_note_tags(&db, ID_A).is_empty());
+    }
+
+    #[test]
+    fn old_backup_without_tags_leaves_tags_untouched() {
+        let db = test_db();
+        insert_local(&db, &make_note(ID_A, "A alt", T1));
+        let local_tag = insert_tag(&db, "Studie");
+        link_note_tag(&db, ID_A, &local_tag);
+
+        // Altes Backup ohne `tags`-Feld, aber mit neuerer Fassung von A.
+        let backup = backup_bytes(
+            vec![note_json(ID_A, "A aus Backup", &doc("A neu"), "Allgemein", "manual", T1, T3)],
+            serde_json::json!({}),
+        );
+        {
+            let mut conn = db.0.lock().unwrap();
+            let staged = parse_backup(&backup).unwrap();
+            assert!(staged.tags.is_none());
+            let result = backup_import_commit_core(&mut conn, staged, "merge").unwrap();
+            assert_eq!(result.updated, 1);
+            assert_eq!(result.tags_restored, 0);
+        }
+        // Tag blieb erhalten und die lokale Zuordnung der aktualisierten
+        // Notiz wurde nicht gelöscht.
+        assert_eq!(fetch_tags(&db), vec![(local_tag.clone(), "Studie".to_string())]);
+        assert_eq!(fetch_note_tags(&db, ID_A), vec![local_tag.clone()]);
+
+        // Ersetzen mit altem Backup: lokale Tags bleiben ebenfalls erhalten.
+        let db2 = test_db();
+        insert_local(&db2, &make_note(ID_B, "B lokal", T1));
+        let tag2 = insert_tag(&db2, "Vortrag");
+        link_note_tag(&db2, ID_B, &tag2);
+        let backup2 = backup_bytes(
+            vec![note_json(ID_C, "C neu", &doc("C"), "Allgemein", "manual", T1, T2)],
+            serde_json::json!({}),
+        );
+        {
+            let mut conn = db2.0.lock().unwrap();
+            let staged = parse_backup(&backup2).unwrap();
+            let result = backup_import_commit_core(&mut conn, staged, "replace").unwrap();
+            assert_eq!(result.tags_restored, 0);
+        }
+        assert_eq!(fetch_tags(&db2), vec![(tag2, "Vortrag".to_string())]);
+    }
+
+    #[test]
+    fn rejects_invalid_tags() {
+        let id_a = Uuid::new_v4().to_string();
+        let id_b = Uuid::new_v4().to_string();
+        // Doppelte Tag-Kennung.
+        let bytes = backup_bytes_with_tags(
+            vec![],
+            serde_json::json!({}),
+            serde_json::json!([
+                {"id": id_a, "name": "Eins"},
+                {"id": id_a, "name": "Zwei"},
+            ]),
+        );
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("doppelte Kennung"), "err: {err}");
+        // Doppelter Tag-Name (Falt-Form: Umlaut/Großraum egal).
+        let bytes = backup_bytes_with_tags(
+            vec![],
+            serde_json::json!({}),
+            serde_json::json!([
+                {"id": id_a, "name": "Studie"},
+                {"id": id_b, "name": "STÜDIE"},
+            ]),
+        );
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("Tag-Name"), "err: {err}");
+        // Leerer Tag-Name.
+        let bytes = backup_bytes_with_tags(
+            vec![],
+            serde_json::json!({}),
+            serde_json::json!([{"id": id_a, "name": "  "}]),
+        );
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("Name"), "err: {err}");
+        // Notiz verweist auf einen Tag, der nicht in der Liste steht.
+        let mut note = make_note(ID_A, "T", T1);
+        note.tags = vec![id_b.clone()];
+        let bytes = backup_bytes_with_tags(
+            vec![serde_json::to_value(&note).unwrap()],
+            serde_json::json!({}),
+            serde_json::json!([{"id": id_a, "name": "Vorhanden"}]),
+        );
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("unbekannter Tag-Verweis"), "err: {err}");
+        // Notizen ohne tags-Feld (altes Format) bleiben mit leerer Liste gültig.
+        let bytes = backup_bytes(
+            vec![note_json(ID_A, "T", &doc("x"), "Allgemein", "manual", T1, T1)],
+            serde_json::json!({}),
+        );
+        let staged = parse_backup(&bytes).unwrap();
+        assert!(staged.notes[0].tags.is_empty());
     }
 
     // ----- Vorschau --------------------------------------------------------

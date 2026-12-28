@@ -17,6 +17,7 @@ mod notes;
 mod references;
 mod settings;
 mod status;
+mod tags;
 
 use tauri::Manager;
 use thiserror::Error;
@@ -66,6 +67,12 @@ pub fn run() {
             notes::notes_update,
             notes::notes_delete,
             notes::notes_category_counts,
+            tags::tags_list,
+            tags::tags_create,
+            tags::tags_rename,
+            tags::tags_delete,
+            tags::notes_set_tags,
+            tags::notes_delete_by_tag,
             settings::settings_get,
             settings::settings_set,
             data::data_reset_all,

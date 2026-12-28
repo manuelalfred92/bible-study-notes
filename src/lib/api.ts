@@ -20,6 +20,12 @@ import {
 export type Category = "Allgemein" | "Arbeitsheft" | "Kongress";
 export type SourceKind = "manual" | "paste" | "workbook";
 
+/** Ein nutzerdefinierter Tag (spiegelt Rust `tags::Tag`). */
+export interface Tag {
+  id: string;
+  name: string;
+}
+
 export interface NoteSummary {
   id: string;
   title: string;
@@ -27,6 +33,8 @@ export interface NoteSummary {
   category: Category;
   createdAt: string;
   updatedAt: string;
+  /** Zugordnete Tags (Reihenfolge: Name). */
+  tags: Tag[];
 }
 
 export interface Note {
@@ -38,6 +46,8 @@ export interface Note {
   sourceKind: string;
   createdAt: string;
   updatedAt: string;
+  /** Zugordnete Tags (Reihenfolge: Name). */
+  tags: Tag[];
 }
 
 export interface NoteCreateInput {
@@ -45,6 +55,8 @@ export interface NoteCreateInput {
   bodyJson: unknown;
   category: Category;
   sourceKind?: SourceKind;
+  /** Optionale Tag-Namen; werden im selben Schritt angelegt/zugeordnet. */
+  tags?: string[];
 }
 
 export interface NoteUpdateInput {
@@ -101,10 +113,13 @@ export function settingsSet(
 export function notesList(params: {
   category?: Category | null;
   query?: string | null;
+  /** Optional: nur Notizen mit diesem Tag (Name). */
+  tag?: string | null;
 }): Promise<NoteSummary[]> {
   return invoke("notes_list", {
     category: params.category ?? null,
     query: params.query ?? null,
+    tag: params.tag ?? null,
   });
 }
 
@@ -122,6 +137,38 @@ export function notesUpdate(id: string, input: NoteUpdateInput): Promise<Note> {
 
 export function notesDelete(id: string): Promise<void> {
   return invoke("notes_delete", { id });
+}
+
+// ----- Tags (Spiegelung der Rust-Befehle aus tags.rs) ----------------------
+
+/** Alle Tags der Datenbank (Reihenfolge: Name). */
+export function tagsList(): Promise<Tag[]> {
+  return invoke("tags_list");
+}
+
+/** Legt einen Tag an; liefert den neuen Tag. */
+export function tagsCreate(name: string): Promise<Tag> {
+  return invoke("tags_create", { name });
+}
+
+/** Benennt einen Tag um; ID und Zuordnungen bleiben. */
+export function tagsRename(id: string, name: string): Promise<Tag> {
+  return invoke("tags_rename", { id, name });
+}
+
+/** Löscht einen Tag und entfernt ihn von allen Notizen. */
+export function tagsDelete(id: string): Promise<void> {
+  return invoke("tags_delete", { id });
+}
+
+/** Setzt die Tags einer Notiz (ersetzt bestehende Zuordnungen). */
+export function notesSetTags(noteId: string, tagIds: string[]): Promise<Tag[]> {
+  return invoke("notes_set_tags", { noteId, tagIds });
+}
+
+/** Löscht alle Notizen mit einem Tag; liefert die Anzahl gelöschter Notizen. */
+export function notesDeleteByTag(tagId: string): Promise<number> {
+  return invoke("notes_delete_by_tag", { tagId });
 }
 
 /** Notiz-Zähler pro Kategorie für die Filter-Chips (Task 6.2). */

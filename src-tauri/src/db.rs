@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use rusqlite::Connection;
 
 /// Aktueller Schema-Stand; neue Migrationen erhöhen die Zahl um 1.
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS notes (
@@ -52,6 +52,26 @@ CREATE TABLE IF NOT EXISTS reading_state (
     verse INTEGER,
     updated_at TEXT
 );
+"#;
+
+/// v3: eigene Tags der Nutzerin (Spec: notes — User-defined tags).
+/// `name_fold` macht die Eindeutigkeit unabhängig von Groß-/Kleinschreibung
+/// und Umlauten (gespeichert wird der Name wie eingegeben); `note_tags` ist
+/// die Zuordnungstabelle mit Kaskade in beide Richtungen.
+const SCHEMA_V3: &str = r#"
+CREATE TABLE IF NOT EXISTS tags (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    name_fold TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tags_name_fold ON tags(name_fold);
+CREATE TABLE IF NOT EXISTS note_tags (
+    note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (note_id, tag_id)
+);
+CREATE INDEX IF NOT EXISTS idx_note_tags_tag ON note_tags(tag_id);
 "#;
 
 pub struct Db(pub Mutex<Connection>);
@@ -116,6 +136,14 @@ pub fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
         tx.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), [])?;
         tx.commit()?;
     }
+    if version < 3 {
+        // v3: Tags (eigene Schlagworte der Nutzerin) + Zuordnungstabelle.
+        // Rein additiv: bestehende Notizen und Einstellungen bleiben unangetastet.
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V3)?;
+        tx.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), [])?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -140,6 +168,8 @@ mod tests {
             "bible_meta",
             "bible_verses",
             "reading_state",
+            "tags",
+            "note_tags",
         ] {
             let count: i64 = conn
                 .query_row(
@@ -231,5 +261,54 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn migration_v3_adds_tags_tables_and_keeps_notes() {
+        let path = temp_db_path("v3-tags");
+        let _ = std::fs::remove_file(&path);
+        {
+            // Altbestand simulieren: v1-Schema plus title_fold (entspricht v2).
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1).unwrap();
+            conn.execute(
+                "ALTER TABLE notes ADD COLUMN title_fold TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.execute(
+                "INSERT INTO notes (id, title, body_json, body_text, body_text_fold, category, source_kind, created_at, updated_at)
+                 VALUES ('keep1', 'Bestand', '{}', 'x', 'x', 'Allgemein', 'manual', 't', 't')",
+                [],
+            )
+            .unwrap();
+        }
+        {
+            let db = Db::open(&path).unwrap();
+            let conn = db.0.lock().unwrap();
+            // Bestandsnotiz bleibt erhalten, die neuen Tabellen existieren.
+            let title: String = conn
+                .query_row("SELECT title FROM notes WHERE id='keep1'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(title, "Bestand");
+            for table in ["tags", "note_tags"] {
+                let count: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                        params![table],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(count, 1, "Tabelle {table} fehlt");
+            }
+            let version: i32 = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+        }
+        let _ = std::fs::remove_file(&path);
     }
 }
