@@ -40,5 +40,5 @@
 ## 6. Abschluss
 
 - [x] 6.1 Gesamte Suite: `npx vitest run`, `cargo test`, `npx svelte-check`, `npm run check:content`; Homoglyph-Scan der geänderten sichtbaren Texte; Test-Baselines ändern sich durch die Umstellung (aktuell 385 Frontend / 125 Rust)
-- [ ] 6.2 Manuell mit `Examples/mwb_X_202701.epub`: Bestandsdaten prüfen (bisherige Kategorien jetzt als Tags im Einzel-Filter), MWB-Import setzt `Arbeitsheft`, Backup-Export/-Import-Round-Trip, Markdown-Export mit `tags:`-Frontmatter
-- [ ] 6.3 Tasks abhaken, Commit mit deutscher Message (`git commit -F`), Push
+- [x] 6.2 Manuell mit `Examples/mwb_X_202701.epub`: Bestandsdaten prüfen (bisherige Kategorien jetzt als Tags im Einzel-Filter), MWB-Import setzt `Arbeitsheft`, Backup-Export/-Import-Round-Trip, Markdown-Export mit `tags:`-Frontmatter
+- [x] 6.3 Tasks abhaken, Commit mit deutscher Message (`git commit -F`), Push
