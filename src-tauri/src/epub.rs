@@ -686,14 +686,12 @@ fn flatten_verses(books_map: &NwtBooks) -> Vec<(u8, u16, u16, String)> {
 // Zwei-Phasen-Staging (Vorschau → Commit), Task 10.2
 // ---------------------------------------------------------------------------
 
+/// Zwischenablage des NWT-Imports: nur was der Commit braucht (Verse und
+/// Verse-Zählung für die Bestätigungsmeldung). Metadaten für die Vorschau
+/// stehen unabhängig in `NwtPreview`.
 struct NwtStaged {
     verses: Vec<(u8, u16, u16, String)>,
-    book_count: usize,
-    chapter_count: usize,
     verse_count: usize,
-    title: Option<String>,
-    language: Option<String>,
-    year: Option<String>,
 }
 
 struct StagedWeek {
@@ -809,12 +807,7 @@ pub(crate) fn nwt_preview_core(
     let year = structure.date.as_deref().and_then(extract_year);
     let id = stage_put(Staged::Nwt(NwtStaged {
         verses,
-        book_count,
-        chapter_count,
         verse_count,
-        title: structure.title.clone(),
-        language: structure.language.clone(),
-        year: year.clone(),
     }))?;
     Ok(NwtPreview {
         preview_id: id,
