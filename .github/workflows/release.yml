@@ -30,6 +30,18 @@ jobs:
       - name: Code auschecken
         uses: actions/checkout@v4
 
+      - name: Signier-Secrets prüfen
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ] || [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+            echo "Signier-Secrets fehlen (TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD)." >&2
+            echo "Bitte in den Repository-Secrets hinterlegen — Anleitung: docs/RELEASE.md." >&2
+            exit 1
+          fi
+          echo "Beide Signier-Secrets sind gesetzt."
+
       - name: Node einrichten
         uses: actions/setup-node@v4
         with:
