@@ -7,6 +7,21 @@ Persönliche, offline-first Notizen-App für das Bibelstudium (Linux, AppImage).
 > ihnen weder geprüft noch gebilligt. Keine offiziellen Logos oder Markenzeichen
 > werden als App-Identität verwendet.
 
+## Download (Linux)
+
+**[⬇️ Neueste Version herunterladen (GitHub-Release)](https://github.com/trstnjmn/bible-study-notes/releases/latest)**
+
+Unter *Assets* die Datei `Bible.Study.Notes_<Version>_amd64.AppImage`
+herunterladen, dann ausführbar machen — im Terminal:
+
+```bash
+chmod +x "Bible.Study.Notes_<Version>_amd64.AppImage"
+./"Bible.Study.Notes_<Version>_amd64.AppImage"
+```
+
+Alternativ per Rechtsklick → *Eigenschaften* → *Berechtigungen* →
+„Ausführen als Programm zulassen" und per Doppelklick starten.
+
 ## Was ist das?
 
 Eine selbst genutzte Notizen-App für Bibelstudium (Linux, AppImage):
