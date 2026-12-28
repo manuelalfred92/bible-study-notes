@@ -328,6 +328,40 @@ pub fn settings_object(conn: &rusqlite::Connection) -> Result<Value, AppError> {
     Ok(Value::Object(out))
 }
 
+/// Übernimmt Werte aus einem Backup (Ersetzen-Import): bekannte Schlüssel
+/// werden validiert und geschrieben, unbekannte oder ungültige Werte
+/// übersprungen (Default bleibt gelten — wie bei beschädigten Werten).
+/// Gibt die Anzahl tatsächlich übernommener Einstellungen zurück.
+pub fn restore_from_backup(
+    conn: &rusqlite::Connection,
+    map: &Map<String, Value>,
+) -> Result<usize, AppError> {
+    let reg = registry();
+    let mut restored = 0usize;
+    for (key, value) in map {
+        let Some(spec) = reg.get(key.as_str()) else {
+            continue; // Unbekannter Schlüssel: nichts erraten.
+        };
+        let raw = match value {
+            Value::String(s) => s.clone(),
+            Value::Bool(b) => b.to_string(),
+            Value::Number(n) => n.to_string(),
+            Value::Null => "null".to_string(),
+            other => other.to_string(),
+        };
+        let Ok(normalized) = (spec.validate)(&raw) else {
+            continue; // Ungültiger Wert: lokalen Wert/Default behalten.
+        };
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, normalized],
+        )?;
+        restored += 1;
+    }
+    Ok(restored)
+}
+
 #[tauri::command]
 pub fn settings_get(db: tauri::State<Db>) -> Result<Value, AppError> {
     let conn = db.0.lock().map_err(|_| AppError::Locked)?;

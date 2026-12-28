@@ -125,7 +125,8 @@ pub(crate) fn now_rfc3339() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn validate_title(title: &str) -> Result<String, AppError> {
+/// Titel-Prüfung; auch für Backup-Import-Zeilen genutzt (backup.rs).
+pub(crate) fn validate_title(title: &str) -> Result<String, AppError> {
     let trimmed = title.trim();
     if trimmed.is_empty() {
         return Err(AppError::InvalidInput(

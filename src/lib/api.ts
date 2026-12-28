@@ -462,3 +462,84 @@ export async function mwbImportCommit(
     weeks: weeks.map((w) => ({ week_id: w.weekId, title: w.title })),
   });
 }
+
+// ---------------------------------------------------------------------------
+// Daten-Transfer: .bnotes-Sicherung und Markdown-Export (Task-Gruppe 11,
+// OpenSpec data-transfer)
+// ---------------------------------------------------------------------------
+
+/** Ergebnis des Sicherungs-Exports (spiegelt Rust `BackupExportResult`). */
+export interface BackupExportResult {
+  noteCount: number;
+  path: string;
+}
+
+/** Vorschau des Backup-Imports (spiegelt Rust `BackupImportPreview`).
+ *
+ * Rust liest und validiert die Datei selbst (`path`) und zählt gegen den
+ * lokalen Stand — geschrieben wird erst bei `backupImportCommit`.
+ */
+export interface BackupImportPreview {
+  previewId: string;
+  /** Notizen im Backup. */
+  noteCount: number;
+  /** davon: unbekannte Kennungen (werden eingefügt). */
+  newCount: number;
+  /** davon: bekannte Kennungen. */
+  existingCount: number;
+  /** davon:-existing-Notizen mit neuerer Bearbeitung im Backup. */
+  newerCount: number;
+  appVersion: string;
+  exportedAt: string | null;
+}
+
+/** Ergebnis des Backup-Commits (spiegelt Rust `BackupCommitResult`). */
+export interface BackupCommitResult {
+  inserted: number;
+  updated: number;
+  /** Beim Ersetzen übernommene Einstellungen; Zusammenführen: 0. */
+  settingsRestored: number;
+}
+
+/** Ergebnis des Markdown-Exports (spiegelt Rust `MarkdownExportResult`). */
+export interface MarkdownExportResult {
+  fileCount: number;
+  dir: string;
+}
+
+const DESKTOP_ONLY_BACKUP =
+  "Sichern und Wiederherstellen ist nur in der Desktop-App verfügbar.";
+const DESKTOP_ONLY_MARKDOWN =
+  "Der Markdown-Export ist nur in der Desktop-App verfügbar.";
+
+/** Exportiert alle Notizen und Einstellungen als `.bnotes`-ZIP. */
+export async function backupExport(path: string): Promise<BackupExportResult> {
+  if (!(await isTauri())) throw new Error(DESKTOP_ONLY_BACKUP);
+  return invoke("backup_export", { path });
+}
+
+/** Parst und validiert die gewählte `.bnotes`-Datei (ohne Schreibvorgänge). */
+export async function backupImportPreview(
+  path: string,
+): Promise<BackupImportPreview> {
+  if (!(await isTauri())) throw new Error(DESKTOP_ONLY_BACKUP);
+  return invoke("backup_import_preview", { path });
+}
+
+/** Committet das vorbereitetes Backup: „merge" oder „replace" (Transaktion). */
+export async function backupImportCommit(
+  previewId: string,
+  mode: "merge" | "replace",
+): Promise<BackupCommitResult> {
+  if (!(await isTauri())) throw new Error(DESKTOP_ONLY_BACKUP);
+  return invoke("backup_import_commit", { previewId, mode });
+}
+
+/** Exportiert eine oder alle Notizen als Markdown-Dateien in `dir`. */
+export async function markdownExport(
+  dir: string,
+  noteId?: string | null,
+): Promise<MarkdownExportResult> {
+  if (!(await isTauri())) throw new Error(DESKTOP_ONLY_MARKDOWN);
+  return invoke("markdown_export", { dir, noteId: noteId ?? null });
+}

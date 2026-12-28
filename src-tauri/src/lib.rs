@@ -5,6 +5,7 @@
 //! optionalen GitHub-Update-Check und dem Browser-Übergabe-Link-out der
 //! externen Suche. Keine gebündelten JW-Inhalte.
 
+mod backup;
 mod books;
 mod bible;
 mod data;
@@ -82,6 +83,10 @@ pub fn run() {
             epub::nwt_import_commit,
             epub::mwb_import_preview,
             epub::mwb_import_commit,
+            backup::backup_export,
+            backup::backup_import_preview,
+            backup::backup_import_commit,
+            backup::markdown_export,
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der App");

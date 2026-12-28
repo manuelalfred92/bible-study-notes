@@ -39,6 +39,29 @@ import { resetAppStatus } from "../lib/status.svelte";
 import { watchLayout } from "../lib/layout.svelte";
 import { setUpdatesAdapter } from "../lib/updates";
 import { APP_VERSION } from "../lib/version";
+import { save as dialogSave } from "@tauri-apps/plugin-dialog";
+import { backupExport } from "../lib/api";
+import { resetBackupFlow } from "../lib/backupFlow.svelte";
+
+// Task 11: Backup-Flüsse auf Integrationshöhe prüfen — Dateidialog und
+// Sicherungs-Befehl simulieren (Detailtests: DataSettings.test.ts).
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn(async () => null),
+  save: vi.fn(async () => null),
+}));
+vi.mock("../lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/api")>();
+  return {
+    ...actual,
+    backupExport: vi.fn(),
+    backupImportPreview: vi.fn(),
+    backupImportCommit: vi.fn(),
+    markdownExport: vi.fn(),
+  };
+});
+
+const mockedSave = vi.mocked(dialogSave);
+const backupExportMock = vi.mocked(backupExport);
 
 /** Setzt die Viewport-Breite und stößt ein Resize-Anlassung aus. */
 function setViewport(width: number): void {
@@ -103,6 +126,11 @@ beforeEach(async () => {
   await initSettings();
   resetAppStatus();
   setUpdatesAdapter(null);
+  // Backup-Dialog/-Befehle zurücksetzen (Task 11).
+  resetBackupFlow();
+  mockedSave.mockReset();
+  mockedSave.mockResolvedValue(null);
+  backupExportMock.mockReset();
 });
 
 afterEach(() => {
@@ -472,12 +500,18 @@ describe("Daten & Datenschutz (Task 5.5)", () => {
     expect(screen.getByTestId("delete-done").textContent).toContain("neu importiert");
   });
 
-  it("Export-Aktionen verweisen vorerst auf das Backup-Aufgabenpaket", async () => {
+  it("der Backup-Export-Knopf startet den Sicherungs-Export", async () => {
     setViewport(1440);
+    mockedSave.mockResolvedValue("/tmp/Notizen-Sicherung.bnotes");
+    backupExportMock.mockResolvedValue({
+      noteCount: 2,
+      path: "/tmp/Notizen-Sicherung.bnotes",
+    });
     render(SettingsSection);
     await fireEvent.click(screen.getByTestId("side-daten"));
     await fireEvent.click(screen.getByTestId("backup-export"));
-    expect(screen.getByTestId("data-action-message").textContent).toContain("Backup");
+    const message = await screen.findByTestId("data-action-message");
+    expect(message.textContent).toContain("2 Notizen");
   });
 });
 

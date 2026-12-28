@@ -11,6 +11,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import NoteEditorPane from "./NoteEditorPane.svelte";
+import { open } from "@tauri-apps/plugin-dialog";
+import { markdownExport } from "../lib/api";
+import { resetBackupFlow } from "../lib/backupFlow.svelte";
 import {
   backend,
   cancelAutosave,
@@ -37,14 +40,20 @@ function appStatusSetHasBible(v: boolean): void {
 
 // Task 7.x: Im Test gilt die NWT als importiert — mit synthetischem
 // Versentext (keine echten Publications-Inhalte, Spec-Regel).
+// Task 11.5: Markdown-Export-Befehl simulieren; Dateidialog wählen.
 vi.mock("../lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/api")>();
   return {
     ...actual,
     bibleChapterVerseCount: vi.fn(async () => 12),
     bibleVerseText: vi.fn(async () => "Synthetischer Versentext."),
+    markdownExport: vi.fn(),
   };
 });
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn(async () => null),
+  save: vi.fn(async () => null),
+}));
 
 async function seedNote(title: string, body: string): Promise<string> {
   const note = await backend.createNote({
@@ -64,6 +73,9 @@ async function waitForBodyText(text: string): Promise<void> {
   });
 }
 
+const mockedOpen = vi.mocked(open);
+const markdownMock = vi.mocked(markdownExport);
+
 beforeEach(async () => {
   setActiveArea("notizen");
   setActiveCategory(null);
@@ -75,6 +87,7 @@ beforeEach(async () => {
   await backend.resetAll();
   resetSettings();
   resetAppStatus();
+  resetBackupFlow();
   localStorage.clear();
   await initSettings();
   // Lese-Store zurücksetzen (modul-globaler Zustand, Task 8.x).
@@ -84,6 +97,10 @@ beforeEach(async () => {
   reading.noteRefs = [];
   reading.noteRefIndex = -1;
   reading.source = "note";
+  // Dialog- und Export-Mocks zurücksetzen (Task 11.5).
+  mockedOpen.mockReset();
+  mockedOpen.mockResolvedValue(null);
+  markdownMock.mockReset();
 });
 
 afterEach(() => {
@@ -455,5 +472,66 @@ describe("Statuszeile und Referenz-Aktivierung (Task 8.x)", () => {
     });
     expect(reading.reference).toMatchObject({ book: 19, chapter: 119, from: 105, to: 105 });
     expect(reading.noteRefIndex).toBe(1);
+  });
+});
+
+describe("Markdown-Export der einzelnen Notiz (11.5)", () => {
+  it("exportiert die gewählte Notiz in das gewählte Verzeichnis", async () => {
+    const id = await seedNote("Export-test", "Inhalt der Notiz.");
+    selectNote(id);
+    markdownMock.mockResolvedValue({ fileCount: 1, dir: "/tmp/md" });
+    render(NoteEditorPane);
+    await waitForBodyText("Inhalt der Notiz.");
+    mockedOpen.mockResolvedValue("/tmp/md");
+
+    await fireEvent.click(screen.getByTestId("editor-markdown-export"));
+    expect(mockedOpen).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: true }),
+    );
+    expect(markdownMock).toHaveBeenCalledWith("/tmp/md", id);
+
+    const message = await screen.findByTestId("editor-export-message");
+    expect(message.textContent).toContain("1 Markdown-Datei");
+  });
+
+  it("sichert zuerst ungespeicherte Entwurfsänderungen", async () => {
+    const id = await seedNote("Alt-Titel", "Inhalt.");
+    selectNote(id);
+    markdownMock.mockResolvedValue({ fileCount: 1, dir: "/tmp/md" });
+    mockedOpen.mockResolvedValue("/tmp/md");
+    render(NoteEditorPane);
+    await waitForBodyText("Inhalt.");
+
+    // Titel ändern (Entwurf wird damit „dirty", aber nicht gespeichert).
+    const title = screen.getByTestId("editor-title") as HTMLInputElement;
+    title.value = "Neu-Titel";
+    await fireEvent.input(title);
+    expect(drafts[id]?.dirty).toBe(true);
+
+    await fireEvent.click(screen.getByTestId("editor-markdown-export"));
+    // Export läuft über mehrere Asynchron-Schritte (Speichern → Dialog →
+    // Befehl); auf die Meldung warten, dann prüfen.
+    const message = await screen.findByTestId("editor-export-message");
+    expect(message.textContent).toContain("1 Markdown-Datei");
+    expect(markdownMock).toHaveBeenCalledWith("/tmp/md", id);
+    // Der gespeicherte Stand enthält den neuen Titel.
+    const stored = notes.find((n) => n.id === id);
+    expect(stored?.title).toBe("Neu-Titel");
+  });
+
+  it("Fehler beim Export erscheinen als Fehlermeldung", async () => {
+    const id = await seedNote("Fehler-Export", "Inhalt.");
+    selectNote(id);
+    markdownMock.mockRejectedValue("Das Zielverzeichnis wurde nicht gefunden.");
+    mockedOpen.mockResolvedValue("/tmp/verwehrt");
+    render(NoteEditorPane);
+    await waitForBodyText("Inhalt.");
+
+    await fireEvent.click(screen.getByTestId("editor-markdown-export"));
+    const message = await screen.findByTestId("editor-export-message");
+    expect(message.textContent).toContain(
+      "Das Zielverzeichnis wurde nicht gefunden.",
+    );
+    expect(message.getAttribute("role")).toBe("alert");
   });
 });

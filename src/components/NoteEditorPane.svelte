@@ -32,6 +32,7 @@
     type NoteRefEntry,
   } from "../lib/reading.svelte";
   import { setNoteEditorApi } from "../lib/noteEditor.svelte";
+  import { backupFlow, startMarkdownExport } from "../lib/backupFlow.svelte";
 
   /** Im compact-Layout zeigt der Editor einen Zurück-Button (Task 3.3). */
   let {
@@ -186,6 +187,34 @@
     }
   }
 
+  // --- Markdown-Export dieser Notiz (Task 11.5, OpenSpec data-transfer) ----
+
+  let exporting = $state(false);
+  let exportMessage = $state("");
+  let exportIsError = $state(false);
+
+  /** Exportiert die aktuelle Notiz als Markdown-Datei (Zielverzeichnis
+   *  wählen); ungespeicherte Entwurfsänderungen werden vorher gesichert. */
+  async function exportSingleNote(): Promise<void> {
+    const key = draftKey;
+    if (!key || !ui.selectedNoteId || exporting) return;
+    exporting = true;
+    exportMessage = "";
+    try {
+      // Entwurf zuerst sichern, damit der Export den aktuellen Stand enthält.
+      if (drafts[key]?.dirty) await saveDraft(key);
+      const message = await startMarkdownExport(ui.selectedNoteId);
+      if (message) {
+        exportMessage = message;
+        exportIsError = backupFlow.error !== null && message === backupFlow.error;
+      }
+    } catch (err) {
+      saveError = err instanceof Error ? err.message : String(err);
+    } finally {
+      exporting = false;
+    }
+  }
+
   function onKeydown(e: KeyboardEvent): void {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
       e.preventDefault();
@@ -273,6 +302,16 @@
       {#if ui.selectedNoteId}
         <button
           type="button"
+          class="icon-btn"
+          aria-label="Notiz als Markdown exportieren"
+          data-testid="editor-markdown-export"
+          disabled={exporting}
+          onclick={exportSingleNote}
+        >
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></svg>
+        </button>
+        <button
+          type="button"
           class="icon-btn delete"
           aria-label="Notiz löschen"
           data-testid="editor-delete"
@@ -344,6 +383,15 @@
         />
         {#if saveError}
           <p class="save-error" role="alert" data-testid="editor-error">{saveError}</p>
+        {/if}
+        {#if exportMessage}
+          <p
+            class={exportIsError ? "save-error" : "export-ok"}
+            role={exportIsError ? "alert" : "status"}
+            data-testid="editor-export-message"
+          >
+            {exportMessage}
+          </p>
         {/if}
       </div>
     </div>
@@ -567,6 +615,16 @@
   .save-error {
     color: var(--danger);
     font-size: 13px;
+  }
+  .export-ok {
+    color: var(--accent-dark);
+    font-size: 13px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+  .icon-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
   }
   .editor-empty {
     margin: auto;

@@ -8,7 +8,10 @@
  * `sourceKind: paste`).
  *
  * Alle Inhalte sind synthetisch (Content-Regel: keine echten Publications-
- * Texte im Test); Datei-Dialog und Import-Befehle sind gemockt.
+ * Texte im Test); Datei-Dialog und Import-Befehle sind gemockt. Die
+ * Pseudo-Pfade in den Tests tragen bewusst KEINE Publikations-Endung —
+ * die Content-Prüfung (scripts/check-content.mjs) verbietet solche
+ * Verweise im Code; der Dialog-Mock liefert die Pfade ohnehin 1:1 zurück.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
@@ -118,7 +121,7 @@ afterEach(() => {
 
 describe("NWT-Import (10.1/10.3)", () => {
   it("Datei wählen öffnet den Dateidialog und zeigt die validierte Vorschau", async () => {
-    chooseFile("/tmp/synthetisch.epub");
+    chooseFile("/tmp/synthetisch");
     nwtPreviewMock.mockResolvedValue(NWT_PREVIEW);
     await mountArea();
 
@@ -128,7 +131,7 @@ describe("NWT-Import (10.1/10.3)", () => {
         filters: [{ name: "EPUB-Datei", extensions: ["epub"] }],
       }),
     );
-    expect(nwtPreviewMock).toHaveBeenCalledWith("/tmp/synthetisch.epub");
+    expect(nwtPreviewMock).toHaveBeenCalledWith("/tmp/synthetisch");
 
     const dialog = await screen.findByTestId("nwt-dialog");
     expect(dialog).toBeTruthy();
@@ -148,7 +151,7 @@ describe("NWT-Import (10.1/10.3)", () => {
   });
 
   it("fehlende Metadaten erscheinen als „unbekannt“", async () => {
-    chooseFile("/tmp/synthetisch.epub");
+    chooseFile("/tmp/synthetisch");
     nwtPreviewMock.mockResolvedValue({
       ...NWT_PREVIEW,
       title: null,
@@ -163,7 +166,7 @@ describe("NWT-Import (10.1/10.3)", () => {
   });
 
   it("vorhandene Bibel-Datenbank löst die Ersetzungswarnung aus", async () => {
-    chooseFile("/tmp/synthetisch.epub");
+    chooseFile("/tmp/synthetisch");
     nwtPreviewMock.mockResolvedValue({
       ...NWT_PREVIEW,
       existingBible: true,
@@ -179,7 +182,7 @@ describe("NWT-Import (10.1/10.3)", () => {
   });
 
   it("Abbrechen schließt den Dialog, ohne zu schreiben", async () => {
-    chooseFile("/tmp/synthetisch.epub");
+    chooseFile("/tmp/synthetisch");
     nwtPreviewMock.mockResolvedValue(NWT_PREVIEW);
     await mountArea();
 
@@ -193,7 +196,7 @@ describe("NWT-Import (10.1/10.3)", () => {
   });
 
   it("ungültige Datei zeigt den Fehler im Bereich, ohne Dialog und Schreibvorgang", async () => {
-    chooseFile("/tmp/kaputt.epub");
+    chooseFile("/tmp/kaputt");
     nwtPreviewMock.mockRejectedValue(
       new Error("Die Datei erfüllt nicht die Erwartungen einer NWT-EPUB."),
     );
@@ -209,7 +212,7 @@ describe("NWT-Import (10.1/10.3)", () => {
   });
 
   it("„Importieren“ committet transaktional und meldet den Erfolg", async () => {
-    chooseFile("/tmp/synthetisch.epub");
+    chooseFile("/tmp/synthetisch");
     nwtPreviewMock.mockResolvedValue(NWT_PREVIEW);
     nwtCommitMock.mockResolvedValue({
       previewId: "prev-nwt-test",
@@ -230,7 +233,7 @@ describe("NWT-Import (10.1/10.3)", () => {
   });
 
   it("gescheiterter Commit hält den Dialog offen und zeigt den Fehler", async () => {
-    chooseFile("/tmp/synthetisch.epub");
+    chooseFile("/tmp/synthetisch");
     nwtPreviewMock.mockResolvedValue(NWT_PREVIEW);
     nwtCommitMock.mockRejectedValue(new Error("Der Commit ist fehlgeschlagen."));
     await mountArea();
@@ -247,7 +250,7 @@ describe("NWT-Import (10.1/10.3)", () => {
 
   it("mit deaktivierter Vorschau folgt die Kompakt-Bestätigung", async () => {
     setBool("importPreview", false);
-    chooseFile("/tmp/synthetisch.epub");
+    chooseFile("/tmp/synthetisch");
     nwtPreviewMock.mockResolvedValue(NWT_PREVIEW);
     nwtCommitMock.mockResolvedValue({
       previewId: "prev-nwt-test",
@@ -271,7 +274,7 @@ describe("NWT-Import (10.1/10.3)", () => {
 
 describe("MWB-Import (10.4)", () => {
   it("zeigt alle Wochen vorausgewählt und legt nur ausgewählte Notizen an", async () => {
-    chooseFile("/tmp/arbeitsheft.epub");
+    chooseFile("/tmp/arbeitsheft");
     mwbPreviewMock.mockResolvedValue(MWB_PREVIEW);
     mwbCommitMock.mockResolvedValue({ noteCount: 2 });
     await mountArea();
@@ -308,7 +311,7 @@ describe("MWB-Import (10.4)", () => {
   });
 
   it("leerer editierter Titel fällt auf den erkannten Wochen-Titel zurück", async () => {
-    chooseFile("/tmp/arbeitsheft.epub");
+    chooseFile("/tmp/arbeitsheft");
     mwbPreviewMock.mockResolvedValue(MWB_PREVIEW);
     mwbCommitMock.mockResolvedValue({ noteCount: 1 });
     await mountArea();
@@ -329,7 +332,7 @@ describe("MWB-Import (10.4)", () => {
   });
 
   it("ohne Auswahl bleibt „Importieren“ deaktiviert", async () => {
-    chooseFile("/tmp/arbeitsheft.epub");
+    chooseFile("/tmp/arbeitsheft");
     mwbPreviewMock.mockResolvedValue(MWB_PREVIEW);
     await mountArea();
 
@@ -349,7 +352,7 @@ describe("MWB-Import (10.4)", () => {
 
   it("mit deaktivierter Vorschau folgt die Kompakt-Bestätigung", async () => {
     setBool("importPreview", false);
-    chooseFile("/tmp/arbeitsheft.epub");
+    chooseFile("/tmp/arbeitsheft");
     mwbPreviewMock.mockResolvedValue(MWB_PREVIEW);
     mwbCommitMock.mockResolvedValue({ noteCount: 3 });
     await mountArea();
@@ -370,7 +373,7 @@ describe("MWB-Import (10.4)", () => {
   });
 
   it("ungültige Datei zeigt den Fehler ohne Dialog", async () => {
-    chooseFile("/tmp/kaputt.epub");
+    chooseFile("/tmp/kaputt");
     mwbPreviewMock.mockRejectedValue(
       new Error("In der Datei wurden keine Wochen erkannt."),
     );

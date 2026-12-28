@@ -8,17 +8,32 @@
   } from "../lib/state.svelte";
   import { resetSettings } from "../lib/settings.svelte";
   import { appStatus, refreshAppStatus, resetAppStatus } from "../lib/status.svelte";
+  import {
+    backupFlow,
+    startBackupExport,
+    startBackupImport,
+    startMarkdownExport,
+    askReplaceBackup,
+    cancelReplaceBackup,
+    cancelBackupImport,
+    confirmMergeBackup,
+    confirmReplaceBackup,
+    dismissBackupMessages,
+    resetBackupFlow,
+    formatCount,
+  } from "../lib/backupFlow.svelte";
 
   /**
-   * Gruppe „Daten & Datenschutz“ (Task 5.5): Speicherstand, Backup-/
-   * Export-Aktionen (Flüsse folgen mit Aufgabenpaket 7), Privacy-Zusammen-
-   * fassung und das Löschen aller lokalen Daten mit Bestätigung.
+   * Gruppe „Daten & Datenschutz“ (Task 5.5/11, OpenSpec data-transfer):
+   * Speicherstand, `.bnotes`-Sicherung (Export, Import mit Validierungs-
+   * Zusammenfassung und Zusammenführen/Ersetzen), Markdown-Export,
+   * Privacy-Zusammenfassung und das Löschen aller lokalen Daten mit
+   * Bestätigung. Alle Flüsse laufen über backupFlow (Dialoge + Commit).
    */
 
   let confirming = $state(false);
   let deleting = $state(false);
   let doneMessage = $state("");
-  let actionMessage = $state("");
 
   // Speicherstand frisch halten (Notizen können sich seit dem App-Start
   // geändert haben; ein Abruffehler behält den letzten bekannten Stand).
@@ -26,9 +41,18 @@
     void refreshAppStatus();
   });
 
-  function laterAction(): void {
-    actionMessage =
-      "Diese Aktion folgt mit dem Aufgabenpaket „Backup & Export“ (7). Bis dahin bleiben alle Daten lokal.";
+  /** Datum der Sicherung/ des Exports in deutscher Form (oder „—“). */
+  function formatDate(iso: string | null): string {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "—";
+    return d.toLocaleString("de-DE", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
   }
 
   async function confirmDeleteAll(): Promise<void> {
@@ -39,6 +63,7 @@
       resetSettings();
       resetAppStatus();
       clearAllDrafts();
+      resetBackupFlow();
       selectNote(null);
       setIsNewNote(false);
       await refreshNotes();
@@ -91,9 +116,15 @@
     <div class="set-row" data-testid="setting-row-backupExport">
       <div class="set-row-main">
         <div class="set-row-title">Backup exportieren (.bnotes)</div>
-        <div class="set-row-desc">Sichert Notizen als .bnotes; ohne Bibel-Datenbank und Original-EPUBs.</div>
+        <div class="set-row-desc">Sichert Notizen als .bnotes; ohne Bibel-Datenbank und Original-EPUBs. Backups können persönliche Auszüge enthalten — gebe sie nicht weiter.</div>
       </div>
-      <button type="button" class="btn btn-outline btn-sm" data-testid="backup-export" onclick={laterAction}>
+      <button
+        type="button"
+        class="btn btn-outline btn-sm"
+        data-testid="backup-export"
+        disabled={backupFlow.busy}
+        onclick={startBackupExport}
+      >
         Exportieren
       </button>
     </div>
@@ -101,26 +132,89 @@
     <div class="set-row" data-testid="setting-row-backupImport">
       <div class="set-row-main">
         <div class="set-row-title">Backup importieren</div>
-        <div class="set-row-desc">Stellt Notizen aus einer .bnotes-Datei wieder her.</div>
+        <div class="set-row-desc">Stellt Notizen aus einer .bnotes-Datei wieder her. Die Datei wird zuerst geprüft — vorhandene Daten bleiben bis zu deiner Entscheidung unverändert.</div>
       </div>
-      <button type="button" class="btn btn-outline btn-sm" data-testid="backup-import" onclick={laterAction}>
+      <button
+        type="button"
+        class="btn btn-outline btn-sm"
+        data-testid="backup-import"
+        disabled={backupFlow.busy}
+        onclick={startBackupImport}
+      >
         Importieren
       </button>
     </div>
 
+    {#if backupFlow.stage === "summary" && backupFlow.preview}
+      <div class="confirm-panel" data-testid="backup-summary" role="group" aria-label="Backup-Zusammenfassung">
+        <div class="confirm-title">Backup geprüft — {formatCount(backupFlow.preview.noteCount)} {backupFlow.preview.noteCount === 1 ? "Notiz" : "Notizen"} enthalten</div>
+        <ul class="confirm-list" data-testid="backup-summary-counts">
+          <li data-testid="backup-count-new">{formatCount(backupFlow.preview.newCount)} neu — werden ergänzt</li>
+          <li data-testid="backup-count-existing">{formatCount(backupFlow.preview.existingCount)} bereits vorhanden</li>
+          <li data-testid="backup-count-newer">davon {formatCount(backupFlow.preview.newerCount)} mit neuerer Bearbeitung im Backup</li>
+        </ul>
+        <div class="confirm-hint" data-testid="backup-summary-meta">
+          Sicherung aus App {backupFlow.preview.appVersion} · {formatDate(backupFlow.preview.exportedAt)}
+        </div>
+        <div class="confirm-actions">
+          <button type="button" class="btn btn-outline btn-sm" data-testid="backup-cancel" disabled={backupFlow.busy} onclick={cancelBackupImport}>
+            Abbrechen
+          </button>
+          <button type="button" class="btn btn-outline btn-sm" data-testid="backup-replace-choice" disabled={backupFlow.busy} onclick={askReplaceBackup}>
+            Ersetzen …
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" data-testid="backup-merge" disabled={backupFlow.busy} onclick={confirmMergeBackup}>
+            {backupFlow.busy ? "…" : "Zusammenführen"}
+          </button>
+        </div>
+      </div>
+    {:else if backupFlow.stage === "replace-confirm"}
+      <div class="confirm-panel" data-testid="backup-replace-confirm" role="alertdialog" aria-label="Backup ersetzen">
+        <div class="confirm-title">Alle lokalen Notizen durch das Backup ersetzen?</div>
+        <div class="confirm-hint">
+          Die {formatCount(backupFlow.preview?.noteCount ?? 0)} Notizen des Backups ersetzen deine vorhandenen Notizen, und die
+          Einstellungen des Backups werden übernommen. Nur lokal gespeicherte Notizen, die nicht im
+          Backup stehen, gehen verloren. Die Bibel-Datenbank bleibt erhalten. Dieser Schritt
+          kann nicht rückgängig gemacht werden.
+        </div>
+        <div class="confirm-actions">
+          <button type="button" class="btn btn-outline btn-sm" data-testid="backup-replace-cancel" disabled={backupFlow.busy} onclick={cancelReplaceBackup}>
+            Abbrechen
+          </button>
+          <button type="button" class="btn btn-danger btn-sm" data-testid="backup-replace-confirm-btn" disabled={backupFlow.busy} onclick={confirmReplaceBackup}>
+            {backupFlow.busy ? "Ersetze …" : "Ersetzen"}
+          </button>
+        </div>
+      </div>
+    {/if}
+
     <div class="set-row last" data-testid="setting-row-markdownExport">
       <div class="set-row-main">
         <div class="set-row-title">Notizen als Markdown exportieren</div>
-        <div class="set-row-desc">Exportiert Notizen als Markdown-Dateien.</div>
+        <div class="set-row-desc">Exportiert alle Notizen als Markdown-Dateien mit Titeln, Kategorien und Formatierung.</div>
       </div>
-      <button type="button" class="btn btn-outline btn-sm" data-testid="markdown-export" onclick={laterAction}>
+      <button
+        type="button"
+        class="btn btn-outline btn-sm"
+        data-testid="markdown-export"
+        disabled={backupFlow.busy}
+        onclick={() => startMarkdownExport()}
+      >
         Exportieren
       </button>
     </div>
   </div>
 
-  {#if actionMessage}
-    <p class="update-status" data-testid="data-action-message">{actionMessage}</p>
+  {#if backupFlow.error}
+    <p class="update-status err msg-row" data-testid="data-action-message" role="alert">
+      <span>{backupFlow.error}</span>
+      <button type="button" class="msg-close" aria-label="Meldung schließen" onclick={dismissBackupMessages}>×</button>
+    </p>
+  {:else if backupFlow.success}
+    <p class="update-status ok msg-row" data-testid="data-action-message" role="status">
+      <span>{backupFlow.success}</span>
+      <button type="button" class="msg-close" aria-label="Meldung schließen" onclick={dismissBackupMessages}>×</button>
+    </p>
   {/if}
 
   <div class="privacy-panel">
@@ -192,3 +286,30 @@
     <p class="update-status ok" data-testid="delete-done" role="status">{doneMessage}</p>
   {/if}
 </div>
+
+<style>
+  .msg-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .msg-row span {
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
+  .msg-close {
+    flex: none;
+    min-width: 24px;
+    min-height: 24px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .msg-close:hover {
+    background: var(--panel-3);
+  }
+</style>

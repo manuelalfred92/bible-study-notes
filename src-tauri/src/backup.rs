@@ -1,0 +1,1855 @@
+//! `.bnotes`-Sicherung (Export/Import) und Markdown-Export (Task-Gruppe 11,
+//! OpenSpec data-transfer).
+//!
+//! Ein `.bnotes` ist ein UTF-8-ZIP mit `manifest.json` (format, schemaVersion,
+//! appVersion, exportedAt) und `data.json` (Notizen-Array + Einstellungs-Map).
+//! Die lokale Bibel-Datenbank und Original-EPUBs sind nie enthalten.
+//!
+//! Import in zwei Phasen wie der EPUB-Import: Vorschau validiert und zählt
+//! (ohne Schreibvorgänge), Commit führt „Zusammenführen" oder „Ersetzen" in
+//! einer SQLite-Transaktion aus — bei Fehlern Rollback. Markdown-Export
+//! schreibt pro Notiz eine UTF-8-Datei mit YAML-Frontmatter in ein
+//! vom Nutzer gewähltes Verzeichnis.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+use crate::db::Db;
+use crate::model::{Category, SOURCE_KINDS};
+use crate::{notes, settings};
+use crate::AppError;
+
+/// Format-Kennung und vom App verstandene Schema-Version.
+pub const BACKUP_FORMAT: &str = "bnotes";
+pub const SCHEMA_VERSION: i32 = 1;
+/// Zwischenablage für Vorschauen (wie der EPUB-Import: 30 Minuten TTL).
+const STAGE_TTL: Duration = Duration::from_secs(30 * 60);
+
+fn invalid(msg: String) -> AppError {
+    AppError::InvalidInput(msg)
+}
+
+fn utc_now_iso() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+// ---------------------------------------------------------------------------
+// Dateiformat
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Manifest {
+    format: String,
+    schema_version: i32,
+    #[serde(default)]
+    app_version: Option<String>,
+    #[serde(default)]
+    exported_at: Option<String>,
+}
+
+/// Eine Notiz wie in `data.json`; `body_json` bleibt der exakte JSON-String
+/// der Datenbank (Round-Trip ohne Neu-Serialisierung).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupNote {
+    id: String,
+    title: String,
+    body_json: String,
+    category: String,
+    source_kind: String,
+    created_at: String,
+    updated_at: String,
+}
+
+/// `data.json` vor der Validierung (Notizen als rohe Werte).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupDataRaw {
+    notes: Vec<Value>,
+    settings: Value,
+}
+
+/// Zwischenablage eines validierten Backups (Vorschau → Commit).
+#[derive(Debug)]
+pub(crate) struct StagedBackup {
+    notes: Vec<BackupNote>,
+    settings: Map<String, Value>,
+    app_version: String,
+    exported_at: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Zwei-Phasen-Staging
+// ---------------------------------------------------------------------------
+
+struct StagedEntry {
+    staged: StagedBackup,
+    created: Instant,
+}
+
+fn stage_store() -> &'static Mutex<Vec<(String, StagedEntry)>> {
+    static STORE: OnceLock<Mutex<Vec<(String, StagedEntry)>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn stage_put(staged: StagedBackup) -> Result<String, AppError> {
+    let id = Uuid::new_v4().to_string();
+    let mut store = stage_store().lock().map_err(|_| AppError::Locked)?;
+    store.push((
+        id.clone(),
+        StagedEntry {
+            staged,
+            created: Instant::now(),
+        },
+    ));
+    Ok(id)
+}
+
+/// Holt (und entfernt) ein vorbereitetes Backup; abgelaufene Einträge werden
+/// verworfen.
+fn stage_take(id: &str) -> Result<StagedBackup, AppError> {
+    let mut store = stage_store().lock().map_err(|_| AppError::Locked)?;
+    let now = Instant::now();
+    store.retain(|(_, e)| now.duration_since(e.created) < STAGE_TTL);
+    let pos = store
+        .iter()
+        .position(|(k, _)| k == id)
+        .ok_or_else(|| {
+            invalid("Die Backup-Vorschau ist abgelaufen. Bitte erneut vorschauen.".to_string())
+        })?;
+    Ok(store.remove(pos).1.staged)
+}
+
+// ---------------------------------------------------------------------------
+// Export (Task 11.1)
+// ---------------------------------------------------------------------------
+
+/// Vorschau-/Commit-Ergebnis-Typen für die UI (camelCase).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupExportResult {
+    pub note_count: usize,
+    pub path: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupCommitResult {
+    pub inserted: usize,
+    pub updated: usize,
+    pub settings_restored: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkdownExportResult {
+    pub file_count: usize,
+    pub dir: String,
+}
+
+/// Schreibt alle Notizen und Einstellungen als `.bnotes`-ZIP. Excludes:
+/// Bibel-Datenbank, Lesestatus, Original-Dateien — die Tabelle `notes` und
+/// die typed `settings`-Registry sind die einzige Quelle.
+fn backup_export_core(conn: &rusqlite::Connection, path: &Path) -> Result<usize, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, title, body_json, category, source_kind, created_at, updated_at
+         FROM notes ORDER BY updated_at",
+    )?;
+    let backup_notes: Vec<BackupNote> = stmt
+        .query_map([], |row| {
+            Ok(BackupNote {
+                id: row.get("id")?,
+                title: row.get("title")?,
+                body_json: row.get("body_json")?,
+                category: row.get("category")?,
+                source_kind: row.get("source_kind")?,
+                created_at: row.get("created_at")?,
+                updated_at: row.get("updated_at")?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let settings_map = settings::settings_object(conn)?;
+    let manifest = Manifest {
+        format: BACKUP_FORMAT.to_string(),
+        schema_version: SCHEMA_VERSION,
+        app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        exported_at: Some(utc_now_iso()),
+    };
+    let manifest_json =
+        serde_json::to_string_pretty(&manifest).map_err(|e| invalid(format!("{e}")))?;
+    let data_json = serde_json::to_string_pretty(&serde_json::json!({
+        "notes": backup_notes,
+        "settings": settings_map,
+    }))
+    .map_err(|e| invalid(format!("{e}")))?;
+
+    let file = std::fs::File::create(path)
+        .map_err(|e| invalid(format!("Zieldatei konnte nicht geschrieben werden: {e}")))?;
+    let mut zip = ZipWriter::new(std::io::BufWriter::new(file));
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    zip.start_file("manifest.json", opts)
+        .map_err(|e| invalid(format!("ZIP konnte nicht geschrieben werden: {e}")))?;
+    zip.write_all(manifest_json.as_bytes())
+        .map_err(|e| invalid(format!("ZIP konnte nicht geschrieben werden: {e}")))?;
+    zip.start_file("data.json", opts)
+        .map_err(|e| invalid(format!("ZIP konnte nicht geschrieben werden: {e}")))?;
+    zip.write_all(data_json.as_bytes())
+        .map_err(|e| invalid(format!("ZIP konnte nicht geschrieben werden: {e}")))?;
+    zip.finish()
+        .map_err(|e| invalid(format!("ZIP konnte nicht abgeschlossen werden: {e}")))?;
+
+    Ok(backup_notes.len())
+}
+
+#[tauri::command]
+pub fn backup_export(db: tauri::State<Db>, path: String) -> Result<BackupExportResult, AppError> {
+    if path.trim().is_empty() {
+        return Err(invalid("Kein Zieldateipfad übergeben.".into()));
+    }
+    let conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    let note_count = backup_export_core(&conn, Path::new(&path))?;
+    Ok(BackupExportResult { note_count, path })
+}
+
+// ---------------------------------------------------------------------------
+// Validierung der Datei (Task 11.2)
+// ---------------------------------------------------------------------------
+
+/// Parst und validiert ein `.bnotes`-Archiv vollständig — ohne
+/// Schreibvorgänge auf die Datenbank.
+fn parse_backup(bytes: &[u8]) -> Result<StagedBackup, AppError> {
+    if bytes.is_empty() {
+        return Err(invalid("Die ausgewählte Datei ist leer.".into()));
+    }
+    let mut archive = ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|_| invalid("Die Datei ist kein gültiges ZIP-Archiv.".into()))?;
+
+    let names: Vec<String> = archive.file_names().map(|n| n.to_string()).collect();
+    if !names.iter().any(|n| n == "manifest.json") {
+        return Err(invalid(
+            "Die .bnotes-Datei enthält keine manifest.json.".into(),
+        ));
+    }
+    if !names.iter().any(|n| n == "data.json") {
+        return Err(invalid(
+            "Die .bnotes-Datei enthält keine data.json.".into(),
+        ));
+    }
+
+    let manifest_json = {
+        let mut manifest_file = archive
+            .by_name("manifest.json")
+            .map_err(|_| invalid("manifest.json konnte nicht gelesen werden.".into()))?;
+        let mut text = String::new();
+        manifest_file
+            .read_to_string(&mut text)
+            .map_err(|_| invalid("manifest.json konnte nicht gelesen werden.".into()))?;
+        text
+    };
+    let manifest: Manifest = serde_json::from_str(&manifest_json)
+        .map_err(|_| invalid("manifest.json ist beschädigt.".into()))?;
+    if manifest.format != BACKUP_FORMAT {
+        return Err(invalid(
+            "Die Datei ist kein .bnotes-Backup dieser App.".into(),
+        ));
+    }
+    if manifest.schema_version > SCHEMA_VERSION {
+        return Err(invalid(
+            "Dieses Backup verwendet ein neueres Format. Bitte aktualisieren Sie die App zuerst."
+                .into(),
+        ));
+    }
+    if manifest.schema_version < SCHEMA_VERSION {
+        return Err(invalid(
+            "Dieses Backup verwendet ein nicht unterstütztes (älteres) Format.".into(),
+        ));
+    }
+
+    let data_json = {
+        let mut data_file = archive
+            .by_name("data.json")
+            .map_err(|_| invalid("data.json konnte nicht gelesen werden.".into()))?;
+        let mut text = String::new();
+        data_file
+            .read_to_string(&mut text)
+            .map_err(|_| invalid("data.json konnte nicht gelesen werden.".into()))?;
+        text
+    };
+    let data: BackupDataRaw = serde_json::from_str(&data_json)
+        .map_err(|_| invalid("data.json ist beschädigt oder unvollständig.".into()))?;
+    let settings_map = data
+        .settings
+        .as_object()
+        .ok_or_else(|| {
+            invalid("data.json enthält keine gültige Einstellungen-Zuordnung.".to_string())
+        })?
+        .clone();
+
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut staged_notes: Vec<BackupNote> = Vec::with_capacity(data.notes.len());
+    for (i, value) in data.notes.iter().enumerate() {
+        let note = parse_backup_note(value, i + 1)?;
+        if !seen_ids.insert(note.id.clone()) {
+            return Err(invalid(format!(
+                "Notiz {}: doppelte Kennung im Backup.",
+                i + 1
+            )));
+        }
+        staged_notes.push(note);
+    }
+
+    Ok(StagedBackup {
+        notes: staged_notes,
+        settings: settings_map,
+        app_version: manifest.app_version.unwrap_or_else(|| "unbekannt".to_string()),
+        exported_at: manifest.exported_at,
+    })
+}
+
+/// Validiert eine einzelne Notizzeile aus `data.json` (Form, Pflichtfelder,
+/// Kategorien, Kennungen, Zeitstempel).
+fn parse_backup_note(value: &Value, pos: usize) -> Result<BackupNote, AppError> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| invalid(format!("Notiz {pos}: erwartet ein Objekt.")))?;
+    let string_field = |name: &str| {
+        obj.get(name)
+            .and_then(Value::as_str)
+            .map(|s| s.to_string())
+    };
+
+    let id = string_field("id")
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| invalid(format!("Notiz {pos}: fehlende Kennung (id).")))?;
+    if Uuid::parse_str(&id).is_err() {
+        return Err(invalid(format!(
+            "Notiz {pos}: ungültige Kennung (erwartet UUID)."
+        )));
+    }
+    let title = string_field("title")
+        .ok_or_else(|| invalid(format!("Notiz {pos}: fehlender Titel.")))?;
+    if title.trim().is_empty() {
+        return Err(invalid(format!("Notiz {pos}: leerer Titel.")));
+    }
+    let body_json = string_field("bodyJson")
+        .ok_or_else(|| invalid(format!("Notiz {pos}: fehlender Notizinhalt (bodyJson).")))?;
+    if serde_json::from_str::<Value>(&body_json).is_err() {
+        return Err(invalid(format!(
+            "Notiz {pos}: bodyJson ist kein gültiges JSON."
+        )));
+    }
+    let category = string_field("category")
+        .ok_or_else(|| invalid(format!("Notiz {pos}: fehlende Kategorie.")))?;
+    if Category::parse(&category).is_none() {
+        return Err(invalid(format!(
+            "Notiz {pos}: unbekannte Kategorie: {category}"
+        )));
+    }
+    let source_kind = string_field("sourceKind")
+        .ok_or_else(|| invalid(format!("Notiz {pos}: fehlender Quellen-Typ.")))?;
+    if !SOURCE_KINDS.contains(&source_kind.as_str()) {
+        return Err(invalid(format!(
+            "Notiz {pos}: unbekannter Quellen-Typ: {source_kind}"
+        )));
+    }
+    let timestamp = |name: &str, value: Option<String>| -> Result<String, AppError> {
+        let v = value.filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| invalid(format!("Notiz {pos}: fehlender Zeitstempel ({name}).")))?;
+        if DateTime::parse_from_rfc3339(&v).is_err() {
+            return Err(invalid(format!(
+                "Notiz {pos}: ungültiger Zeitstempel ({name})."
+            )));
+        }
+        Ok(v)
+    };
+    let created_at = timestamp("createdAt", string_field("createdAt"))?;
+    let updated_at = timestamp("updatedAt", string_field("updatedAt"))?;
+
+    Ok(BackupNote {
+        id,
+        title,
+        body_json,
+        category,
+        source_kind,
+        created_at,
+        updated_at,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Vorschau: Validierung + Zusammenfassung (Task 11.2)
+// ---------------------------------------------------------------------------
+
+/// Vorschau-Zusammenfassung für die UI: Notizen zählen sich gegen den
+/// lokalen Stand (neu/bekannt, davon neuere Bearbeitungen).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupImportPreview {
+    pub preview_id: String,
+    pub note_count: usize,
+    pub new_count: usize,
+    pub existing_count: usize,
+    pub newer_count: usize,
+    pub app_version: String,
+    pub exported_at: Option<String>,
+}
+
+/// Ist `candidate` neuer als `local`? Primär über RFC-3339-Vergleich,
+/// sonst Textvergleich (defensiv gegen ungewöhnliche Zeitstempel).
+fn is_newer(candidate: &str, local: &str) -> bool {
+    match (
+        DateTime::parse_from_rfc3339(candidate),
+        DateTime::parse_from_rfc3339(local),
+    ) {
+        (Ok(a), Ok(b)) => a > b,
+        _ => candidate > local,
+    }
+}
+
+/// Kern der Vorschau: parsen, validieren, gegen den lokalen Stand zählen und
+/// zwischenablegen — ohne Daten-Schreibvorgänge (Spec: „before changing any
+/// data").
+pub(crate) fn backup_preview_core(
+    conn: &rusqlite::Connection,
+    bytes: &[u8],
+) -> Result<BackupImportPreview, AppError> {
+    let staged = parse_backup(bytes)?;
+
+    // Lokaler Stand: id → updatedAt.
+    let mut local: HashMap<String, String> = HashMap::new();
+    {
+        let mut stmt = conn.prepare("SELECT id, updated_at FROM notes")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (id, updated) = row?;
+            local.insert(id, updated);
+        }
+    }
+
+    let mut new_count = 0usize;
+    let mut existing_count = 0usize;
+    let mut newer_count = 0usize;
+    for note in &staged.notes {
+        match local.get(&note.id) {
+            None => new_count += 1,
+            Some(local_updated) => {
+                existing_count += 1;
+                if is_newer(&note.updated_at, local_updated) {
+                    newer_count += 1;
+                }
+            }
+        }
+    }
+
+    // Felder für die Antwort sichern, bevor `staged` in den Speicher wandert.
+    let app_version = staged.app_version.clone();
+    let exported_at = staged.exported_at.clone();
+    let preview_id = stage_put(staged)?;
+    Ok(BackupImportPreview {
+        preview_id,
+        note_count: new_count + existing_count,
+        new_count,
+        existing_count,
+        newer_count,
+        app_version,
+        exported_at,
+    })
+}
+
+#[tauri::command]
+pub fn backup_import_preview(
+    db: tauri::State<Db>,
+    path: String,
+) -> Result<BackupImportPreview, AppError> {
+    if path.trim().is_empty() {
+        return Err(invalid("Kein Dateipfad übergeben.".into()));
+    }
+    let bytes = std::fs::read(&path)
+        .map_err(|e| invalid(format!("Datei konnte nicht gelesen werden: {e}")))?;
+    let conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    backup_preview_core(&conn, &bytes)
+}
+
+// ---------------------------------------------------------------------------
+// Commit: Zusammenführen oder Ersetzen (Task 11.3)
+// ---------------------------------------------------------------------------
+
+/// Führt ein zwischengelegtes Backup aus. `mode` ist „merge" (zusammenführen)
+/// oder „replace" (ersetzen). Beide Varianten laufen in einer Transaktion —
+/// bei Fehlern bleibt alles unverändert (Rollback).
+pub(crate) fn backup_import_commit_core(
+    conn: &mut rusqlite::Connection,
+    staged: StagedBackup,
+    mode: &str,
+) -> Result<BackupCommitResult, AppError> {
+    match mode {
+        "merge" => backup_merge(conn, staged),
+        "replace" => backup_replace(conn, staged),
+        other => Err(invalid(format!("Unbekannter Import-Modus: {other}"))),
+    }
+}
+
+/// Insert/Update-Zeile für eine Backup-Notiz; Titel werden wie bei
+/// create/update geprüft (Längenlimit) — eine Ablehnung klappt die
+/// Transaktion (Rollback-Test).
+fn insert_note_row(
+    conn: &rusqlite::Connection,
+    note: &BackupNote,
+) -> Result<(), AppError> {
+    let title = notes::validate_title(&note.title)?;
+    let body_value: Value = serde_json::from_str(&note.body_json)
+        .map_err(|_| invalid(format!("Notiz {}: bodyJson ist kein gültiges JSON.", note.id)))?;
+    let body_text = notes::extract_body_text(&body_value);
+    let body_text_fold = notes::fold_text(&body_text);
+    let title_fold = notes::fold_text(&title);
+    conn.execute(
+        "INSERT INTO notes (id, title, title_fold, body_json, body_text, body_text_fold,
+                            category, source_kind, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            note.id,
+            title,
+            title_fold,
+            note.body_json,
+            body_text,
+            body_text_fold,
+            note.category,
+            note.source_kind,
+            note.created_at,
+            note.updated_at,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Zusammenführen: lokale-only-Notizen bleiben, neue UUIDs werden eingefügt,
+/// gleiche UUIDs nur aktualisiert, wenn die Backup-Fassung neuer ist.
+/// Einstellungen bleiben beim Zusammenführen unangetastet (Spec).
+fn backup_merge(
+    conn: &mut rusqlite::Connection,
+    staged: StagedBackup,
+) -> Result<BackupCommitResult, AppError> {
+    let tx = conn.transaction()?;
+    let mut inserted = 0usize;
+    let mut updated = 0usize;
+    for note in &staged.notes {
+        let exists: Option<i64> = tx
+            .query_row("SELECT 1 FROM notes WHERE id = ?1", params![note.id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        match exists {
+            None => {
+                insert_note_row(&tx, note)?;
+                inserted += 1;
+            }
+            Some(_) => {
+                let local_updated: String = tx.query_row(
+                    "SELECT updated_at FROM notes WHERE id = ?1",
+                    params![note.id],
+                    |row| row.get(0),
+                )?;
+                if is_newer(&note.updated_at, &local_updated) {
+                    let title = notes::validate_title(&note.title)?;
+                    let body_value: Value = serde_json::from_str(&note.body_json)
+                        .map_err(|_| {
+                            invalid(format!("Notiz {}: bodyJson ist kein gültiges JSON.", note.id))
+                        })?;
+                    let body_text = notes::extract_body_text(&body_value);
+                    let body_text_fold = notes::fold_text(&body_text);
+                    let title_fold = notes::fold_text(&title);
+                    tx.execute(
+                        "UPDATE notes SET title = ?1, title_fold = ?2, body_json = ?3,
+                                            body_text = ?4, body_text_fold = ?5,
+                                            category = ?6, source_kind = ?7, updated_at = ?8
+                         WHERE id = ?9",
+                        params![
+                            title,
+                            title_fold,
+                            note.body_json,
+                            body_text,
+                            body_text_fold,
+                            note.category,
+                            note.source_kind,
+                            note.updated_at,
+                            note.id,
+                        ],
+                    )?;
+                    updated += 1;
+                }
+                // Ältere oder gleich alte Backup-Fassung: lokale Fassung bleibt.
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(BackupCommitResult {
+        inserted,
+        updated,
+        settings_restored: 0,
+    })
+}
+
+/// Ersetzen: alle Notizen werden durch die Backup-Notizen ersetzt und die
+/// Einstellungen wiederhergestellt. Die lokale Bibel-Datenbank bleibt
+/// erhalten (Spec) — `bible_*`- und `reading_state`-Tabellen werden nie
+/// angefasst.
+fn backup_replace(
+    conn: &mut rusqlite::Connection,
+    staged: StagedBackup,
+) -> Result<BackupCommitResult, AppError> {
+    let tx = conn.transaction()?;
+    // Titel zuerst prüfen, damit eine Ablehnung vor dem Löschen passiert.
+    for note in &staged.notes {
+        notes::validate_title(&note.title)?;
+    }
+    tx.execute("DELETE FROM notes", [])?;
+    for note in &staged.notes {
+        insert_note_row(&tx, note)?;
+    }
+    let settings_restored = settings::restore_from_backup(&tx, &staged.settings)?;
+    tx.commit()?;
+    Ok(BackupCommitResult {
+        inserted: staged.notes.len(),
+        updated: 0,
+        settings_restored,
+    })
+}
+
+#[tauri::command]
+pub fn backup_import_commit(
+    db: tauri::State<Db>,
+    preview_id: String,
+    mode: String,
+) -> Result<BackupCommitResult, AppError> {
+    let staged = stage_take(&preview_id)?;
+    let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    backup_import_commit_core(&mut conn, staged, &mode)
+}
+
+// ---------------------------------------------------------------------------
+// Markdown-Export (Task 11.4)
+// ---------------------------------------------------------------------------
+
+/// Markdown-Sonderzeichen in Klartext-Textknoten escapen (CommonMark-
+/// Escapables, die in Fließtext stören könnten).
+fn md_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 4);
+    for c in text.chars() {
+        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Inline-Inhalt einer Knotenliste (Textknoten mit Marks, harte Umbrüche).
+fn md_inline(node: &Value) -> String {
+    let type_ = node.get("type").and_then(Value::as_str).unwrap_or("");
+    if type_ == "text" {
+        let text = node.get("text").and_then(Value::as_str).unwrap_or("");
+        let mut s = md_escape(text);
+        if let Some(marks) = node.get("marks").and_then(Value::as_array) {
+            let mut strong = false;
+            let mut em = false;
+            let mut link_href: Option<String> = None;
+            for mark in marks {
+                match mark.get("type").and_then(Value::as_str).unwrap_or("") {
+                    "strong" => strong = true,
+                    "em" => em = true,
+                    "link" => {
+                        link_href = mark
+                            .get("attrs")
+                            .and_then(|a| a.get("href"))
+                            .and_then(Value::as_str)
+                            .map(String::from);
+                    }
+                    // underline & Co.: ohne Markdown-Äquivalent → Klartext.
+                    _ => {}
+                }
+            }
+            if em {
+                s = format!("*{s}*");
+            }
+            if strong {
+                s = format!("**{s}**");
+            }
+            if let Some(href) = link_href {
+                s = format!("[{s}]({href})");
+            }
+        }
+        s
+    } else if type_ == "hard_break" {
+        "  \n".to_string()
+    } else {
+        // Andere Knoten (sollte inline nicht vorkommen): Inhalt durchreichen.
+        node.get("content")
+            .and_then(Value::as_array)
+            .map(|kids| kids.iter().map(md_inline).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// Alle Inline-Kinder eines Knotens zu einer Zeile verbinden.
+fn md_inline_all(content: &[Value]) -> String {
+    content.iter().map(md_inline).collect()
+}
+
+/// Eine Liste (Kugel/Nummer) als Markdown-Block; verschachtelte Listen
+/// werden eingerückt.
+fn md_list(node: &Value, indent: &str, ordered: bool) -> String {
+    let mut out = String::new();
+    let items = node.get("content").and_then(Value::as_array);
+    let Some(items) = items else { return out };
+    for (i, item) in items.iter().enumerate() {
+        let marker = if ordered {
+            format!("{}.", i + 1)
+        } else {
+            "-".to_string()
+        };
+        let kids = item
+            .get("content")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut first_line: Option<String> = None;
+        let mut rest: Vec<String> = Vec::new();
+        for kid in &kids {
+            match kid.get("type").and_then(Value::as_str).unwrap_or("") {
+                "paragraph" => {
+                    let t = md_inline_all(
+                        kid.get("content")
+                            .and_then(Value::as_array)
+                            .map(Vec::as_slice)
+                            .unwrap_or(&[]),
+                    );
+                    if t.trim().is_empty() {
+                        continue;
+                    }
+                    match first_line {
+                        None => first_line = Some(t),
+                        Some(_) => rest.push(format!("{indent}  {t}")),
+                    }
+                }
+                "bullet_list" | "ordered_list" => {
+                    let nested_ordered =
+                        kid.get("type").and_then(Value::as_str) == Some("ordered_list");
+                    rest.push(md_list(kid, &format!("{indent}  "), nested_ordered));
+                }
+                _ => {}
+            }
+        }
+        out.push_str(&format!("{indent}{marker} {}\n", first_line.unwrap_or_default()));
+        for line in rest {
+            out.push_str(&line);
+            if !line.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// Zitattexte (bibleQuote mit Caption, blockquote ohne) als `> `-Block.
+fn md_quote(node: &Value, has_caption: bool) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if has_caption {
+        let attrs = node.get("attrs");
+        let reference = attrs
+            .and_then(|a| a.get("reference"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let translation = attrs
+            .and_then(|a| a.get("translation"))
+            .and_then(Value::as_str)
+            .unwrap_or("NWT");
+        if !reference.is_empty() {
+            lines.push(format!("> *{reference} · {translation}*"));
+            lines.push(">".to_string());
+        }
+    }
+    // Zitatinhalt: Absätze je Zeile, Leerzeilen zwischen Absätzen im Zitat.
+    let content = node
+        .get("content")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut first_para = true;
+    for kid in &content {
+        if kid.get("type").and_then(Value::as_str) != Some("paragraph") {
+            continue;
+        }
+        if !first_para {
+            lines.push(">".to_string());
+        }
+        first_para = false;
+        let text = md_inline_all(
+            kid.get("content")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+        );
+        for line in text.lines() {
+            lines.push(format!("> {line}"));
+        }
+    }
+    lines.join("\n")
+}
+
+/// Ein Einzelknoten als Markdown-Block (ohne Trenn-Leerzeilen).
+fn md_block(node: &Value, indent: &str) -> Option<String> {
+    let content = || {
+        node.get("content")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    match node.get("type").and_then(Value::as_str).unwrap_or("") {
+        "heading" => {
+            let level = node
+                .get("attrs")
+                .and_then(|a| a.get("level"))
+                .and_then(Value::as_i64)
+                .unwrap_or(1)
+                .clamp(1, 6) as usize;
+            Some(format!("{} {}", "#".repeat(level), md_inline_all(&content())))
+        }
+        "paragraph" => {
+            let text = md_inline_all(&content());
+            if text.trim().is_empty() {
+                None
+            } else {
+                Some(text)
+            }
+        }
+        "bibleQuote" => Some(md_quote(node, true)),
+        "blockquote" => Some(md_quote(node, false)),
+        "bullet_list" => Some(md_list(node, indent, false)),
+        "ordered_list" => Some(md_list(node, indent, true)),
+        "horizontal_rule" => Some("---".to_string()),
+        // Unbekannte Knoten: Kinder durchreichen, sonst nichts.
+        _ => {
+            let kids = content();
+            if kids.is_empty() {
+                None
+            } else {
+                Some(md_blocks(&kids, indent))
+            }
+        }
+    }
+}
+
+/// Mehrere Blöcke, mit Leerzeilen getrennt.
+fn md_blocks(nodes: &[Value], indent: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for node in nodes {
+        if let Some(block) = md_block(node, indent) {
+            if !block.trim().is_empty() {
+                parts.push(block);
+            }
+        }
+    }
+    parts.join("\n\n")
+}
+
+/// ProseMirror-Dokument-JSON → Markdown-Body (ohne Frontmatter).
+pub(crate) fn doc_to_markdown(doc: &Value) -> String {
+    let body = match doc.get("content").and_then(Value::as_array) {
+        Some(content) => md_blocks(content, ""),
+        None => String::new(),
+    };
+    let body = body.trim_end();
+    if body.is_empty() {
+        String::new()
+    } else {
+        format!("{body}\n")
+    }
+}
+
+/// YAML-Doppel-String escapen (Backslash und Anführungszeichen).
+fn yaml_escape(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// YAML-Frontmatter (title, category, updated) — Spec: Markdown-Export.
+fn front_matter(title: &str, category: &str, updated: &str) -> String {
+    format!(
+        "---\ntitle: \"{}\"\ncategory: {}\nupdated: {}\n---\n\n",
+        yaml_escape(title),
+        category,
+        updated
+    )
+}
+
+/// Titel → sicherer Datei-Basisname: unsichere Zeichen und Steuerzeichen
+/// werden durch `-` ersetzt, führende/nachfolgende Punkte und Leerzeichen
+/// abgeschnitten, Länge auf 60 Zeichen begrenzt (Dateisystem-Limit 255
+/// Bytes, Umlaute belegen bis zu 4 Bytes).
+fn sanitize_filename_base(title: &str) -> String {
+    let mut out = String::new();
+    for c in title.chars() {
+        if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || (c as u32) < 0x20 {
+            out.push('-');
+        } else {
+            out.push(c);
+        }
+    }
+    let trimmed = out.trim().trim_end_matches('.').trim().to_string();
+    let capped: String = trimmed.chars().take(60).collect();
+    if capped.trim().is_empty() {
+        "notiz".to_string()
+    } else {
+        capped
+    }
+}
+
+/// Dateiname aus dem Titel, mit `-2`/`-3`-Suffix bei Kollision (auch
+/// innerhalb desselben Exports) — nichts wird überschrieben.
+fn unique_filename(title: &str, dir: &Path, used: &mut HashSet<String>) -> String {
+    let base = sanitize_filename_base(title);
+    let mut candidate = format!("{base}.md");
+    let mut n = 2u32;
+    while used.contains(&candidate) || dir.join(&candidate).exists() {
+        candidate = format!("{base}-{n}.md");
+        n += 1;
+    }
+    used.insert(candidate.clone());
+    candidate
+}
+
+/// Kern des Markdown-Exports: eine UTF-8-Datei pro (ausgewählter oder aller)
+/// Notiz in `dir`.
+pub(crate) fn markdown_export_core(
+    conn: &rusqlite::Connection,
+    dir: &Path,
+    note_id: Option<&str>,
+) -> Result<usize, AppError> {
+    if !dir.is_dir() {
+        return Err(invalid(
+            "Das Zielverzeichnis wurde nicht gefunden.".into(),
+        ));
+    }
+    let mut sql = String::from(
+        "SELECT id, title, body_json, category, updated_at FROM notes",
+    );
+    if note_id.is_some() {
+        sql.push_str(" WHERE id = ?1");
+    }
+    sql.push_str(" ORDER BY title");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows: Vec<(String, String, String, String, String)> = if let Some(id) = note_id {
+        stmt.query_map(params![id], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    } else {
+        stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+    };
+    if let Some(id) = note_id {
+        if rows.is_empty() {
+            return Err(AppError::NotFound(id.to_string()));
+        }
+    }
+
+    let mut used: HashSet<String> = HashSet::new();
+    let mut count = 0usize;
+    for (_id, title, body_json, category, updated_at) in rows {
+        let body: Value =
+            serde_json::from_str(&body_json).unwrap_or(Value::Null);
+        let markdown = format!(
+            "{}{}",
+            front_matter(&title, &category, &updated_at),
+            doc_to_markdown(&body)
+        );
+        let name = unique_filename(&title, dir, &mut used);
+        std::fs::write(dir.join(name), markdown.as_bytes())
+            .map_err(|e| invalid(format!("Datei konnte nicht geschrieben werden: {e}")))?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+#[tauri::command]
+pub fn markdown_export(
+    db: tauri::State<Db>,
+    dir: String,
+    note_id: Option<String>,
+) -> Result<MarkdownExportResult, AppError> {
+    if dir.trim().is_empty() {
+        return Err(invalid("Kein Zielverzeichnis übergeben.".into()));
+    }
+    let conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    let file_count = markdown_export_core(&conn, Path::new(&dir), note_id.as_deref())?;
+    Ok(MarkdownExportResult { file_count, dir })
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Db;
+    use std::path::PathBuf;
+
+    // ----- Helfer --------------------------------------------------------
+
+    fn test_db() -> Db {
+        Db::open_in_memory().unwrap()
+    }
+
+    fn doc(text: &str) -> String {
+        serde_json::json!({
+            "type": "doc",
+            "content": [
+                {"type": "paragraph", "content": [{"type": "text", "text": text}]}
+            ]
+        })
+        .to_string()
+    }
+
+    const ID_A: &str = "11111111-1111-4111-8111-111111111111";
+    const ID_B: &str = "22222222-2222-4222-8222-222222222222";
+    const ID_C: &str = "33333333-3333-4333-8333-333333333333";
+    const ID_D: &str = "44444444-4444-4444-8444-444444444444";
+
+    const T1: &str = "2026-01-01T10:00:00Z";
+    const T2: &str = "2026-01-02T10:00:00Z";
+    const T3: &str = "2026-01-03T10:00:00Z";
+
+    fn make_note(id: &str, title: &str, updated: &str) -> BackupNote {
+        BackupNote {
+            id: id.to_string(),
+            title: title.to_string(),
+            body_json: doc(&format!("Inhalt von {title}")),
+            category: "Allgemein".to_string(),
+            source_kind: "manual".to_string(),
+            created_at: T1.to_string(),
+            updated_at: updated.to_string(),
+        }
+    }
+
+    fn insert_local(db: &Db, note: &BackupNote) {
+        let conn = db.0.lock().unwrap();
+        insert_note_row(&conn, note).unwrap();
+    }
+
+    fn note_count(db: &Db) -> i64 {
+        let conn = db.0.lock().unwrap();
+        conn.query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    /// Liefert title, body_json, category, source_kind, created_at, updated_at.
+    fn fetch_note(db: &Db, id: &str) -> (String, String, String, String, String, String) {
+        let conn = db.0.lock().unwrap();
+        conn.query_row(
+            "SELECT title, body_json, category, source_kind, created_at, updated_at
+             FROM notes WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .unwrap()
+    }
+
+    fn note_json(
+        id: &str,
+        title: &str,
+        body: &str,
+        category: &str,
+        source_kind: &str,
+        created: &str,
+        updated: &str,
+    ) -> Value {
+        serde_json::json!({
+            "id": id,
+            "title": title,
+            "bodyJson": body,
+            "category": category,
+            "sourceKind": source_kind,
+            "createdAt": created,
+            "updatedAt": updated,
+        })
+    }
+
+    fn manifest_json(format: &str, schema_version: i32) -> String {
+        serde_json::json!({
+            "format": format,
+            "schemaVersion": schema_version,
+            "appVersion": "0.1.0",
+            "exportedAt": "2026-01-01T00:00:00Z",
+        })
+        .to_string()
+    }
+
+    fn build_zip(entries: &[(&str, String)]) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut buf);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            for (name, content) in entries {
+                zip.start_file(*name, opts).unwrap();
+                zip.write_all(content.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    fn backup_bytes(notes: Vec<Value>, settings: Value) -> Vec<u8> {
+        build_zip(&[
+            ("manifest.json", manifest_json(BACKUP_FORMAT, SCHEMA_VERSION)),
+            (
+                "data.json",
+                serde_json::json!({"notes": notes, "settings": settings}).to_string(),
+            ),
+        ])
+    }
+
+    fn read_entry(bytes: &[u8], name: &str) -> String {
+        let mut archive = ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
+        let mut text = String::new();
+        let mut file = archive.by_name(name).unwrap();
+        file.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bnotes-test-{tag}-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    // ----- Export ----------------------------------------------------------
+
+    #[test]
+    fn export_roundtrip_preserves_notes() {
+        let db1 = test_db();
+        let mut note = make_note(ID_A, "Eröffnung „Teil 1“", T2);
+        note.category = "Kongress".to_string();
+        note.source_kind = "paste".to_string();
+        note.body_json = doc("Beispieltext mit Umlauten: äöüß").to_string();
+        insert_local(&db1, &note);
+        insert_local(&db1, &make_note(ID_B, "Zweite Notiz", T3));
+
+        let dir = temp_dir("roundtrip");
+        let path = dir.join("sicherung.bnotes");
+        let count = {
+            let conn = db1.0.lock().unwrap();
+            backup_export_core(&conn, &path).unwrap()
+        };
+        assert_eq!(count, 2);
+
+        let bytes = std::fs::read(&path).unwrap();
+        // Das Archiv enthält genau manifest.json und data.json.
+        let archive = ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+        let mut names: Vec<String> = archive.file_names().map(String::from).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["data.json".to_string(), "manifest.json".to_string()]
+        );
+
+        let manifest: Manifest = serde_json::from_str(&read_entry(&bytes, "manifest.json")).unwrap();
+        assert_eq!(manifest.format, BACKUP_FORMAT);
+        assert_eq!(manifest.schema_version, SCHEMA_VERSION);
+        assert_eq!(
+            manifest.app_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        assert!(DateTime::parse_from_rfc3339(manifest.exported_at.as_deref().unwrap()).is_ok());
+
+        let data: Value = serde_json::from_str(&read_entry(&bytes, "data.json")).unwrap();
+        let notes_out = data["notes"].as_array().unwrap();
+        assert_eq!(notes_out.len(), 2);
+        // bodyJson ist eine JSON-Zeichenkette (exakter Round-Trip).
+        assert!(notes_out[0]["bodyJson"].is_string());
+        // Einstellungen: alle Registry-Schlüssel mit Defaults aufgefüllt.
+        let settings = data["settings"].as_object().unwrap();
+        assert_eq!(settings.len(), 24);
+        assert_eq!(settings["defaultCategory"], serde_json::json!("Allgemein"));
+
+        // Import in eine leere Datenbank: Notizen identisch.
+        let db2 = test_db();
+        let preview = {
+            let conn = db2.0.lock().unwrap();
+            backup_preview_core(&conn, &bytes).unwrap()
+        };
+        assert_eq!(preview.note_count, 2);
+        assert_eq!(preview.new_count, 2);
+        assert_eq!(preview.existing_count, 0);
+        {
+            let mut conn = db2.0.lock().unwrap();
+            let staged = parse_backup(&bytes).unwrap();
+            let result = backup_import_commit_core(&mut conn, staged, "replace").unwrap();
+            assert_eq!(result.inserted, 2);
+        }
+        for id in [ID_A, ID_B] {
+            assert_eq!(fetch_note(&db1, id), fetch_note(&db2, id), "Notiz {id}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn export_excludes_bible_and_reading_state() {
+        let db = test_db();
+        insert_local(&db, &make_note(ID_A, "Notiz", T1));
+        {
+            let conn = db.0.lock().unwrap();
+            conn.execute("INSERT INTO bible_meta (key, value) VALUES ('quelle', 'test')", [])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO bible_verses (book, chapter, verse, text, text_fold)
+                 VALUES (1, 1, 1, 'Testvers', 'testvers')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO reading_state (id, book, chapter, verse, updated_at)
+                 VALUES (1, 1, 1, 1, ?1)",
+                params![T1],
+            )
+            .unwrap();
+        }
+        let dir = temp_dir("excludes");
+        let path = dir.join("sicherung.bnotes");
+        {
+            let conn = db.0.lock().unwrap();
+            backup_export_core(&conn, &path).unwrap();
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        let archive = ZipArchive::new(std::io::Cursor::new(bytes.clone())).unwrap();
+        let mut names: Vec<String> = archive.file_names().map(String::from).collect();
+        names.sort();
+        assert_eq!(names, vec!["data.json".to_string(), "manifest.json".to_string()]);
+        let data: Value = serde_json::from_str(&read_entry(&bytes, "data.json")).unwrap();
+        let obj = data.as_object().unwrap();
+        assert!(!obj.contains_key("bibleVerses"));
+        assert!(!obj.contains_key("readingState"));
+        assert!(!obj.contains_key("bibleMeta"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    // ----- Vorschau --------------------------------------------------------
+
+    #[test]
+    fn preview_counts_without_writing() {
+        let db = test_db();
+        insert_local(&db, &make_note(ID_A, "A lokal", T1));
+        insert_local(&db, &make_note(ID_B, "B lokal", T1));
+
+        let backup = backup_bytes(
+            vec![
+                note_json(ID_A, "A neuer", &doc("A neu"), "Allgemein", "manual", T1, T3),
+                note_json(ID_B, "B gleich", &doc("B gleich"), "Allgemein", "manual", T1, T1),
+                note_json(ID_C, "C neu", &doc("C"), "Allgemein", "manual", T1, T2),
+            ],
+            serde_json::json!({}),
+        );
+        let preview = {
+            let conn = db.0.lock().unwrap();
+            backup_preview_core(&conn, &backup).unwrap()
+        };
+        assert_eq!(preview.note_count, 3);
+        assert_eq!(preview.new_count, 1);
+        assert_eq!(preview.existing_count, 2);
+        assert_eq!(preview.newer_count, 1);
+        assert!(!preview.preview_id.is_empty());
+        // Die Vorschau schreibt nichts.
+        assert_eq!(note_count(&db), 2);
+        let conn = db.0.lock().unwrap();
+        let title: String = conn
+            .query_row("SELECT title FROM notes WHERE id = ?1", params![ID_A], |r| r.get(0))
+            .unwrap();
+        assert_eq!(title, "A lokal");
+    }
+
+    #[test]
+    fn preview_reports_manifest_info() {
+        let db = test_db();
+        let backup = build_zip(&[
+            (
+                "manifest.json",
+                serde_json::json!({
+                    "format": "bnotes",
+                    "schemaVersion": 1,
+                    "appVersion": "9.9.9",
+                    "exportedAt": "2026-06-01T12:00:00Z",
+                })
+                .to_string(),
+            ),
+            (
+                "data.json",
+                serde_json::json!({"notes": [], "settings": {}}).to_string(),
+            ),
+        ]);
+        let conn = db.0.lock().unwrap();
+        let preview = backup_preview_core(&conn, &backup).unwrap();
+        assert_eq!(preview.app_version, "9.9.9");
+        assert_eq!(preview.exported_at.as_deref(), Some("2026-06-01T12:00:00Z"));
+        assert_eq!(preview.note_count, 0);
+
+        // Manifest ohne optionale Felder wird ebenfalls akzeptiert.
+        let minimal = build_zip(&[
+            (
+                "manifest.json",
+                serde_json::json!({"format": "bnotes", "schemaVersion": 1}).to_string(),
+            ),
+            (
+                "data.json",
+                serde_json::json!({"notes": [], "settings": {}}).to_string(),
+            ),
+        ]);
+        let preview = backup_preview_core(&conn, &minimal).unwrap();
+        assert_eq!(preview.app_version, "unbekannt");
+        assert!(preview.exported_at.is_none());
+    }
+
+    // ----- Ablehnungen -----------------------------------------------------
+
+    #[test]
+    fn rejects_invalid_archives() {
+        // Leere Datei.
+        assert!(parse_backup(&[]).is_err());
+        // Kein ZIP.
+        assert!(parse_backup(b"keine zip-datei").is_err());
+        // ZIP ohne manifest.json.
+        let bytes = build_zip(&[("data.json", "{}".to_string())]);
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("manifest.json"), "err: {err}");
+        // ZIP ohne data.json.
+        let bytes = build_zip(&[("manifest.json", manifest_json("bnotes", 1))]);
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("data.json"), "err: {err}");
+        // Falsches Format.
+        let bytes = build_zip(&[
+            ("manifest.json", manifest_json("andere-app", 1)),
+            ("data.json", serde_json::json!({"notes": [], "settings": {}}).to_string()),
+        ]);
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains(".bnotes-Backup"), "err: {err}");
+        // Neuere Schema-Version: App muss zuerst aktualisiert werden.
+        let bytes = build_zip(&[
+            ("manifest.json", manifest_json("bnotes", 2)),
+            ("data.json", serde_json::json!({"notes": [], "settings": {}}).to_string()),
+        ]);
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("aktualisieren"), "err: {err}");
+    }
+
+    #[test]
+    fn rejects_invalid_notes() {
+        // Ungültige Kennung.
+        let bytes = backup_bytes(
+            vec![note_json("kein-uuid", "T", &doc("x"), "Allgemein", "manual", T1, T1)],
+            serde_json::json!({}),
+        );
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("Kennung"), "err: {err}");
+        // Unbekannte Kategorie.
+        let bytes = backup_bytes(
+            vec![note_json(ID_A, "T", &doc("x"), "Unbekannt", "manual", T1, T1)],
+            serde_json::json!({}),
+        );
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("Kategorie"), "err: {err}");
+        // Unbekannter Quellen-Typ.
+        let bytes = backup_bytes(
+            vec![note_json(ID_A, "T", &doc("x"), "Allgemein", "irc", T1, T1)],
+            serde_json::json!({}),
+        );
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("Quellen"), "err: {err}");
+        // bodyJson ist kein JSON.
+        let bytes = backup_bytes(
+            vec![note_json(ID_A, "T", "{kein json", "Allgemein", "manual", T1, T1)],
+            serde_json::json!({}),
+        );
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("bodyJson"), "err: {err}");
+        // Leerer Titel.
+        let bytes = backup_bytes(
+            vec![note_json(ID_A, "   ", &doc("x"), "Allgemein", "manual", T1, T1)],
+            serde_json::json!({}),
+        );
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("Titel"), "err: {err}");
+        // Ungültiger Zeitstempel.
+        let bytes = backup_bytes(
+            vec![note_json(ID_A, "T", &doc("x"), "Allgemein", "manual", "gestern", T1)],
+            serde_json::json!({}),
+        );
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("createdAt"), "err: {err}");
+        // Doppelte Kennungen.
+        let bytes = backup_bytes(
+            vec![
+                note_json(ID_A, "Eins", &doc("1"), "Allgemein", "manual", T1, T1),
+                note_json(ID_A, "Zwei", &doc("2"), "Allgemein", "manual", T1, T1),
+            ],
+            serde_json::json!({}),
+        );
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("doppelte Kennung"), "err: {err}");
+        // settings ist kein Objekt.
+        let bytes = build_zip(&[
+            ("manifest.json", manifest_json("bnotes", 1)),
+            (
+                "data.json",
+                serde_json::json!({"notes": [], "settings": "kaputt"}).to_string(),
+            ),
+        ]);
+        let err = parse_backup(&bytes).unwrap_err().to_string();
+        assert!(err.contains("Einstellungen"), "err: {err}");
+    }
+
+    // ----- Zusammenführen ----------------------------------------------------
+
+    #[test]
+    fn merge_updates_newer_inserts_new_keeps_local() {
+        let db = test_db();
+        insert_local(&db, &make_note(ID_A, "A alt", T1));
+        insert_local(&db, &make_note(ID_B, "B nur lokal", T1));
+
+        let backup = backup_bytes(
+            vec![
+                note_json(
+                    ID_A,
+                    "A aus Backup",
+                    &doc("A neuer Inhalt"),
+                    "Kongress",
+                    "manual",
+                    T1,
+                    T3,
+                ),
+                note_json(ID_C, "C neu", &doc("C"), "Arbeitsheft", "paste", T1, T2),
+            ],
+            serde_json::json!({"defaultCategory": "Kongress"}),
+        );
+        {
+            let mut conn = db.0.lock().unwrap();
+            let staged = parse_backup(&backup).unwrap();
+            let result = backup_import_commit_core(&mut conn, staged, "merge").unwrap();
+            assert_eq!(result.inserted, 1);
+            assert_eq!(result.updated, 1);
+            assert_eq!(result.settings_restored, 0);
+        }
+        assert_eq!(note_count(&db), 3);
+        // A wurde aus dem Backup aktualisiert.
+        let (title, body_json, category, _, _, updated) = fetch_note(&db, ID_A);
+        assert_eq!(title, "A aus Backup");
+        assert_eq!(category, "Kongress");
+        assert_eq!(updated, T3);
+        assert_eq!(body_json, doc("A neuer Inhalt"));
+        // B (nur lokal) bleibt unverändert.
+        let (title, _, _, _, _, _) = fetch_note(&db, ID_B);
+        assert_eq!(title, "B nur lokal");
+        // C wurde eingefügt.
+        let (title, _, category, source_kind, _, _) = fetch_note(&db, ID_C);
+        assert_eq!(title, "C neu");
+        assert_eq!(category, "Arbeitsheft");
+        assert_eq!(source_kind, "paste");
+        // Zusammenführen lässt die Einstellungen unberührt.
+        let conn = db.0.lock().unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM settings", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    // ----- Ersetzen -----------------------------------------------------------
+
+    #[test]
+    fn replace_restores_notes_and_settings_keeps_bible() {
+        let db = test_db();
+        insert_local(&db, &make_note(ID_A, "A lokal", T1));
+        insert_local(&db, &make_note(ID_B, "B lokal", T1));
+        {
+            let conn = db.0.lock().unwrap();
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('defaultCategory', '\"Kongress\"')",
+                [],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO bible_meta (key, value) VALUES ('quelle', 'test')", [])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO bible_verses (book, chapter, verse, text, text_fold)
+                 VALUES (1, 1, 1, 'Testvers', 'testvers')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO reading_state (id, book, chapter, verse, updated_at)
+                 VALUES (1, 2, 3, 4, ?1)",
+                params![T1],
+            )
+            .unwrap();
+        }
+
+        let backup = backup_bytes(
+            vec![
+                note_json(ID_C, "C aus Backup", &doc("C"), "Kongress", "manual", T1, T2),
+                note_json(ID_D, "D aus Backup", &doc("D"), "Allgemein", "manual", T1, T2),
+            ],
+            serde_json::json!({
+                "defaultCategory": "Arbeitsheft",
+                "fontSize": 18,
+                "themeMode": "defekt",
+                "unbekannterSchluessel": "x",
+            }),
+        );
+        {
+            let mut conn = db.0.lock().unwrap();
+            let staged = parse_backup(&backup).unwrap();
+            let result = backup_import_commit_core(&mut conn, staged, "replace").unwrap();
+            assert_eq!(result.inserted, 2);
+            assert_eq!(result.updated, 0);
+            // Nur die beiden gültigen bekannten Schlüssel werden übernommen.
+            assert_eq!(result.settings_restored, 2);
+        }
+        assert_eq!(note_count(&db), 2);
+        let (title, _, _, _, _, _) = fetch_note(&db, ID_C);
+        assert_eq!(title, "C aus Backup");
+        let conn = db.0.lock().unwrap();
+        let gone: Option<i64> = conn
+            .query_row("SELECT 1 FROM notes WHERE id = ?1", params![ID_A], |r| r.get(0))
+            .optional()
+            .unwrap();
+        assert!(gone.is_none());
+        // Einstellungen wiederhergestellt; ungültige/unbekannte Werte übersprungen.
+        let value: String = conn
+            .query_row("SELECT value FROM settings WHERE key = 'defaultCategory'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(value, "\"Arbeitsheft\"");
+        let value: String = conn
+            .query_row("SELECT value FROM settings WHERE key = 'fontSize'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(value, "18");
+        let theme: Option<i64> = conn
+            .query_row("SELECT 1 FROM settings WHERE key = 'themeMode'", [], |r| r.get(0))
+            .optional()
+            .unwrap();
+        assert!(theme.is_none());
+        // Bibel-Datenbank und Lesestatus bleiben erhalten.
+        let verses: i64 = conn
+            .query_row("SELECT COUNT(*) FROM bible_verses", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(verses, 1);
+        let (book, chapter): (i64, i64) = conn
+            .query_row(
+                "SELECT book, chapter FROM reading_state WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((book, chapter), (2, 3));
+    }
+
+    // ----- Rollback und Modus --------------------------------------------------
+
+    #[test]
+    fn commit_rolls_back_on_invalid_title_merge() {
+        let db = test_db();
+        insert_local(&db, &make_note(ID_B, "B bleibt", T1));
+        let long_title = "x".repeat(201);
+        let backup = backup_bytes(
+            vec![
+                note_json(ID_A, "A würde passen", &doc("A"), "Allgemein", "manual", T1, T2),
+                note_json(ID_C, &long_title, &doc("C"), "Allgemein", "manual", T1, T2),
+            ],
+            serde_json::json!({}),
+        );
+        let result = {
+            let mut conn = db.0.lock().unwrap();
+            let staged = parse_backup(&backup).unwrap();
+            backup_import_commit_core(&mut conn, staged, "merge")
+        };
+        assert!(result.is_err());
+        // Nichts geschrieben: nur die ursprüngliche Notiz existiert.
+        assert_eq!(note_count(&db), 1);
+        let conn = db.0.lock().unwrap();
+        let gone: Option<i64> = conn
+            .query_row("SELECT 1 FROM notes WHERE id = ?1", params![ID_A], |r| r.get(0))
+            .optional()
+            .unwrap();
+        assert!(gone.is_none());
+    }
+
+    #[test]
+    fn commit_rolls_back_on_invalid_title_replace() {
+        let db = test_db();
+        insert_local(&db, &make_note(ID_A, "A bleibt", T1));
+        let long_title = "x".repeat(201);
+        let backup = backup_bytes(
+            vec![note_json(ID_C, &long_title, &doc("C"), "Allgemein", "manual", T1, T2)],
+            serde_json::json!({}),
+        );
+        let result = {
+            let mut conn = db.0.lock().unwrap();
+            let staged = parse_backup(&backup).unwrap();
+            backup_import_commit_core(&mut conn, staged, "replace")
+        };
+        assert!(result.is_err());
+        assert_eq!(note_count(&db), 1);
+        let (title, _, _, _, _, _) = fetch_note(&db, ID_A);
+        assert_eq!(title, "A bleibt");
+    }
+
+    #[test]
+    fn commit_rejects_unknown_mode() {
+        let db = test_db();
+        let backup = backup_bytes(vec![], serde_json::json!({}));
+        let mut conn = db.0.lock().unwrap();
+        let staged = parse_backup(&backup).unwrap();
+        let result = backup_import_commit_core(&mut conn, staged, "loschen");
+        assert!(result.is_err());
+    }
+
+    // ----- Markdown-Konvertierung ----------------------------------------------
+
+    #[test]
+    fn markdown_converts_all_block_types() {
+        let doc_json = serde_json::json!({
+            "type": "doc",
+            "content": [
+                {"type": "heading", "attrs": {"level": 2}, "content": [
+                    {"type": "text", "text": "Überschrift"}
+                ]},
+                {"type": "paragraph", "content": [
+                    {"type": "text", "text": "normal "},
+                    {"type": "text", "text": "wichtig", "marks": [{"type": "strong"}]},
+                    {"type": "text", "text": " "},
+                    {"type": "text", "text": "kursiv", "marks": [{"type": "em"}]},
+                    {"type": "text", "text": " "},
+                    {"type": "text", "text": "unterstrichen", "marks": [{"type": "underline"}]},
+                    {"type": "text", "text": " "},
+                    {"type": "text", "text": "Link", "marks": [
+                        {"type": "link", "attrs": {"href": "https://example.org"}}
+                    ]}
+                ]},
+                {"type": "bullet_list", "content": [
+                    {"type": "list_item", "content": [
+                        {"type": "paragraph", "content": [{"type": "text", "text": "eins"}]}
+                    ]},
+                    {"type": "list_item", "content": [
+                        {"type": "paragraph", "content": [{"type": "text", "text": "zwei"}]},
+                        {"type": "bullet_list", "content": [
+                            {"type": "list_item", "content": [
+                                {"type": "paragraph", "content": [
+                                    {"type": "text", "text": "verschachtelt"}
+                                ]}
+                            ]}
+                        ]}
+                    ]}
+                ]},
+                {"type": "ordered_list", "content": [
+                    {"type": "list_item", "content": [
+                        {"type": "paragraph", "content": [{"type": "text", "text": "erste"}]}
+                    ]},
+                    {"type": "list_item", "content": [
+                        {"type": "paragraph", "content": [{"type": "text", "text": "zweite"}]}
+                    ]}
+                ]},
+                {"type": "bibleQuote", "attrs": {"reference": "Psalm 23:1", "translation": "NWT"},
+                 "content": [
+                    {"type": "paragraph", "content": [
+                        {"type": "text", "text": "Jehova ist mein Hirte."}
+                    ]}
+                ]},
+                {"type": "blockquote", "content": [
+                    {"type": "paragraph", "content": [{"type": "text", "text": "Zitat ohne Quelle"}]}
+                ]},
+                {"type": "horizontal_rule"}
+            ]
+        });
+        let md = doc_to_markdown(&doc_json);
+        assert!(md.starts_with("## Überschrift\n\n"), "md: {md}");
+        assert!(
+            md.contains("normal **wichtig** *kursiv* unterstrichen [Link](https://example.org)"),
+            "md: {md}"
+        );
+        assert!(md.contains("- eins\n- zwei\n  - verschachtelt"), "md: {md}");
+        assert!(md.contains("1. erste\n2. zweite"), "md: {md}");
+        assert!(
+            md.contains("> *Psalm 23:1 · NWT*\n>\n> Jehova ist mein Hirte."),
+            "md: {md}"
+        );
+        assert!(md.contains("> Zitat ohne Quelle"), "md: {md}");
+        assert!(md.ends_with("---\n"), "md: {md}");
+    }
+
+    #[test]
+    fn markdown_escapes_special_characters() {
+        let doc_json = serde_json::json!({
+            "type": "doc",
+            "content": [
+                {"type": "paragraph", "content": [
+                    {"type": "text", "text": r"a*b_c[d]e<f>g\h`i`"}
+                ]}
+            ]
+        });
+        let md = doc_to_markdown(&doc_json);
+        assert!(md.contains(r"a\*b\_c\[d\]e\<f\>g\\h\`i\`"), "md: {md}");
+    }
+
+    #[test]
+    fn markdown_empty_doc_has_no_body() {
+        let doc_json = serde_json::json!({"type": "doc", "content": []});
+        assert_eq!(doc_to_markdown(&doc_json), "");
+    }
+
+    #[test]
+    fn markdown_filename_sanitization() {
+        assert_eq!(
+            sanitize_filename_base("a/b\\c:d*e?f\"g<h>i|j"),
+            "a-b-c-d-e-f-g-h-i-j"
+        );
+        assert_eq!(sanitize_filename_base("  Titel  "), "Titel");
+        assert_eq!(sanitize_filename_base("Ende..."), "Ende");
+        assert_eq!(sanitize_filename_base(""), "notiz");
+        assert_eq!(sanitize_filename_base("..."), "notiz");
+        assert_eq!(
+            sanitize_filename_base("Gemeinnötig – Kongress"),
+            "Gemeinnötig – Kongress"
+        );
+        assert_eq!(sanitize_filename_base(&format!("x{}", '\u{1}')), "x-");
+        let long = "y".repeat(80);
+        assert_eq!(sanitize_filename_base(&long).chars().count(), 60);
+    }
+
+    #[test]
+    fn unique_filename_appends_suffix_on_collision() {
+        let dir = temp_dir("collision");
+        std::fs::write(dir.join("Titel.md"), "alt").unwrap();
+        let mut used = HashSet::new();
+        assert_eq!(unique_filename("Titel", &dir, &mut used), "Titel-2.md");
+        assert_eq!(unique_filename("Titel", &dir, &mut used), "Titel-3.md");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn frontmatter_escapes_quotes_in_title() {
+        let fm = front_matter("Sag \"Hallo\"", "Allgemein", T1);
+        assert!(
+            fm.contains("title: \"Sag \\\"Hallo\\\"\""),
+            "fm: {fm}"
+        );
+    }
+
+    // ----- Markdown-Export ------------------------------------------------------
+
+    #[test]
+    fn markdown_export_writes_utf8_files_with_frontmatter() {
+        let db = test_db();
+        let mut note = make_note(ID_A, "Gemeinnötig „Teil 1“", T2);
+        note.body_json = doc("Erster Absatz mit äöü.").to_string();
+        insert_local(&db, &note);
+        // Gleicher Titel → Kollision, Suffix -2.
+        insert_local(&db, &make_note(ID_B, "Gemeinnötig „Teil 1“", T3));
+
+        let dir = temp_dir("md-export");
+        let count = {
+            let conn = db.0.lock().unwrap();
+            markdown_export_core(&conn, &dir, None).unwrap()
+        };
+        assert_eq!(count, 2);
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 2);
+        let first = std::fs::read_to_string(dir.join(&names[0])).unwrap();
+        let second = std::fs::read_to_string(dir.join(&names[1])).unwrap();
+        // Frontmatter in beiden Dateien (Reihenfolge der Notizen ist stabil
+        // nach Titel, hier identisch — beide tragen denselben Titel).
+        for content in [&first, &second] {
+            assert!(
+                content.starts_with("---\ntitle: \"Gemeinnötig „Teil 1“\"\ncategory: Allgemein\nupdated: "),
+                "content: {content}"
+            );
+            assert!(content.contains("\n---\n\n"), "content: {content}");
+        }
+        // bodies: eine Datei trägt A, die andere B.
+        let both = format!("{first}{second}");
+        assert!(both.contains("Erster Absatz mit äöü."), "both: {both}");
+        assert!(both.contains("Inhalt von Gemeinnötig „Teil 1“"), "both: {both}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn markdown_export_single_note() {
+        let db = test_db();
+        insert_local(&db, &make_note(ID_A, "Eine", T2));
+        insert_local(&db, &make_note(ID_B, "Zwei", T3));
+        let dir = temp_dir("md-single");
+        let count = {
+            let conn = db.0.lock().unwrap();
+            markdown_export_core(&conn, &dir, Some(ID_B)).unwrap()
+        };
+        assert_eq!(count, 1);
+        assert!(dir.join("Zwei.md").exists());
+        assert!(!dir.join("Eine.md").exists());
+        // Unbekannte Kennung → Fehler.
+        let conn = db.0.lock().unwrap();
+        let err = markdown_export_core(
+            &conn,
+            &dir,
+            Some("99999999-9999-4999-8999-999999999999"),
+        )
+        .unwrap_err();
+        assert!(matches!(err, AppError::NotFound(_)), "err: {err}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn markdown_export_requires_existing_directory() {
+        let db = test_db();
+        let dir = std::env::temp_dir().join(format!("bnotes-test-fehlt-{}", Uuid::new_v4()));
+        let conn = db.0.lock().unwrap();
+        let err = markdown_export_core(&conn, &dir, None).unwrap_err();
+        assert!(err.to_string().contains("Zielverzeichnis"), "err: {err}");
+    }
+}

@@ -1581,7 +1581,9 @@ mod tests {
 
     #[test]
     fn missing_file_is_reported() {
-        let err = read_epub_file("/definitiv/gibt/es/nicht/epub12345.epub").unwrap_err();
+        // Bewusst ohne Publikations-Endung (Content-Regel): die Datei
+        // existiert nicht, der Endung fehlt es hier nur zur Veranschaulichung.
+        let err = read_epub_file("/definitiv/gibt/es/nicht/band12345").unwrap_err();
         assert!(err.to_string().contains("konnte nicht gelesen werden"));
         let err = read_epub_file("   ").unwrap_err();
         assert!(err.to_string().contains("Kein Dateipfad"));
