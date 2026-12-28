@@ -77,8 +77,8 @@ mod tests {
 
     fn seed_note(conn: &rusqlite::Connection, id: &str, source: &str, updated: &str) {
         conn.execute(
-            "INSERT INTO notes (id, title, body_json, body_text, body_text_fold, category, source_kind, created_at, updated_at)
-             VALUES (?1, ?2, '{\"type\":\"doc\"}', ?2, ?2, 'Allgemein', ?3, ?4, ?4)",
+            "INSERT INTO notes (id, title, body_json, body_text, body_text_fold, source_kind, created_at, updated_at)
+             VALUES (?1, ?2, '{\"type\":\"doc\"}', ?2, ?2, ?3, ?4, ?4)",
             rusqlite::params![id, format!("Notiz {id}"), source, updated],
         )
         .unwrap();

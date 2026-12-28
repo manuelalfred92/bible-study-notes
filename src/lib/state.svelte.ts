@@ -1,8 +1,8 @@
 /**
  * Geteilter App-Zustand (Svelte-5-Runes-Modul).
  *
- * Bewusst modul-global: Notizen-Auswahl, Entwurf, aktive Kategorie und
- * aktiver Bereich überleben Pane-Remounts beim Layoutwechsel (Task 3.5).
+ * Bewusst modul-global: Notizen-Auswahl, Entwurf und aktiver Bereich
+ * überleben Pane-Remounts beim Layoutwechsel (Task 3.5).
  * Die Datenquellen sind austauschbar: `backend` ruft im Betrieb Tauri-IPC,
  * Tests injizieren einen In-Memory-Stub.
  *
@@ -23,7 +23,7 @@
  * `drafts` werden per splice/delete verändert, nie neu gebunden. `backend`
  * ist kein reaktiver Zustand und bleibt ein normales `export let`.
  */
-import type { Category, Note, NoteSummary, SourceKind, Tag } from "./api";
+import type { Note, NoteSummary, SourceKind, Tag } from "./api";
 import { settings } from "./settings.svelte";
 import {
   bodyTextFromDocJSON,
@@ -32,8 +32,8 @@ import {
   type DocJSON,
 } from "./richtext";
 
-// Für Komponenten: Category und Tag aus dem zentralen State-Modul beziehen.
-export type { Category, Tag };
+// Für Komponenten: Tag aus dem zentralen State-Modul beziehen.
+export type { Tag };
 
 export type Area = "notizen" | "bibel" | "import" | "einstellungen";
 
@@ -43,8 +43,6 @@ export interface NoteDraft {
   bodyText: string;
   /** ProseMirror-Dokument des Richten-Texts; null bis geladen/geschrieben. */
   bodyJson: DocJSON | null;
-  /** Kategorie; null = noch keine Auswahl (beim Anlegen greift der Standard). */
-  category: Category | null;
   /** Zugordnete Tag-Kennungen (Merge: Editor speichert bei Notizanlage mit). */
   tagIds: string[];
   /** Ungespeicherte Änderungen seit dem letzten Speichern. */
@@ -64,15 +62,13 @@ export interface PendingNav {
 
 export interface Backend {
   listNotes(filter: {
-    category: Category | null;
     query: string | null;
-    /** Tag-Kennung; nur Notizen mit diesem Tag (Spec: notes — Tag-Filter). */
+    /** Tag-Kennung; nur Notizen mit diesem Tag (einziger Klassen-Filter). */
     tag?: string | null;
   }): Promise<NoteSummary[]>;
   getNote(id: string): Promise<Note>;
   createNote(input: {
     title: string;
-    category: Category;
     bodyText: string;
     bodyJson?: unknown;
     /** Quellen-Kennzeichnung (Paste-Import); Standard: „manual". */
@@ -82,14 +78,9 @@ export interface Backend {
   }): Promise<Note>;
   updateNote(
     id: string,
-    input: { title?: string; bodyText?: string; bodyJson?: unknown; category?: Category },
+    input: { title?: string; bodyText?: string; bodyJson?: unknown },
   ): Promise<Note>;
   deleteNote(id: string): Promise<void>;
-  /**
-   * Notiz-Zähler pro Kategorie für die Filter-Chips (Spec: notes).
-   * `query` ist der aktive Suchfilter (Titel UND Text), oder null.
-   */
-  categoryCounts(query: string | null): Promise<Partial<Record<Category, number>>>;
   /** Alle nutzerdefinierten Tags, alphabetisch (Spec: notes — Tags). */
   listTags(): Promise<Tag[]>;
   createTag(name: string): Promise<Tag>;
@@ -118,7 +109,6 @@ export interface Backend {
 export const ui = $state({
   activeArea: "notizen" as Area,
   selectedNoteId: null as string | null,
-  activeCategory: null as Category | null,
   searchQuery: "",
   notesLoaded: false,
   /** Nur der kompakte Einzelpane-Zustand: Editor über Listenseite gelegt. */
@@ -142,8 +132,6 @@ export const ui = $state({
 export const notes = $state<NoteSummary[]>([]);
 /** Entwürfe pro Notiz-ID; überleben Pane-Remounts (Task 3.5). */
 export const drafts = $state<Record<string, NoteDraft>>({});
-/** Zähler pro Kategorie (Filter-Chips); „Alle“ ist die Summe. */
-export const categoryCounts = $state<Partial<Record<Category, number>>>({});
 
 /**
  * Alle nutzerdefinierten Tags plus Zähler pro Tag-Kennung (Tag-Filter).
@@ -164,10 +152,6 @@ export function setBackend(b: Backend): void {
 
 export function setActiveArea(a: Area): void {
   ui.activeArea = a;
-}
-
-export function setActiveCategory(c: Category | null): void {
-  ui.activeCategory = c;
 }
 
 export function setSearchQuery(q: string): void {
@@ -201,7 +185,6 @@ export async function refreshNotes(): Promise<void> {
       0,
       notes.length,
       ...(await backend.listNotes({
-        category: ui.activeCategory,
         query,
         tag: ui.activeTagId,
       })),
@@ -211,21 +194,11 @@ export async function refreshNotes(): Promise<void> {
     // Backend fehlt (Browser ohne Tauri): Liste bleibt leer, UI meldet es.
     ui.notesLoaded = false;
   }
-  // Zähler laufen parallel zur Liste mit demselben Suchfilter.
-  try {
-    const counts = await backend.categoryCounts(query);
-    for (const key of Object.keys(categoryCounts)) {
-      delete categoryCounts[key as Category];
-    }
-    Object.assign(categoryCounts, counts);
-  } catch {
-    // Zähler dürfen die Liste nie bremsen.
-  }
   try {
     const tagCounts = await backend.tagCounts(query);
     tagsState.counts = tagCounts;
   } catch {
-    // dito.
+    // Zähler dürfen die Liste nie bremsen.
   }
 }
 
@@ -255,7 +228,6 @@ export function draftFor(id: string): NoteDraft {
       title: "",
       bodyText: "",
       bodyJson: null,
-      category: null,
       tagIds: [],
       dirty: false,
       loaded: false,
@@ -281,7 +253,6 @@ export async function loadNoteIntoDraft(id: string): Promise<void> {
   if (draft.dirty) return; // Race: Nutzer hat schon getippt.
   draft.title = full.title;
   draft.bodyText = full.bodyText;
-  draft.category = full.category;
   draft.tagIds = full.tags.map((t) => t.id);
   draft.bodyJson = isRichDocJSON(full.bodyJson)
     ? full.bodyJson
@@ -314,15 +285,13 @@ async function saveDraftInner(key: string, draft: NoteDraft): Promise<void> {
   const bodyText = bodyTextFromDocJSON(bodyJson);
   // Nur der Platzhalter-Entwurf „neu" wird angelegt; echte IDs werden
   // immer aktualisiert — auch wenn die Notiz durch einen aktiven
-  // Kategorie-/Suchfilter gerade nicht in der Liste steht.
+  // Kategorien- oder Suchfilter gerade nicht in der Liste steht.
   if (key === "neu") {
     // Erstentwurf anlegen und Entwurf auf die echte ID umziehen.
     const created = await backend.createNote({
       // Rust validiert leere Titel; der Editor zeigt „Ohne Titel“ als
       // Platzhalter, gespeichert wird ein ausfüllbarer Titel.
       title: draft.title.trim() || "Ohne Titel",
-      category:
-        draft.category ?? ui.activeCategory ?? settings.defaultCategory,
       bodyText,
       bodyJson,
       tagIds: draft.tagIds,
@@ -330,7 +299,6 @@ async function saveDraftInner(key: string, draft: NoteDraft): Promise<void> {
     const fresh = draftFor(created.id);
     fresh.title = created.title;
     fresh.bodyText = created.bodyText;
-    fresh.category = created.category;
     fresh.tagIds = created.tags.map((t) => t.id);
     fresh.bodyJson = isRichDocJSON(created.bodyJson)
       ? created.bodyJson
@@ -353,25 +321,6 @@ async function saveDraftInner(key: string, draft: NoteDraft): Promise<void> {
       : bodyJson;
     draft.dirty = false;
   }
-  await refreshNotes();
-}
-
-/**
- * Kategorie einer Notiz ändern (Spec: notes „Assign a category").
- * Beim Erstentwurf („neu") gilt die Wahl erst beim Anlegen; bei
- * Bestandsnotizen wird sofort gespeichert und die Liste (+Zähler)
- * aktualisiert.
- */
-export async function setNoteCategory(
-  key: string,
-  category: Category,
-): Promise<void> {
-  const draft = draftFor(key);
-  draft.category = category;
-  if (key === "neu") return;
-  await backend.updateNote(key, { category });
-  const row = notes.find((n) => n.id === key);
-  if (row) row.category = category;
   await refreshNotes();
 }
 
@@ -674,12 +623,13 @@ function memoryBackend(): Backend {
     fold(n.title).includes(q) || fold(n.bodyText).includes(q);
 
   // Spiegel der Rust-Validierung (tags.rs): getrimmt, nicht leer, max.
-  // 40 Zeichen; Eindeutigkeit über die gefaltete Namen.
+  // 40 Zeichen; Eindeutigkeit über die gefaltete Namen. Die Meldung sagt
+  // „Kategorie" (UI-Bezeichnung), intern bleibt es Tags.
   const validateTagName = (name: string): string => {
     const trimmed = name.trim();
-    if (!trimmed) throw new Error("Der Tag-Name darf nicht leer sein.");
+    if (!trimmed) throw new Error("Der Kategorie-Name darf nicht leer sein.");
     if ([...trimmed].length > 40) {
-      throw new Error("Der Tag-Name darf höchstens 40 Zeichen lang sein.");
+      throw new Error("Der Kategorie-Name darf höchstens 40 Zeichen lang sein.");
     }
     return trimmed;
   };
@@ -687,7 +637,7 @@ function memoryBackend(): Backend {
     const f = fold(name);
     for (const t of tags.values()) {
       if (t.id !== exceptId && fold(t.name) === f) {
-        throw new Error("Ein Tag mit diesem Namen existiert bereits.");
+        throw new Error("Eine Kategorie mit diesem Namen existiert bereits.");
       }
     }
   };
@@ -695,7 +645,7 @@ function memoryBackend(): Backend {
     const out: Tag[] = [];
     for (const id of ids) {
       const t = tags.get(id);
-      if (!t) throw new Error(`Unbekannter Tag: ${id}`);
+      if (!t) throw new Error(`Unbekannte Kategorie: ${id}`);
       out.push({ ...t });
     }
     out.sort((a, b) => a.name.localeCompare(b.name, "de"));
@@ -703,9 +653,8 @@ function memoryBackend(): Backend {
   };
 
   return {
-    async listNotes({ category, query, tag }) {
+    async listNotes({ query, tag }) {
       let rows = [...store.values()];
-      if (category) rows = rows.filter((n) => n.category === category);
       if (tag) rows = rows.filter((n) => n.tags.some((t) => t.id === tag));
       if (query) {
         const q = fold(query);
@@ -716,7 +665,6 @@ function memoryBackend(): Backend {
         id: n.id,
         title: n.title,
         snippet: n.bodyText.slice(0, 96) + (n.bodyText.length > 96 ? "…" : ""),
-        category: n.category,
         createdAt: n.createdAt,
         updatedAt: n.updatedAt,
         tags: n.tags,
@@ -727,7 +675,7 @@ function memoryBackend(): Backend {
       if (!n) throw new Error(`Eintrag nicht gefunden: ${id}`);
       return n;
     },
-    async createNote({ title, category, bodyText, bodyJson, sourceKind, tagIds }) {
+    async createNote({ title, bodyText, bodyJson, sourceKind, tagIds }) {
       const id = `mem-${++seq}`;
       const json = bodyJson ?? docJSONFromText(bodyText);
       const n: Note = {
@@ -735,7 +683,6 @@ function memoryBackend(): Backend {
         title,
         bodyJson: json,
         bodyText: bodyText || bodyTextFromDocJSON(json),
-        category,
         sourceKind: sourceKind ?? "manual",
         createdAt: now(),
         updatedAt: now(),
@@ -744,11 +691,10 @@ function memoryBackend(): Backend {
       store.set(id, n);
       return n;
     },
-    async updateNote(id, { title, bodyText, bodyJson, category }) {
+    async updateNote(id, { title, bodyText, bodyJson }) {
       const n = store.get(id);
       if (!n) throw new Error(`Eintrag nicht gefunden: ${id}`);
       if (title !== undefined) n.title = title;
-      if (category !== undefined) n.category = category;
       if (bodyJson !== undefined) {
         n.bodyJson = bodyJson;
         n.bodyText = bodyText ?? bodyTextFromDocJSON(bodyJson);
@@ -761,18 +707,6 @@ function memoryBackend(): Backend {
     },
     async deleteNote(id) {
       if (!store.delete(id)) throw new Error(`Eintrag nicht gefunden: ${id}`);
-    },
-    async categoryCounts(query) {
-      const counts: Partial<Record<Category, number>> = {};
-      let rows = [...store.values()];
-      if (query) {
-        const q = fold(query);
-        rows = rows.filter((n) => matches(n, q));
-      }
-      for (const n of rows) {
-        counts[n.category] = (counts[n.category] ?? 0) + 1;
-      }
-      return counts;
     },
     async listTags() {
       return [...tags.values()].sort((a, b) =>

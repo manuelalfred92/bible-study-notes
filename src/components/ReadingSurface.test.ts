@@ -9,7 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import ReadingSurface from "./ReadingSurface.svelte";
-import { ui, setActiveArea, setActiveCategory, setSearchQuery } from "../lib/state.svelte";
+import { ui, setActiveArea, setSearchQuery } from "../lib/state.svelte";
 import { watchLayout } from "../lib/layout.svelte";
 import { initSettings, resetSettings, setSetting } from "../lib/settings.svelte";
 import { appStatus, resetAppStatus } from "../lib/status.svelte";
@@ -83,7 +83,7 @@ function surfaceKind(): string | null {
 
 beforeEach(async () => {
   setActiveArea("notizen");
-  setActiveCategory(null);
+  ui.activeTagId = null;
   setSearchQuery("");
   resetSettings();
   resetAppStatus();

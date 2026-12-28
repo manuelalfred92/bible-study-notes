@@ -217,13 +217,6 @@ export const SETTINGS_CATALOG: CatalogEntry[] = [
   },
   {
     group: "notizen-editor",
-    key: "defaultCategory",
-    title: "Standardkategorie für neue Notizen",
-    desc: "Kategorie für neue Notizen ohne explizite Auswahl.",
-    keywords: ["Kategorie", "Standard", "neue Notizen", "Allgemein", "Arbeitsheft", "Kongress"],
-  },
-  {
-    group: "notizen-editor",
     key: "importPreview",
     title: "Vorschau vor jedem Import",
     desc: "Zeigt vor dem Import eine Vorschau; ohne sie folgt eine Kompakt-Bestätigung.",

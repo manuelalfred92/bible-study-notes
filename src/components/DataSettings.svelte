@@ -40,18 +40,19 @@
   /** Rückfrage „Auch die Bibel löschen?“ (Task 3.1); Standard: Nein. */
   let deleteBibleToo = $state(false);
 
-  // „Notizen mit Tag löschen“ (Task 3.2): Tag wählen, bestätigen, löschen.
+  // „Notizen mit Kategorie löschen" (Task 3.2): Kategorie wählen,
+  // bestätigen, löschen. In der Technik sind es Tags.
   let tagDeleteId = $state("");
   let tagDeleteConfirming = $state(false);
   let tagDeleting = $state(false);
   let tagDoneMessage = $state("");
   let tagDeleteError = $state("");
 
-  /** Gewählter Tag für die Tag-Löschung (oder null bei „Tag wählen …“). */
+  /** Gewählte Kategorie für die Löschung (oder null bei „Kategorie wählen …"). */
   const tagDeleteSelected = $derived(
     tagsState.list.find((t) => t.id === tagDeleteId) ?? null,
   );
-  /** Anzahl Notizen mit dem gewählten Tag (für die Bestätigung). */
+  /** Anzahl Notizen mit der gewählten Kategorie (für die Bestätigung). */
   const tagDeleteCount = $derived(
     tagDeleteId ? (tagsState.counts[tagDeleteId] ?? 0) : 0,
   );
@@ -110,7 +111,7 @@
     deleteBibleToo = false;
   }
 
-  /** Löscht nur die Notizen des gewählten Tags (Task 3.2). */
+  /** Löscht nur die Notizen der gewählten Kategorie (Task 3.2). */
   async function confirmDeleteByTag(): Promise<void> {
     if (tagDeleting || !tagDeleteId) return;
     tagDeleting = true;
@@ -135,10 +136,10 @@
       await refreshNotes();
       tagDoneMessage =
         removed === 1
-          ? `1 Notiz mit Tag „${tagName}“ gelöscht.`
-          : `${removed} Notizen mit Tag „${tagName}“ gelöscht.`;
+          ? `1 Notiz mit Kategorie „${tagName}“ gelöscht.`
+          : `${removed} Notizen mit Kategorie „${tagName}“ gelöscht.`;
     } catch {
-      tagDeleteError = "Die Notizen mit diesem Tag konnten nicht gelöscht werden.";
+      tagDeleteError = "Die Notizen mit dieser Kategorie konnten nicht gelöscht werden.";
       tagDeleteConfirming = false;
     } finally {
       tagDeleting = false;
@@ -301,20 +302,20 @@
 
     <div class="set-row" data-testid="setting-row-deleteByTag">
       <div class="set-row-main">
-        <div class="set-row-title">Notizen mit Tag löschen</div>
-        <div class="set-row-desc">Entfernt nur die Notizen eines bestimmten Tags — alle anderen Notizen bleiben erhalten.</div>
+        <div class="set-row-title">Notizen mit Kategorie löschen</div>
+        <div class="set-row-desc">Entfernt nur die Notizen einer bestimmten Kategorie — alle anderen Notizen bleiben erhalten.</div>
         {#if tagsState.list.length === 0}
-          <div class="confirm-hint">Keine Tags vorhanden — lege zuerst einen Tag an.</div>
+          <div class="confirm-hint">Keine Kategorien vorhanden — lege zuerst eine Kategorie an.</div>
         {:else}
           <div class="tag-delete-row">
             <span class="select-wrap">
               <select
                 class="mini-select"
                 data-testid="tag-delete-select"
-                aria-label="Tag für die Löschung wählen"
+                aria-label="Kategorie für die Löschung wählen"
                 bind:value={tagDeleteId}
               >
-                <option value="">Tag wählen …</option>
+                <option value="">Kategorie wählen …</option>
                 {#each tagsState.list as tag (tag.id)}
                   <option value={tag.id}>{tag.name} ({tagsState.counts[tag.id] ?? 0})</option>
                 {/each}
@@ -344,10 +345,10 @@
               class="confirm-panel"
               data-testid="tag-delete-confirm-panel"
               role="alertdialog"
-              aria-label={`Notizen mit Tag ${tagDeleteSelected.name} löschen`}
+              aria-label={`Notizen mit Kategorie ${tagDeleteSelected.name} löschen`}
             >
               <div class="confirm-title" data-testid="tag-delete-confirm-title">
-                {tagDeleteCount} {tagDeleteCount === 1 ? "Notiz" : "Notizen"} mit Tag
+                {tagDeleteCount} {tagDeleteCount === 1 ? "Notiz" : "Notizen"} mit Kategorie
                 „{tagDeleteSelected.name}“ löschen?
               </div>
               <div class="confirm-hint">

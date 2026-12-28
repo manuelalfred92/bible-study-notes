@@ -21,7 +21,6 @@ import {
   mwbImportPreview,
   nwtImportCommit,
   nwtImportPreview,
-  type Category,
   type MwbPreview,
   type NwtPreview,
 } from "./api";
@@ -241,10 +240,7 @@ export async function confirmMwbImport(): Promise<void> {
  * (`sourceKind: "paste"`). Absatzumbrüche bleiben als Absätze erhalten;
  * leerer Inhalt legt keine Notiz an (Spec). Gibt true bei Erfolg zurück.
  */
-export async function createPastedNote(
-  text: string,
-  category: Category,
-): Promise<boolean> {
+export async function createPastedNote(text: string): Promise<boolean> {
   if (!text.trim() || importFlow.busy) return false;
   const bodyJson = docJSONFromText(text);
   const firstLine =
@@ -260,7 +256,6 @@ export async function createPastedNote(
   try {
     await backend.createNote({
       title,
-      category,
       bodyText: text,
       bodyJson,
       sourceKind: "paste",

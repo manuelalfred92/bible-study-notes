@@ -24,16 +24,17 @@ pub struct Tag {
 }
 
 /// Namen prüfen: nicht leer, nicht zu lang; zurück kommt die getrimmte Fassung.
+/// Sichtbare Meldung sagt „Kategorie" (UI-Bezeichnung), intern bleibt „tag".
 fn validate_tag_name(name: &str) -> Result<String, AppError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(AppError::InvalidInput(
-            "Der Tag-Name darf nicht leer sein.".into(),
+            "Der Kategorie-Name darf nicht leer sein.".into(),
         ));
     }
     if trimmed.chars().count() > TAG_NAME_MAX {
         return Err(AppError::InvalidInput(format!(
-            "Der Tag-Name darf höchstens {TAG_NAME_MAX} Zeichen lang sein."
+            "Der Kategorie-Name darf höchstens {TAG_NAME_MAX} Zeichen lang sein."
         )));
     }
     Ok(trimmed.to_string())
@@ -63,7 +64,7 @@ fn ensure_name_free(
     };
     if existing.is_some() {
         return Err(AppError::InvalidInput(
-            "Ein Tag mit diesem Namen existiert bereits.".into(),
+            "Eine Kategorie mit diesem Namen existiert bereits.".into(),
         ));
     }
     Ok(())
@@ -94,6 +95,39 @@ pub fn create_tag(conn: &rusqlite::Connection, name: &str) -> Result<Tag, AppErr
     let name = validate_tag_name(name)?;
     let fold = fold_text(&name);
     ensure_name_free(conn, &fold, None)?;
+    let id = Uuid::new_v4().to_string();
+    let now = now_rfc3339();
+    conn.execute(
+        "INSERT INTO tags (id, name, name_fold, created_at) VALUES (?1, ?2, ?3, ?4)",
+        params![id, name, fold, now],
+    )?;
+    Ok(Tag { id, name })
+}
+
+/// Get-or-Create über `name_fold`: liefert den Tag mit diesem Namen
+/// (Groß-/Kleinschreibung und Umlauten egal) und legt ihn an, falls er
+/// fehlt — im Gegensatz zu `create_tag` ohne Fehler bei Dubletten. So
+/// bleiben Importe robust, auch wenn die Nutzerin das Tag zuvor gelöscht
+/// oder umbenannt hat (Spec: content-import — MWB-Import „Arbeitsheft").
+pub fn get_or_create_tag(
+    conn: &rusqlite::Connection,
+    name: &str,
+) -> Result<Tag, AppError> {
+    let name = validate_tag_name(name)?;
+    let fold = fold_text(&name);
+    let existing: Option<Tag> = conn
+        .query_row(
+            "SELECT id, name FROM tags WHERE name_fold = ?1",
+            params![fold],
+            |row| Ok(Tag {
+                id: row.get(0)?,
+                name: row.get(1)?,
+            }),
+        )
+        .optional()?;
+    if let Some(tag) = existing {
+        return Ok(tag);
+    }
     let id = Uuid::new_v4().to_string();
     let now = now_rfc3339();
     conn.execute(
@@ -200,7 +234,7 @@ pub fn set_note_tags(
             })
             .optional()?;
         if exists.is_none() {
-            return Err(AppError::NotFound(format!("Tag {tag_id}")));
+            return Err(AppError::NotFound(format!("Kategorie {tag_id}")));
         }
     }
     let tx = conn.transaction()?;
@@ -234,7 +268,7 @@ pub fn delete_notes_by_tag(conn: &rusqlite::Connection, tag_id: &str) -> Result<
         })
         .optional()?;
     if tag_exists.is_none() {
-        return Err(AppError::NotFound(format!("Tag {tag_id}")));
+        return Err(AppError::NotFound(format!("Kategorie {tag_id}")));
     }
     let count = conn.execute(
         "DELETE FROM notes WHERE id IN (SELECT note_id FROM note_tags WHERE tag_id = ?1)",
@@ -312,7 +346,6 @@ mod tests {
                     "type": "doc",
                     "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": title }] }]
                 }),
-                category: crate::model::Category::Allgemein,
                 source_kind: None,
                 tags: None,
             },
@@ -326,10 +359,32 @@ mod tests {
         let db = test_db();
         let conn = db.0.lock().unwrap();
         create_tag(&conn, "Studie").unwrap();
-        create_tag(&conn, "Arbeitsheft").unwrap();
+        create_tag(&conn, "Vortrag").unwrap();
         let tags = list_tags(&conn).unwrap();
         let names: Vec<&str> = tags.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, vec!["Arbeitsheft", "Studie"]);
+        // Die drei Seed-Kategorien sind bei der Initialisierung schon als
+        // Tags vorhanden; die neuen stehen alphabetisch dahinter.
+        assert_eq!(
+            names,
+            vec!["Allgemein", "Arbeitsheft", "Kongress", "Studie", "Vortrag"]
+        );
+    }
+
+    #[test]
+    fn get_or_create_tag_reuses_and_creates() {
+        let db = test_db();
+        let conn = db.0.lock().unwrap();
+        // Vorhandenen Tag wiederverwenden (Faltung: „studie" = „STUDIE").
+        let existing = create_tag(&conn, "Studie").unwrap();
+        let found = get_or_create_tag(&conn, "STUDIE").unwrap();
+        assert_eq!(found.id, existing.id);
+        // Fehlt der Tag, wird er angelegt — ohne Fehler.
+        let created = get_or_create_tag(&conn, "Vortrag").unwrap();
+        assert_eq!(created.name, "Vortrag");
+        let again = get_or_create_tag(&conn, "vortrag").unwrap();
+        assert_eq!(again.id, created.id, "zweiter Aufruf findet den Tag");
+        // Leere Namen bleiben unzulässig.
+        assert!(get_or_create_tag(&conn, "   ").is_err());
     }
 
     #[test]

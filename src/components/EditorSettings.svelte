@@ -1,13 +1,11 @@
 <script lang="ts">
-  import { settings, setBool, setSetting } from "../lib/settings.svelte";
+  import { settings, setBool } from "../lib/settings.svelte";
 
   /**
    * Gruppe „Notizen & Editor“ (Task 5.4): Auswahl-Werkzeugleiste, externe
-   * Suche (Opt-in, standardmäßig aus), Speichern und Standardkategorie.
+   * Suche (Opt-in, standardmäßig aus) und Speichern.
    * Zeilen und Hinweise entsprechen dem Mockup search-settings-desktop.html.
    */
-
-  const CATEGORIES = ["Allgemein", "Arbeitsheft", "Kongress"] as const;
 </script>
 
 <div class="settings-content" data-testid="group-notizen-editor">
@@ -118,32 +116,6 @@
         data-testid="toggle-autosave"
         onclick={() => setBool("autosave", !settings.autosave)}
       ><i></i></button>
-    </div>
-
-    <div class="set-row" data-testid="setting-row-defaultCategory">
-      <div class="set-row-main">
-        <div class="set-row-title">Standardkategorie für neue Notizen</div>
-        <div class="set-row-desc">Beim Anlegen neuer Notizen vorausgewählt.</div>
-      </div>
-      <span class="select-wrap">
-        <select
-          class="mini-select"
-          aria-label="Standardkategorie für neue Notizen"
-          data-testid="default-category"
-          value={settings.defaultCategory}
-          onchange={(e) =>
-            setSetting("defaultCategory", (e.currentTarget as HTMLSelectElement).value as (typeof CATEGORIES)[number])}
-        >
-          {#each CATEGORIES as category (category)}
-            <option value={category}>{category}</option>
-          {/each}
-        </select>
-        <svg class="select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none"
-          stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"
-          aria-hidden="true">
-          <path d="m6 9 6 6 6-6" />
-        </svg>
-      </span>
     </div>
 
     <div class="set-row last" data-testid="setting-row-importPreview">

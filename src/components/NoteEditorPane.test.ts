@@ -17,13 +17,14 @@ import { resetBackupFlow } from "../lib/backupFlow.svelte";
 import {
   backend,
   cancelAutosave,
+  clearTagsState,
   closeCompactEditor,
   drafts,
   notes,
   refreshNotes,
+  refreshTags,
   selectNote,
   setActiveArea,
-  setActiveCategory,
   setSearchQuery,
   setIsNewNote,
   ui,
@@ -58,7 +59,6 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
 async function seedNote(title: string, body: string): Promise<string> {
   const note = await backend.createNote({
     title,
-    category: "Allgemein",
     bodyText: body,
   });
   await refreshNotes();
@@ -78,7 +78,8 @@ const markdownMock = vi.mocked(markdownExport);
 
 beforeEach(async () => {
   setActiveArea("notizen");
-  setActiveCategory(null);
+  ui.activeTagId = null;
+  clearTagsState();
   setSearchQuery("");
   selectNote(null);
   closeCompactEditor();
@@ -164,7 +165,7 @@ describe("Explizites Speichern (Autosave aus)", () => {
     const id = ui.selectedNoteId;
     expect(id).toBeTruthy();
     expect(notes[0].title).toBe("Meine Notiz");
-    expect(notes[0].category).toBe("Allgemein"); // Standardkategorie
+    expect(notes[0].tags).toHaveLength(0); // Neue Notiz startet ohne Kategorie.
     expect(drafts["neu"]).toBeUndefined();
     expect(drafts[id!].dirty).toBe(false);
     // Rich-Text landete als Dokument-JSON im Backend.
@@ -243,21 +244,21 @@ describe("Automatisches Speichern", () => {
 });
 
 describe("Kategorie und Löschen", () => {
-  it("Kategorie im Editor wechseln aktualisiert Notiz und Liste", async () => {
+  it("Kategorie über die Tag-Zeile zuweisen aktualisiert Notiz und Liste", async () => {
+    const tag = await backend.createTag("Kongress");
+    await refreshTags();
     const id = await seedNote("Kategorisieren", "Inhalt");
     selectNote(id);
     render(NoteEditorPane);
     await waitForBodyText("Inhalt");
-    const select = screen.getByTestId("editor-category") as HTMLSelectElement;
-    expect(select.value).toBe("Allgemein");
-    select.value = "Kongress";
-    await fireEvent.change(select);
+    const pick = screen.getByTestId(`editor-tag-${tag.id}`);
+    expect(pick.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(pick);
     await vi.waitFor(() => {
-      expect(notes[0].category).toBe("Kongress");
+      expect(notes[0].tags.map((t) => t.id)).toEqual([tag.id]);
     });
     const full = await backend.getNote(id);
-    expect(full.category).toBe("Kongress");
-    expect(drafts[id].category).toBe("Kongress");
+    expect(full.tags.map((t) => t.id)).toEqual([tag.id]);
   });
 
   it("Löschen löst die Bestätigungs-Anfrage aus (Dialog selbst in AppShell)", async () => {

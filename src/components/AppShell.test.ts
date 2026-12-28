@@ -16,9 +16,9 @@ import {
   drafts,
   notes,
   refreshNotes,
+  refreshTags,
   selectNote,
   setActiveArea,
-  setActiveCategory,
   setSearchQuery,
   tagsState,
   ui,
@@ -74,7 +74,6 @@ function expectMediaDeclarations(src: string, selector: string, decls: string[])
 async function seedNote(title: string, body: string): Promise<string> {
   const note = await backend.createNote({
     title,
-    category: "Allgemein",
     bodyText: body,
   });
   await refreshNotes();
@@ -84,7 +83,6 @@ async function seedNote(title: string, body: string): Promise<string> {
 beforeEach(async () => {
   // Modul-State zwischen Tests zurücksetzen.
   setActiveArea("notizen");
-  setActiveCategory(null);
   setSearchQuery("");
   ui.listScrollTop = 0;
   ui.activeTagId = null;
@@ -285,14 +283,16 @@ describe("Zustandserhalt über Layoutwechsel (Task 3.5)", () => {
   });
 
   it("behält aktive Kategorie beim Wechsel der Pane-Anordnung", async () => {
+    await backend.createTag("Kongress");
+    await refreshTags();
     setViewport(1440);
     render(AppShell);
-    const trigger = screen.getByTestId("cat-chips");
+    const trigger = screen.getByTestId("tag-filter");
     await fireEvent.click(trigger);
     const kongress = screen.getByRole("option", { name: /Kongress/ });
     await fireEvent.click(kongress);
     setViewport(768);
-    expect(screen.getByTestId("cat-chips").textContent).toContain("Kongress");
+    expect(screen.getByTestId("tag-filter").textContent).toContain("Kongress");
   });
 
   it("merkt und stellt die Listen-Scrollposition beim Pane-Wechsel wieder her", async () => {
@@ -535,7 +535,6 @@ describe("Tags (address-user-feedback Tasks 2.1–2.3)", () => {
   async function seedTaggedNote(title: string, tagId: string): Promise<string> {
     const note = await backend.createNote({
       title,
-      category: "Allgemein",
       bodyText: `Inhalt von ${title}`,
       tagIds: [tagId],
     });
@@ -563,7 +562,7 @@ describe("Tags (address-user-feedback Tasks 2.1–2.3)", () => {
     });
   });
 
-  it("weigert doppelte Tag-Namen mit deutscher Fehlermeldung", async () => {
+  it("weigert doppelte Kategorie-Namen mit deutscher Fehlermeldung", async () => {
     await seedTag("Studium");
     setViewport(1440);
     render(AppShell);
@@ -574,7 +573,7 @@ describe("Tags (address-user-feedback Tasks 2.1–2.3)", () => {
     await fireEvent.click(screen.getByTestId("tag-create"));
     await vi.waitFor(() => {
       expect(screen.getByTestId("tag-manager-error").textContent).toBe(
-        "Ein Tag mit diesem Namen existiert bereits.",
+        "Eine Kategorie mit diesem Namen existiert bereits.",
       );
     });
     // Nur der ursprüngliche Tag bleibt.
@@ -599,7 +598,7 @@ describe("Tags (address-user-feedback Tasks 2.1–2.3)", () => {
     });
   });
 
-  it("löscht einen Tag nach Bestätigung mit Anzahl betroffener Notizen", async () => {
+  it("löscht eine Kategorie nach Bestätigung mit Anzahl betroffener Notizen", async () => {
     const tagId = await seedTag("Studium");
     const noteId = await seedTaggedNote("Notiz A", tagId);
     setViewport(1440);
@@ -611,7 +610,7 @@ describe("Tags (address-user-feedback Tasks 2.1–2.3)", () => {
     const confirm = screen.getByTestId("tag-delete-confirm");
     expect(confirm.textContent).toContain("Studium");
     expect(confirm.textContent).toContain("1 Notiz");
-    expect(confirm.textContent).toContain("verliert diesen Tag");
+    expect(confirm.textContent).toContain("verliert diese Kategorie");
 
     await fireEvent.click(screen.getByTestId("tag-delete-confirm-btn"));
     await vi.waitFor(() => {
@@ -623,14 +622,14 @@ describe("Tags (address-user-feedback Tasks 2.1–2.3)", () => {
     expect(full.tags).toHaveLength(0);
   });
 
-  it("zeigt Tag-Chips auf der Notizkarte", async () => {
+  it("zeigt Kategorie-Chips auf der Notizkarte", async () => {
     const tagId = await seedTag("Studium");
     const noteId = await seedTaggedNote("Notiz A", tagId);
     setViewport(1440);
     render(AppShell);
     await vi.waitFor(() => {
       const chips = screen.getByTestId(`note-tags-${noteId}`);
-      expect(chips.textContent).toContain("#Studium");
+      expect(chips.textContent).toContain("Studium");
     });
   });
 
@@ -686,7 +685,7 @@ describe("Tags (address-user-feedback Tasks 2.1–2.3)", () => {
       expect(
         screen.getByTestId(`editor-tag-${tagId}`).getAttribute("aria-pressed"),
       ).toBe("true");
-      expect(screen.getByTestId(`note-tags-${noteId}`).textContent).toContain("#Studium");
+      expect(screen.getByTestId(`note-tags-${noteId}`).textContent).toContain("Studium");
     });
     const full = await backend.getNote(noteId);
     expect(full.tags.map((t) => t.id)).toEqual([tagId]);

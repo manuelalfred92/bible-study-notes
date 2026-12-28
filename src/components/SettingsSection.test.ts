@@ -24,7 +24,6 @@ import {
   refreshTags,
   selectNote,
   setActiveArea,
-  setActiveCategory,
   setSearchQuery,
   setIsNewNote,
   tagsState,
@@ -79,7 +78,6 @@ function setViewport(width: number): void {
 async function seedNote(title: string, body: string): Promise<string> {
   const note = await backend.createNote({
     title,
-    category: "Allgemein",
     bodyText: body,
   });
   await refreshNotes();
@@ -113,7 +111,6 @@ beforeEach(async () => {
   watchLayout();
   // Modul-State zwischen Tests zurücksetzen (wie AppShell.test.ts).
   setActiveArea("notizen");
-  setActiveCategory(null);
   setSearchQuery("");
   ui.listScrollTop = 0;
   selectNote(null);
@@ -309,20 +306,19 @@ describe("Sofortige Wirkung und Persistenz (Tasks 5.3, 5.4)", () => {
     expect(screen.getByTestId("sidebar-width-value").textContent).toBe("240 px");
   });
 
-  it("Standardkategorie gilt für neue Notizen", async () => {
+  it("neue Notizen starten ohne Kategorie", async () => {
     setViewport(1440);
-    setSetting("defaultCategory", "Kongress");
     setBool("autosave", false); // Explizites Speichern: Button sichtbar.
     setIsNewNote(true);
     render(NoteEditorPane);
     const title = screen.getByTestId("editor-title") as HTMLInputElement;
-    title.value = "Kongressnotiz";
+    title.value = "Erste Notiz";
     await fireEvent.input(title);
     await fireEvent.click(screen.getByTestId("editor-save"));
     await vi.waitFor(() => {
       expect(notes.length).toBe(1);
     });
-    expect(notes[0].category).toBe("Kongress");
+    expect(notes[0].tags).toHaveLength(0);
   });
 
   it("ohne Automatisch speichern erscheint der Hinweis auf ungespeicherte Änderungen", async () => {
@@ -472,9 +468,9 @@ describe("Daten & Datenschutz (Task 5.5)", () => {
     }
     // Ohne importierte Bibel gibt es keine Rückfrage dazu (Task 3.1) …
     expect(screen.queryByTestId("delete-bible-option")).toBeNull();
-    // … und ohne Tags zeigt die Tag-Löschung ihren Leerzustand (Task 3.2).
+    // … und ohne Kategorien zeigt die Kategorie-Löschung ihren Leerzustand (Task 3.2).
     expect(screen.getByTestId("group-daten").textContent).toContain(
-      "Keine Tags vorhanden",
+      "Keine Kategorien vorhanden",
     );
   });
 
@@ -579,23 +575,21 @@ describe("Präzises Löschen (address-user-feedback Tasks 3.1–3.2)", () => {
     expect(norm(screen.getByTestId("delete-done"))).toContain("neu importiert");
   });
 
-  it("„Notizen mit Tag löschen“ entfernt nur die getaggten Notizen", async () => {
+  it("„Notizen mit Kategorie löschen“ entfernt nur die kategorisierten Notizen", async () => {
     setViewport(1440);
     const studium = await backend.createTag("Studie");
     const vortrag = await backend.createTag("Vortrag");
     await backend.createNote({
       title: "Studie 1",
-      category: "Allgemein",
       bodyText: "a",
       tagIds: [studium.id],
     });
     await backend.createNote({
       title: "Studie 2",
-      category: "Arbeitsheft",
       bodyText: "b",
       tagIds: [studium.id, vortrag.id],
     });
-    await backend.createNote({ title: "Ohne Tag", category: "Allgemein", bodyText: "c" });
+    await backend.createNote({ title: "Ohne Kategorie", bodyText: "c" });
     await refreshNotes();
     await refreshTags();
     render(SettingsSection);
@@ -606,29 +600,28 @@ describe("Präzises Löschen (address-user-feedback Tasks 3.1–3.2)", () => {
     expect(select.textContent).toContain("Vortrag (1)");
     await fireEvent.change(select, { target: { value: studium.id } });
     await fireEvent.click(screen.getByTestId("tag-delete-ask"));
-    // Bestätigung nennt Tag und Anzahl (Spec: notes — Delete notes by tag).
+    // Bestätigung nennt Kategorie und Anzahl (Spec: notes — Delete notes by tag).
     expect(norm(screen.getByTestId("tag-delete-confirm-title"))).toContain(
-      "2 Notizen mit Tag „Studie“ löschen?",
+      "2 Notizen mit Kategorie „Studie“ löschen?",
     );
     await fireEvent.click(screen.getByTestId("tag-delete-confirm-btn"));
     await vi.waitFor(() => {
       expect(screen.getByTestId("tag-delete-done")).toBeTruthy();
     });
-    // Nur die ungetaggte Notiz bleibt („Studie 2“ trug beide Tags);
-    // der Tag selbst besteht weiter.
-    expect(notes.map((n) => n.title)).toEqual(["Ohne Tag"]);
+    // Nur die Notiz ohne Kategorie bleibt („Studie 2“ trug beide Tags);
+    // die Kategorie selbst besteht weiter.
+    expect(notes.map((n) => n.title)).toEqual(["Ohne Kategorie"]);
     expect(norm(screen.getByTestId("tag-delete-done"))).toContain(
-      "2 Notizen mit Tag „Studie“ gelöscht.",
+      "2 Notizen mit Kategorie „Studie“ gelöscht.",
     );
     expect(tagsState.list.map((t) => t.name)).toEqual(["Studie", "Vortrag"]);
   });
 
-  it("Abbrechen bei der Tag-Löschung behält alle Notizen", async () => {
+  it("Abbrechen bei der Kategorie-Löschung behält alle Notizen", async () => {
     setViewport(1440);
     const tag = await backend.createTag("Studie");
     await backend.createNote({
       title: "Eine",
-      category: "Allgemein",
       bodyText: "a",
       tagIds: [tag.id],
     });

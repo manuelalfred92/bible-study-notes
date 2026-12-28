@@ -25,13 +25,17 @@ use uuid::Uuid;
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use crate::db::Db;
-use crate::model::{Category, SOURCE_KINDS};
+use crate::model::SOURCE_KINDS;
+use crate::tags::get_or_create_tag;
 use crate::{notes, settings};
 use crate::AppError;
 
-/// Format-Kennung und vom App verstandene Schema-Version.
+/// Format-Kennung und vom App verstandene Schema-Version. Die Backup-Version
+/// steht seit der Kategorie-Vereinigung (= 4) gleich der DB-Schema-Version;
+/// ältere Backups (1–3) werden als Legacy akzeptiert (Notizen mit
+/// `category`-Feld bekommen deren Kategorie beim Restore als Tag zugeordnet).
 pub const BACKUP_FORMAT: &str = "bnotes";
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 4;
 /// Zwischenablage für Vorschauen (wie der EPUB-Import: 30 Minuten TTL).
 const STAGE_TTL: Duration = Duration::from_secs(30 * 60);
 
@@ -61,13 +65,18 @@ struct Manifest {
 /// Eine Notiz wie in `data.json`; `body_json` bleibt der exakter JSON-String
 /// der Datenbank (Round-Trip ohne Neu-Serialisierung). `tags` sind die
 /// Kennungen der zugeordneten Tags (leer bei alten Backups ohne Tag-Feld).
+/// `category` kommt nur noch in Legacy-Backups vor; beim Restore wird die
+/// Kategorie dann als Tag angelegt bzw. wiederverwendet (siehe Import).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupNote {
     id: String,
     title: String,
     body_json: String,
-    category: String,
+    /// Nur Legacy-Backups (vor der Kategorie-Vereinigung). Neue Exporte
+    /// lassen das Feld weg.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    category: Option<String>,
     source_kind: String,
     created_at: String,
     updated_at: String,
@@ -182,7 +191,7 @@ pub struct MarkdownExportResult {
 /// die typed `settings`-Registry sind die einzige Quelle.
 fn backup_export_core(conn: &rusqlite::Connection, path: &Path) -> Result<usize, AppError> {
     let mut stmt = conn.prepare(
-        "SELECT id, title, body_json, category, source_kind, created_at, updated_at
+        "SELECT id, title, body_json, source_kind, created_at, updated_at
          FROM notes ORDER BY updated_at",
     )?;
     // Tag-Zuordnungen gesammelt abfragen (Notiz-ID → Tag-Kennungen, nach
@@ -203,7 +212,7 @@ fn backup_export_core(conn: &rusqlite::Connection, path: &Path) -> Result<usize,
                 id: row.get("id")?,
                 title: row.get("title")?,
                 body_json: row.get("body_json")?,
-                category: row.get("category")?,
+                category: None,
                 source_kind: row.get("source_kind")?,
                 created_at: row.get("created_at")?,
                 updated_at: row.get("updated_at")?,
@@ -328,11 +337,8 @@ fn parse_backup(bytes: &[u8]) -> Result<StagedBackup, AppError> {
                 .into(),
         ));
     }
-    if manifest.schema_version < SCHEMA_VERSION {
-        return Err(invalid(
-            "Dieses Backup verwendet ein nicht unterstütztes (älteres) Format.".into(),
-        ));
-    }
+    // Ältere Backups (1–3) sind weiterhin lesbar: die Kategorie-Vereinigung
+    // läuft beim Import über die `category`-Feld-Zuordnung zu Tags.
 
     let data_json = {
         let mut data_file = archive
@@ -395,33 +401,33 @@ fn parse_backup_tags(raw: Option<Vec<Value>>) -> Result<Option<Vec<BackupTag>>, 
         let pos = i + 1;
         let obj = value
             .as_object()
-            .ok_or_else(|| invalid(format!("Tag {pos}: erwartet ein Objekt.")))?;
+            .ok_or_else(|| invalid(format!("Kategorie {pos}: erwartet ein Objekt.")))?;
         let id = obj
             .get("id")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| invalid(format!("Tag {pos}: fehlende Kennung (id).")))?;
+            .ok_or_else(|| invalid(format!("Kategorie {pos}: fehlende Kennung (id).")))?;
         if Uuid::parse_str(id).is_err() {
             return Err(invalid(format!(
-                "Tag {pos}: ungültige Kennung (erwartet UUID)."
+                "Kategorie {pos}: ungültige Kennung (erwartet UUID)."
             )));
         }
         if !seen_ids.insert(id.to_string()) {
             return Err(invalid(format!(
-                "Tag {pos}: doppelte Kennung im Backup."
+                "Kategorie {pos}: doppelte Kennung im Backup."
             )));
         }
         let name = obj
             .get("name")
             .and_then(Value::as_str)
-            .ok_or_else(|| invalid(format!("Tag {pos}: fehlender Name.")))?;
+            .ok_or_else(|| invalid(format!("Kategorie {pos}: fehlender Name.")))?;
         if name.trim().is_empty() {
-            return Err(invalid(format!("Tag {pos}: leerer Name.")));
+            return Err(invalid(format!("Kategorie {pos}: leerer Name.")));
         }
         let fold = crate::notes::fold_text(name);
         if !seen_folds.insert(fold) {
             return Err(invalid(format!(
-                "Tag {pos}: doppelter Tag-Name „{name}“ im Backup."
+                "Kategorie {pos}: doppelter Kategorie-Name „{name}“ im Backup."
             )));
         }
         tags.push(BackupTag {
@@ -468,13 +474,9 @@ fn parse_backup_note(
             "Notiz {pos}: bodyJson ist kein gültiges JSON."
         )));
     }
-    let category = string_field("category")
-        .ok_or_else(|| invalid(format!("Notiz {pos}: fehlende Kategorie.")))?;
-    if Category::parse(&category).is_none() {
-        return Err(invalid(format!(
-            "Notiz {pos}: unbekannte Kategorie: {category}"
-        )));
-    }
+    // `category` ist nur Legacy (vor der Kategorie-Vereinigung): Freitext,
+    // keine Enum-Prüfung. Leerer/Whitespace-Wert gilt wie fehlendes Feld.
+    let category = string_field("category").filter(|s| !s.trim().is_empty());
     let source_kind = string_field("sourceKind")
         .ok_or_else(|| invalid(format!("Notiz {pos}: fehlender Quellen-Typ.")))?;
     if !SOURCE_KINDS.contains(&source_kind.as_str()) {
@@ -668,8 +670,8 @@ fn insert_note_row(
     let title_fold = notes::fold_text(&title);
     conn.execute(
         "INSERT INTO notes (id, title, title_fold, body_json, body_text, body_text_fold,
-                            category, source_kind, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                            source_kind, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             note.id,
             title,
@@ -677,7 +679,6 @@ fn insert_note_row(
             note.body_json,
             body_text,
             body_text_fold,
-            note.category,
             note.source_kind,
             note.created_at,
             note.updated_at,
@@ -748,10 +749,42 @@ fn set_note_tag_links(
     Ok(())
 }
 
+/// Ordnet einer Legacy-Notiz (mit `category`-Feld aus einer Zeit vor der
+/// Kategorie-Vereinigung) ihre Kategorie als Tag zu: anlegen oder das lokale
+/// Gegenstück über den Namen wieder verwenden (Groß-/Kleinschreibung und
+/// Umlauten egal — Vergleich über die Falt-Form). Der Cache hält die
+/// Zuordnung pro Import, damit dieselbe Kategorie nicht mehrfach angelegt
+/// und auch nicht mehrfach gezählt wird. Zweiter Rückgabewert: wurde der
+/// Tag neu angelegt (zählt für `tags_restored`).
+fn assign_legacy_category(
+    tx: &rusqlite::Connection,
+    note: &BackupNote,
+    cache: &mut HashMap<String, String>,
+) -> Result<Option<(String, bool)>, AppError> {
+    let Some(name) = note.category.as_deref() else {
+        return Ok(None);
+    };
+    let key = notes::fold_text(name);
+    if let Some(id) = cache.get(&key) {
+        return Ok(Some((id.clone(), false)));
+    }
+    let existed = tx
+        .query_row("SELECT 1 FROM tags WHERE name_fold = ?1", params![key], |_| {
+            Ok(())
+        })
+        .optional()?
+        .is_some();
+    let tag = get_or_create_tag(tx, name)?;
+    cache.insert(key, tag.id.clone());
+    Ok(Some((tag.id, !existed)))
+}
+
 /// Zusammenführen: lokale-only-Notizen bleiben, neue UUIDs werden eingefügt,
 /// gleiche UUIDs nur aktualisiert, wenn die Backup-Fassung neuer ist.
 /// Tags werden nach Kennung und Name zusammengeführt; die Zuordnungen
-/// eingefügter und aktualisierter Notizen kommen aus dem Backup.
+/// eingefügter und aktualisierter Notizen kommen aus dem Backup. Legacy-
+/// Notizen mit `category`-Feld bekommen zusätzlich ihre Kategorie als Tag
+/// zugeordnet (angelegt oder nach Name wiederverwendet).
 /// Einstellungen bleiben beim Zusammenführen unangetastet (Spec).
 fn backup_merge(
     conn: &mut rusqlite::Connection,
@@ -770,6 +803,10 @@ fn backup_merge(
     };
     let mut inserted = 0usize;
     let mut updated = 0usize;
+    // Legacy-Kategorien (Feld `category`) werden als Tags zugeordnet; der
+    // Cache verhindert, dass dieselbe Kategorie mehrfach angelegt wird.
+    let mut category_cache: HashMap<String, String> = HashMap::new();
+    let mut category_tags_created = 0usize;
     for note in &staged.notes {
         let exists: Option<i64> = tx
             .query_row("SELECT 1 FROM notes WHERE id = ?1", params![note.id], |row| {
@@ -779,7 +816,16 @@ fn backup_merge(
         match exists {
             None => {
                 insert_note_row(&tx, note)?;
-                set_note_tag_links(&tx, &note.id, &map_tags(&note.tags))?;
+                let mut links = map_tags(&note.tags);
+                if let Some((tag_id, created)) =
+                    assign_legacy_category(&tx, note, &mut category_cache)?
+                {
+                    links.push(tag_id);
+                    if created {
+                        category_tags_created += 1;
+                    }
+                }
+                set_note_tag_links(&tx, &note.id, &links)?;
                 inserted += 1;
             }
             Some(_) => {
@@ -800,15 +846,14 @@ fn backup_merge(
                     tx.execute(
                         "UPDATE notes SET title = ?1, title_fold = ?2, body_json = ?3,
                                             body_text = ?4, body_text_fold = ?5,
-                                            category = ?6, source_kind = ?7, updated_at = ?8
-                         WHERE id = ?9",
+                                            source_kind = ?6, updated_at = ?7
+                         WHERE id = ?8",
                         params![
                             title,
                             title_fold,
                             note.body_json,
                             body_text,
                             body_text_fold,
-                            note.category,
                             note.source_kind,
                             note.updated_at,
                             note.id,
@@ -817,13 +862,29 @@ fn backup_merge(
                     // Die neuere Backup-Fassung bringt auch ihre Zuordnungen
                     // mit — außer das Backup hat gar keine Tag-Liste (dann
                     // bleiben die lokalen Zuordnungen der Notiz erhalten).
+                    // Die Legacy-Kategorie wird in beiden Fällen zusätzlich
+                    // zugeordnet.
+                    let category_tag = assign_legacy_category(&tx, note, &mut category_cache)?;
+                    if let Some((_, true)) = category_tag {
+                        category_tags_created += 1;
+                    }
                     if staged.tags.is_some() {
-                        set_note_tag_links(&tx, &note.id, &map_tags(&note.tags))?;
+                        let mut links = map_tags(&note.tags);
+                        if let Some((tag_id, _)) = &category_tag {
+                            links.push(tag_id.clone());
+                        }
+                        set_note_tag_links(&tx, &note.id, &links)?;
+                    } else if let Some((tag_id, _)) = &category_tag {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO note_tags (note_id, tag_id) VALUES (?1, ?2)",
+                            params![note.id, tag_id],
+                        )?;
                     }
                     updated += 1;
                 }
                 // Ältere oder gleich alte Backup-Fassung: lokale Fassung bleibt
-                // (inklusive ihrer Zuordnungen).
+                // (inklusive ihrer Zuordnungen); die Legacy-Kategorie wird
+                // einer lokalen, neueren Fassung nicht übergestülpt.
             }
         }
     }
@@ -832,7 +893,7 @@ fn backup_merge(
         inserted,
         updated,
         settings_restored: 0,
-        tags_restored: tags_inserted,
+        tags_restored: tags_inserted + category_tags_created,
     })
 }
 
@@ -840,8 +901,11 @@ fn backup_merge(
 /// Einstellungen wiederhergestellt. Enthält das Backup eine Tag-Liste, wird
 /// auch die Tag-Liste vollständig ersetzt (Zuordnungen verschwinden per
 /// Kaskade mit den Notizen bzw. Tags). Fehlt sie (altes Backup), bleiben
-/// lokale Tags unangetastet. Die lokale Bibel-Datenbank bleibt erhalten
-/// (Spec) — `bible_*`- und `reading_state`-Tabellen werden nie angefasst.
+/// lokale Tags unangetastet. Legacy-Notizen mit `category`-Feld bekommen
+/// ihre Kategorie zusätzlich als Tag zugeordnet (nach dem Tag-Aufbau,
+/// damit die Kategorie auf der frisch eingesetzten Tag-Liste sitzt).
+/// Die lokale Bibel-Datenbank bleibt erhalten (Spec) — `bible_*`- und
+/// `reading_state`-Tabellen werden nie angefasst.
 fn backup_replace(
     conn: &mut rusqlite::Connection,
     staged: StagedBackup,
@@ -864,10 +928,23 @@ fn backup_replace(
         }
     }
     tx.execute("DELETE FROM notes", [])?;
+    let mut category_cache: HashMap<String, String> = HashMap::new();
     for note in &staged.notes {
         insert_note_row(&tx, note)?;
+        let mut links: Vec<String> = Vec::new();
         if staged.tags.is_some() {
-            set_note_tag_links(&tx, &note.id, &note.tags)?;
+            links.extend(note.tags.iter().cloned());
+        }
+        if let Some((tag_id, created)) =
+            assign_legacy_category(&tx, note, &mut category_cache)?
+        {
+            links.push(tag_id);
+            if created {
+                tags_restored += 1;
+            }
+        }
+        if !links.is_empty() {
+            set_note_tag_links(&tx, &note.id, &links)?;
         }
     }
     let settings_restored = settings::restore_from_backup(&tx, &staged.settings)?;
@@ -1137,12 +1214,24 @@ fn yaml_escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// YAML-Frontmatter (title, category, updated) — Spec: Markdown-Export.
-fn front_matter(title: &str, category: &str, updated: &str) -> String {
+/// YAML-Frontmatter (title, tags, updated) — Spec: Markdown-Export. `tags`
+/// ist immer vorhanden (YAML-Liste, leer als `[]`); die Kategoriernamen
+/// stehen als maskierte, in Anführungszeichen gesetzte Strings in einer
+/// Flow-Liste.
+fn front_matter(title: &str, tags: &[String], updated: &str) -> String {
+    let tag_list = if tags.is_empty() {
+        "[]".to_string()
+    } else {
+        let items: Vec<String> = tags
+            .iter()
+            .map(|t| format!("\"{}\"", yaml_escape(t)))
+            .collect();
+        format!("[{}]", items.join(", "))
+    };
     format!(
-        "---\ntitle: \"{}\"\ncategory: {}\nupdated: {}\n---\n\n",
+        "---\ntitle: \"{}\"\ntags: {}\nupdated: {}\n---\n\n",
         yaml_escape(title),
-        category,
+        tag_list,
         updated
     )
 }
@@ -1196,21 +1285,20 @@ pub(crate) fn markdown_export_core(
         ));
     }
     let mut sql = String::from(
-        "SELECT id, title, body_json, category, updated_at FROM notes",
+        "SELECT id, title, body_json, updated_at FROM notes",
     );
     if note_id.is_some() {
         sql.push_str(" WHERE id = ?1");
     }
     sql.push_str(" ORDER BY title");
     let mut stmt = conn.prepare(&sql)?;
-    let rows: Vec<(String, String, String, String, String)> = if let Some(id) = note_id {
+    let rows: Vec<(String, String, String, String)> = if let Some(id) = note_id {
         stmt.query_map(params![id], |row| {
             Ok((
                 row.get(0)?,
                 row.get(1)?,
                 row.get(2)?,
                 row.get(3)?,
-                row.get(4)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?
@@ -1221,7 +1309,6 @@ pub(crate) fn markdown_export_core(
                 row.get(1)?,
                 row.get(2)?,
                 row.get(3)?,
-                row.get(4)?,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?
@@ -1231,15 +1318,32 @@ pub(crate) fn markdown_export_core(
             return Err(AppError::NotFound(id.to_string()));
         }
     }
+    // Tag-Namen pro Notiz gesammelt abfragen (sortiert nach Tag-Name für
+    // deterministische Frontmatter-Reihenfolge).
+    let mut link_stmt = conn.prepare(
+        "SELECT nt.note_id, t.name FROM note_tags nt
+         JOIN tags t ON t.id = nt.tag_id
+         ORDER BY t.name",
+    )?;
+    let links = link_stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut tags_by_note: HashMap<String, Vec<String>> = HashMap::new();
+    for (note_id, tag_name) in links {
+        tags_by_note.entry(note_id).or_default().push(tag_name);
+    }
 
     let mut used: HashSet<String> = HashSet::new();
     let mut count = 0usize;
-    for (_id, title, body_json, category, updated_at) in rows {
+    for (id, title, body_json, updated_at) in rows {
         let body: Value =
             serde_json::from_str(&body_json).unwrap_or(Value::Null);
+        let tags = tags_by_note.get(&id).cloned().unwrap_or_default();
         let markdown = format!(
             "{}{}",
-            front_matter(&title, &category, &updated_at),
+            front_matter(&title, &tags, &updated_at),
             doc_to_markdown(&body)
         );
         let name = unique_filename(&title, dir, &mut used);
@@ -1304,7 +1408,7 @@ mod tests {
             id: id.to_string(),
             title: title.to_string(),
             body_json: doc(&format!("Inhalt von {title}")),
-            category: "Allgemein".to_string(),
+            category: None,
             source_kind: "manual".to_string(),
             created_at: T1.to_string(),
             updated_at: updated.to_string(),
@@ -1323,11 +1427,11 @@ mod tests {
             .unwrap()
     }
 
-    /// Liefert title, body_json, category, source_kind, created_at, updated_at.
-    fn fetch_note(db: &Db, id: &str) -> (String, String, String, String, String, String) {
+    /// Liefert title, body_json, source_kind, created_at, updated_at.
+    fn fetch_note(db: &Db, id: &str) -> (String, String, String, String, String) {
         let conn = db.0.lock().unwrap();
         conn.query_row(
-            "SELECT title, body_json, category, source_kind, created_at, updated_at
+            "SELECT title, body_json, source_kind, created_at, updated_at
              FROM notes WHERE id = ?1",
             params![id],
             |row| {
@@ -1337,7 +1441,6 @@ mod tests {
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
-                    row.get(5)?,
                 ))
             },
         )
@@ -1348,7 +1451,6 @@ mod tests {
         id: &str,
         title: &str,
         body: &str,
-        category: &str,
         source_kind: &str,
         created: &str,
         updated: &str,
@@ -1357,7 +1459,6 @@ mod tests {
             "id": id,
             "title": title,
             "bodyJson": body,
-            "category": category,
             "sourceKind": source_kind,
             "createdAt": created,
             "updatedAt": updated,
@@ -1409,6 +1510,39 @@ mod tests {
         ])
     }
 
+    /// Backup im alten Format: Schema-Version 1, keine Tag-Liste in
+    /// `data.json` — Notizen tragen stattdessen das `category`-Feld.
+    fn legacy_backup_bytes(notes: Vec<Value>) -> Vec<u8> {
+        build_zip(&[
+            ("manifest.json", manifest_json(BACKUP_FORMAT, 1)),
+            (
+                "data.json",
+                serde_json::json!({"notes": notes, "settings": {}}).to_string(),
+            ),
+        ])
+    }
+
+    /// Wie `note_json`, aber mit Legacy-`category`-Feld (Quell-Typ immer
+    /// `manual`).
+    fn legacy_note_json(
+        id: &str,
+        title: &str,
+        body: &str,
+        category: &str,
+        created: &str,
+        updated: &str,
+    ) -> Value {
+        serde_json::json!({
+            "id": id,
+            "title": title,
+            "bodyJson": body,
+            "category": category,
+            "sourceKind": "manual",
+            "createdAt": created,
+            "updatedAt": updated,
+        })
+    }
+
     /// Legt einen Tag in der Datenbank an und liefert seine Kennung.
     fn insert_tag(db: &Db, name: &str) -> String {
         let conn = db.0.lock().unwrap();
@@ -1450,6 +1584,21 @@ mod tests {
             .unwrap()
     }
 
+    /// Liefert die Tag-Namen einer Notiz, sortiert nach Tag-Name.
+    fn fetch_note_tag_names(db: &Db, note_id: &str) -> Vec<String> {
+        let conn = db.0.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.name FROM note_tags nt JOIN tags t ON t.id = nt.tag_id
+                 WHERE nt.note_id = ?1 ORDER BY t.name",
+            )
+            .unwrap();
+        stmt.query_map(params![note_id], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
     fn read_entry(bytes: &[u8], name: &str) -> String {
         let mut archive = ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap();
         let mut text = String::new();
@@ -1470,7 +1619,6 @@ mod tests {
     fn export_roundtrip_preserves_notes() {
         let db1 = test_db();
         let mut note = make_note(ID_A, "Eröffnung „Teil 1“", T2);
-        note.category = "Kongress".to_string();
         note.source_kind = "paste".to_string();
         note.body_json = doc("Beispieltext mit Umlauten: äöüß").to_string();
         insert_local(&db1, &note);
@@ -1508,10 +1656,14 @@ mod tests {
         assert_eq!(notes_out.len(), 2);
         // bodyJson ist eine JSON-Zeichenkette (exakter Round-Trip).
         assert!(notes_out[0]["bodyJson"].is_string());
+        // Neue Exporte tragen kein `category`-Feld mehr (Kategorien sind Tags).
+        for note_out in notes_out {
+            assert!(note_out.get("category").is_none());
+        }
         // Einstellungen: alle Registry-Schlüssel mit Defaults aufgefüllt.
         let settings = data["settings"].as_object().unwrap();
-        assert_eq!(settings.len(), 24);
-        assert_eq!(settings["defaultCategory"], serde_json::json!("Allgemein"));
+        assert_eq!(settings.len(), 23);
+        assert!(settings.get("defaultCategory").is_none());
 
         // Import in eine leere Datenbank: Notizen identisch.
         let db2 = test_db();
@@ -1595,13 +1747,14 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         let data: Value = serde_json::from_str(&read_entry(&bytes, "data.json")).unwrap();
 
-        // Tag-Liste alphabetisch nach Name, mit Kennung und Name.
+        // Tag-Liste alphabetisch nach Name, mit Kennung und Name. Die drei
+        // Seed-Kategorien der frischen Datenbank (v4) sind mit exportiert.
         let tags = data["tags"].as_array().unwrap();
-        assert_eq!(tags.len(), 2);
-        assert_eq!(tags[0]["name"], serde_json::json!("Studie"));
-        assert_eq!(tags[0]["id"], serde_json::json!(tag_studie));
-        assert_eq!(tags[1]["name"], serde_json::json!("Vortrag"));
-        assert_eq!(tags[1]["id"], serde_json::json!(tag_vortrag));
+        assert_eq!(tags.len(), 5);
+        let studie = tags.iter().find(|t| t["name"] == serde_json::json!("Studie")).unwrap();
+        assert_eq!(studie["id"], serde_json::json!(tag_studie));
+        let vortrag = tags.iter().find(|t| t["name"] == serde_json::json!("Vortrag")).unwrap();
+        assert_eq!(vortrag["id"], serde_json::json!(tag_vortrag));
 
         // Notiz A trägt beide Zuordnungen (nach Tag-Name sortiert),
         // Notiz B keine.
@@ -1647,7 +1800,9 @@ mod tests {
             let mut conn = db2.0.lock().unwrap();
             let staged = parse_backup(&bytes).unwrap();
             let result = backup_import_commit_core(&mut conn, staged, "replace").unwrap();
-            assert_eq!(result.tags_restored, 2);
+            // 5 = drei Seed-Kategorien + Studie + Vortrag (alle aus dem
+            // Backup; der Ersetzen-Import wirft vorher die lokalen Tags weg).
+            assert_eq!(result.tags_restored, 5);
         }
         assert_eq!(fetch_tags(&db2), fetch_tags(&db1));
         assert_eq!(fetch_note_tags(&db2, ID_A), vec![tag_studie.clone(), tag_vortrag.clone()]);
@@ -1692,9 +1847,10 @@ mod tests {
             // Nur „Vortrag“ wird eingefügt; „studie“ mappt auf den lokalen Tag.
             assert_eq!(result.tags_restored, 1);
         }
-        // Tag-Liste: Studie (lokal, unverändert) + Vortrag (neu aus Backup).
+        // Tag-Liste: die drei Seed-Kategorien + Studie (lokal, unverändert)
+        // + Vortrag (neu aus Backup).
         let tags = fetch_tags(&db);
-        assert_eq!(tags.len(), 2);
+        assert_eq!(tags.len(), 5);
         assert!(tags.contains(&(local_studie.clone(), "Studie".to_string())));
         assert!(tags.contains(&(backup_vortrag.clone(), "Vortrag".to_string())));
         // Die Backup-Kennung von „studie“ wurde nicht eingefügt.
@@ -1748,7 +1904,7 @@ mod tests {
 
         // Altes Backup ohne `tags`-Feld, aber mit neuerer Fassung von A.
         let backup = backup_bytes(
-            vec![note_json(ID_A, "A aus Backup", &doc("A neu"), "Allgemein", "manual", T1, T3)],
+            vec![note_json(ID_A, "A aus Backup", &doc("A neu"), "manual", T1, T3)],
             serde_json::json!({}),
         );
         {
@@ -1760,8 +1916,12 @@ mod tests {
             assert_eq!(result.tags_restored, 0);
         }
         // Tag blieb erhalten und die lokale Zuordnung der aktualisierten
-        // Notiz wurde nicht gelöscht.
-        assert_eq!(fetch_tags(&db), vec![(local_tag.clone(), "Studie".to_string())]);
+        // Notiz wurde nicht gelöscht. Dazu die drei Seed-Kategorien der
+        // frischen Datenbank (alphabetisch nach Name sortiert).
+        let tags = fetch_tags(&db);
+        assert!(tags.contains(&(local_tag.clone(), "Studie".to_string())));
+        let names: Vec<&str> = tags.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names, ["Allgemein", "Arbeitsheft", "Kongress", "Studie"]);
         assert_eq!(fetch_note_tags(&db, ID_A), vec![local_tag.clone()]);
 
         // Ersetzen mit altem Backup: lokale Tags bleiben ebenfalls erhalten.
@@ -1770,7 +1930,7 @@ mod tests {
         let tag2 = insert_tag(&db2, "Vortrag");
         link_note_tag(&db2, ID_B, &tag2);
         let backup2 = backup_bytes(
-            vec![note_json(ID_C, "C neu", &doc("C"), "Allgemein", "manual", T1, T2)],
+            vec![note_json(ID_C, "C neu", &doc("C"), "manual", T1, T2)],
             serde_json::json!({}),
         );
         {
@@ -1779,7 +1939,12 @@ mod tests {
             let result = backup_import_commit_core(&mut conn, staged, "replace").unwrap();
             assert_eq!(result.tags_restored, 0);
         }
-        assert_eq!(fetch_tags(&db2), vec![(tag2, "Vortrag".to_string())]);
+        // Auch im Ersetzen-Modus bleiben lokale Tags (ohne `tags`-Feld im
+        // Backup) unberührt — plus die drei Seed-Kategorien.
+        let tags2 = fetch_tags(&db2);
+        assert!(tags2.contains(&(tag2, "Vortrag".to_string())));
+        let names2: Vec<&str> = tags2.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names2, ["Allgemein", "Arbeitsheft", "Kongress", "Vortrag"]);
     }
 
     #[test]
@@ -1807,7 +1972,7 @@ mod tests {
             ]),
         );
         let err = parse_backup(&bytes).unwrap_err().to_string();
-        assert!(err.contains("Tag-Name"), "err: {err}");
+        assert!(err.contains("Kategorie-Name"), "err: {err}");
         // Leerer Tag-Name.
         let bytes = backup_bytes_with_tags(
             vec![],
@@ -1828,7 +1993,7 @@ mod tests {
         assert!(err.contains("unbekannter Tag-Verweis"), "err: {err}");
         // Notizen ohne tags-Feld (altes Format) bleiben mit leerer Liste gültig.
         let bytes = backup_bytes(
-            vec![note_json(ID_A, "T", &doc("x"), "Allgemein", "manual", T1, T1)],
+            vec![note_json(ID_A, "T", &doc("x"), "manual", T1, T1)],
             serde_json::json!({}),
         );
         let staged = parse_backup(&bytes).unwrap();
@@ -1845,9 +2010,9 @@ mod tests {
 
         let backup = backup_bytes(
             vec![
-                note_json(ID_A, "A neuer", &doc("A neu"), "Allgemein", "manual", T1, T3),
-                note_json(ID_B, "B gleich", &doc("B gleich"), "Allgemein", "manual", T1, T1),
-                note_json(ID_C, "C neu", &doc("C"), "Allgemein", "manual", T1, T2),
+                note_json(ID_A, "A neuer", &doc("A neu"), "manual", T1, T3),
+                note_json(ID_B, "B gleich", &doc("B gleich"), "manual", T1, T1),
+                note_json(ID_C, "C neu", &doc("C"), "manual", T1, T2),
             ],
             serde_json::json!({}),
         );
@@ -1935,7 +2100,7 @@ mod tests {
         assert!(err.contains(".bnotes-Backup"), "err: {err}");
         // Neuere Schema-Version: App muss zuerst aktualisiert werden.
         let bytes = build_zip(&[
-            ("manifest.json", manifest_json("bnotes", 2)),
+            ("manifest.json", manifest_json("bnotes", SCHEMA_VERSION + 1)),
             ("data.json", serde_json::json!({"notes": [], "settings": {}}).to_string()),
         ]);
         let err = parse_backup(&bytes).unwrap_err().to_string();
@@ -1946,42 +2111,35 @@ mod tests {
     fn rejects_invalid_notes() {
         // Ungültige Kennung.
         let bytes = backup_bytes(
-            vec![note_json("kein-uuid", "T", &doc("x"), "Allgemein", "manual", T1, T1)],
+            vec![note_json("kein-uuid", "T", &doc("x"), "manual", T1, T1)],
             serde_json::json!({}),
         );
         let err = parse_backup(&bytes).unwrap_err().to_string();
         assert!(err.contains("Kennung"), "err: {err}");
-        // Unbekannte Kategorie.
-        let bytes = backup_bytes(
-            vec![note_json(ID_A, "T", &doc("x"), "Unbekannt", "manual", T1, T1)],
-            serde_json::json!({}),
-        );
-        let err = parse_backup(&bytes).unwrap_err().to_string();
-        assert!(err.contains("Kategorie"), "err: {err}");
         // Unbekannter Quellen-Typ.
         let bytes = backup_bytes(
-            vec![note_json(ID_A, "T", &doc("x"), "Allgemein", "irc", T1, T1)],
+            vec![note_json(ID_A, "T", &doc("x"), "irc", T1, T1)],
             serde_json::json!({}),
         );
         let err = parse_backup(&bytes).unwrap_err().to_string();
         assert!(err.contains("Quellen"), "err: {err}");
         // bodyJson ist kein JSON.
         let bytes = backup_bytes(
-            vec![note_json(ID_A, "T", "{kein json", "Allgemein", "manual", T1, T1)],
+            vec![note_json(ID_A, "T", "{kein json", "manual", T1, T1)],
             serde_json::json!({}),
         );
         let err = parse_backup(&bytes).unwrap_err().to_string();
         assert!(err.contains("bodyJson"), "err: {err}");
         // Leerer Titel.
         let bytes = backup_bytes(
-            vec![note_json(ID_A, "   ", &doc("x"), "Allgemein", "manual", T1, T1)],
+            vec![note_json(ID_A, "   ", &doc("x"), "manual", T1, T1)],
             serde_json::json!({}),
         );
         let err = parse_backup(&bytes).unwrap_err().to_string();
         assert!(err.contains("Titel"), "err: {err}");
         // Ungültiger Zeitstempel.
         let bytes = backup_bytes(
-            vec![note_json(ID_A, "T", &doc("x"), "Allgemein", "manual", "gestern", T1)],
+            vec![note_json(ID_A, "T", &doc("x"), "manual", "gestern", T1)],
             serde_json::json!({}),
         );
         let err = parse_backup(&bytes).unwrap_err().to_string();
@@ -1989,8 +2147,8 @@ mod tests {
         // Doppelte Kennungen.
         let bytes = backup_bytes(
             vec![
-                note_json(ID_A, "Eins", &doc("1"), "Allgemein", "manual", T1, T1),
-                note_json(ID_A, "Zwei", &doc("2"), "Allgemein", "manual", T1, T1),
+                note_json(ID_A, "Eins", &doc("1"), "manual", T1, T1),
+                note_json(ID_A, "Zwei", &doc("2"), "manual", T1, T1),
             ],
             serde_json::json!({}),
         );
@@ -2022,14 +2180,13 @@ mod tests {
                     ID_A,
                     "A aus Backup",
                     &doc("A neuer Inhalt"),
-                    "Kongress",
                     "manual",
                     T1,
                     T3,
                 ),
-                note_json(ID_C, "C neu", &doc("C"), "Arbeitsheft", "paste", T1, T2),
+                note_json(ID_C, "C neu", &doc("C"), "paste", T1, T2),
             ],
-            serde_json::json!({"defaultCategory": "Kongress"}),
+            serde_json::json!({"themeMode": "dark"}),
         );
         {
             let mut conn = db.0.lock().unwrap();
@@ -2041,18 +2198,16 @@ mod tests {
         }
         assert_eq!(note_count(&db), 3);
         // A wurde aus dem Backup aktualisiert.
-        let (title, body_json, category, _, _, updated) = fetch_note(&db, ID_A);
+        let (title, body_json, _, _, updated) = fetch_note(&db, ID_A);
         assert_eq!(title, "A aus Backup");
-        assert_eq!(category, "Kongress");
         assert_eq!(updated, T3);
         assert_eq!(body_json, doc("A neuer Inhalt"));
         // B (nur lokal) bleibt unverändert.
-        let (title, _, _, _, _, _) = fetch_note(&db, ID_B);
+        let (title, _, _, _, _) = fetch_note(&db, ID_B);
         assert_eq!(title, "B nur lokal");
         // C wurde eingefügt.
-        let (title, _, category, source_kind, _, _) = fetch_note(&db, ID_C);
+        let (title, _, source_kind, _, _) = fetch_note(&db, ID_C);
         assert_eq!(title, "C neu");
-        assert_eq!(category, "Arbeitsheft");
         assert_eq!(source_kind, "paste");
         // Zusammenführen lässt die Einstellungen unberührt.
         let conn = db.0.lock().unwrap();
@@ -2072,7 +2227,7 @@ mod tests {
         {
             let conn = db.0.lock().unwrap();
             conn.execute(
-                "INSERT INTO settings (key, value) VALUES ('defaultCategory', '\"Kongress\"')",
+                "INSERT INTO settings (key, value) VALUES ('fontSize', '14')",
                 [],
             )
             .unwrap();
@@ -2094,11 +2249,11 @@ mod tests {
 
         let backup = backup_bytes(
             vec![
-                note_json(ID_C, "C aus Backup", &doc("C"), "Kongress", "manual", T1, T2),
-                note_json(ID_D, "D aus Backup", &doc("D"), "Allgemein", "manual", T1, T2),
+                note_json(ID_C, "C aus Backup", &doc("C"), "manual", T1, T2),
+                note_json(ID_D, "D aus Backup", &doc("D"), "manual", T1, T2),
             ],
             serde_json::json!({
-                "defaultCategory": "Arbeitsheft",
+                "defaultCategory": "Kongress",
                 "fontSize": 18,
                 "themeMode": "defekt",
                 "unbekannterSchluessel": "x",
@@ -2110,11 +2265,12 @@ mod tests {
             let result = backup_import_commit_core(&mut conn, staged, "replace").unwrap();
             assert_eq!(result.inserted, 2);
             assert_eq!(result.updated, 0);
-            // Nur die beiden gültigen bekannten Schlüssel werden übernommen.
-            assert_eq!(result.settings_restored, 2);
+            // Nur der gültige bekannte Schlüssel wird übernommen
+            // (defaultCategory ist seit der Kategorie-Vereinigung tot).
+            assert_eq!(result.settings_restored, 1);
         }
         assert_eq!(note_count(&db), 2);
-        let (title, _, _, _, _, _) = fetch_note(&db, ID_C);
+        let (title, _, _, _, _) = fetch_note(&db, ID_C);
         assert_eq!(title, "C aus Backup");
         let conn = db.0.lock().unwrap();
         let gone: Option<i64> = conn
@@ -2122,13 +2278,8 @@ mod tests {
             .optional()
             .unwrap();
         assert!(gone.is_none());
-        // Einstellungen wiederhergestellt; ungültige/unbekannte Werte übersprungen.
-        let value: String = conn
-            .query_row("SELECT value FROM settings WHERE key = 'defaultCategory'", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(value, "\"Arbeitsheft\"");
+        // Einstellungen wiederhergestellt; ungültige/unbekannte Werte und
+        // der alte Kategorie-Schlüssel werden übersprungen.
         let value: String = conn
             .query_row("SELECT value FROM settings WHERE key = 'fontSize'", [], |r| r.get(0))
             .unwrap();
@@ -2138,6 +2289,20 @@ mod tests {
             .optional()
             .unwrap();
         assert!(theme.is_none());
+        let dead: Option<i64> = conn
+            .query_row("SELECT 1 FROM settings WHERE key = 'defaultCategory'", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .unwrap();
+        assert!(dead.is_none());
+        let unknown: Option<i64> = conn
+            .query_row("SELECT 1 FROM settings WHERE key = 'unbekannterSchluessel'", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .unwrap();
+        assert!(unknown.is_none());
         // Bibel-Datenbank und Lesestatus bleiben erhalten.
         let verses: i64 = conn
             .query_row("SELECT COUNT(*) FROM bible_verses", [], |r| r.get(0))
@@ -2153,6 +2318,113 @@ mod tests {
         assert_eq!((book, chapter), (2, 3));
     }
 
+    // ----- Legacy-Kategorien (v1-Backups) -----------------------------------
+
+    #[test]
+    fn legacy_category_becomes_tag_on_merge() {
+        let db = test_db();
+        // "kongress" (klein) findet das vorhandene Seed-Tag „Kongress";
+        // „Briefe" gibt es nicht und wird neu angelegt. Das Backup trägt
+        // Schema-Version 1 (altes Format) und wird trotzdem angenommen.
+        let backup = legacy_backup_bytes(vec![
+            legacy_note_json(ID_A, "A alt", &doc("A"), "kongress", T1, T1),
+            legacy_note_json(ID_C, "C neu", &doc("C"), "Briefe", T1, T2),
+        ]);
+        {
+            let mut conn = db.0.lock().unwrap();
+            let staged = parse_backup(&backup).unwrap();
+            let result = backup_import_commit_core(&mut conn, staged, "merge").unwrap();
+            assert_eq!(result.inserted, 2);
+            // Nur „Briefe" ist neu; „Kongress" wurde wiederverwendet.
+            assert_eq!(result.tags_restored, 1);
+        }
+        // Kein Dubletten-Tag: die drei Seeds plus „Briefe".
+        let names: Vec<String> = fetch_tags(&db).into_iter().map(|(_, n)| n).collect();
+        assert_eq!(
+            names,
+            vec!["Allgemein", "Arbeitsheft", "Briefe", "Kongress"]
+        );
+        assert_eq!(fetch_note_tag_names(&db, ID_A), vec!["Kongress"]);
+        assert_eq!(fetch_note_tag_names(&db, ID_C), vec!["Briefe"]);
+    }
+
+    #[test]
+    fn legacy_category_becomes_tag_on_replace() {
+        let db = test_db();
+        insert_local(&db, &make_note(ID_B, "B lokal", T1));
+        let backup = legacy_backup_bytes(vec![
+            legacy_note_json(ID_C, "C aus Backup", &doc("C"), "Kongress", T1, T2),
+            legacy_note_json(ID_D, "D aus Backup", &doc("D"), "Briefe", T1, T2),
+        ]);
+        {
+            let mut conn = db.0.lock().unwrap();
+            let staged = parse_backup(&backup).unwrap();
+            let result = backup_import_commit_core(&mut conn, staged, "replace").unwrap();
+            assert_eq!(result.inserted, 2);
+            assert_eq!(result.tags_restored, 1); // nur „Briefe" neu
+        }
+        // Lokale Notiz B ist ersetzt; die lokalen Tag-Definitionen bleiben
+        // (Backup ohne Tag-Liste), die Kategorien sind als Tags zugeordnet.
+        assert_eq!(note_count(&db), 2);
+        let names: Vec<String> = fetch_tags(&db).into_iter().map(|(_, n)| n).collect();
+        assert_eq!(
+            names,
+            vec!["Allgemein", "Arbeitsheft", "Briefe", "Kongress"]
+        );
+        assert_eq!(fetch_note_tag_names(&db, ID_C), vec!["Kongress"]);
+        assert_eq!(fetch_note_tag_names(&db, ID_D), vec!["Briefe"]);
+    }
+
+    #[test]
+    fn legacy_category_is_assigned_in_addition_to_tags() {
+        let db = test_db();
+        // Lokale, ältere Fassung → das Backup aktualisiert die Notiz und
+        // bringt Tag-Liste UND Legacy-Kategorie mit: die Kategorie kommt
+        // zusätzlich zu den Tags aus dem Backup.
+        insert_local(&db, &make_note(ID_A, "A lokal", T1));
+        const TAG_STUDIE: &str = "77777777-7777-4777-8777-777777777777";
+        let note = serde_json::json!({
+            "id": ID_A,
+            "title": "A aus Backup",
+            "bodyJson": doc("A neu"),
+            "category": "Kongress",
+            "sourceKind": "manual",
+            "createdAt": T1,
+            "updatedAt": T3,
+            "tags": [TAG_STUDIE],
+        });
+        let bytes = backup_bytes_with_tags(
+            vec![note],
+            serde_json::json!({}),
+            serde_json::json!([{"id": TAG_STUDIE, "name": "Studie"}]),
+        );
+        {
+            let mut conn = db.0.lock().unwrap();
+            let staged = parse_backup(&bytes).unwrap();
+            let result = backup_import_commit_core(&mut conn, staged, "merge").unwrap();
+            assert_eq!(result.updated, 1);
+            assert_eq!(result.tags_restored, 1); // „Studie" neu, „Kongress" vorhanden
+        }
+        assert_eq!(fetch_note_tag_names(&db, ID_A), vec!["Kongress", "Studie"]);
+    }
+
+    #[test]
+    fn legacy_category_over_length_limit_rolls_back() {
+        let db = test_db();
+        let long = "x".repeat(41);
+        let backup = legacy_backup_bytes(vec![legacy_note_json(
+            ID_A, "A", &doc("A"), &long, T1, T2,
+        )]);
+        let err = {
+            let mut conn = db.0.lock().unwrap();
+            let staged = parse_backup(&backup).unwrap();
+            backup_import_commit_core(&mut conn, staged, "merge").unwrap_err()
+        };
+        assert!(err.to_string().contains("Kategorie-Name"), "err: {err}");
+        // Rollback: die Notiz wurde nicht eingefügt.
+        assert_eq!(note_count(&db), 0);
+    }
+
     // ----- Rollback und Modus --------------------------------------------------
 
     #[test]
@@ -2162,8 +2434,8 @@ mod tests {
         let long_title = "x".repeat(201);
         let backup = backup_bytes(
             vec![
-                note_json(ID_A, "A würde passen", &doc("A"), "Allgemein", "manual", T1, T2),
-                note_json(ID_C, &long_title, &doc("C"), "Allgemein", "manual", T1, T2),
+                note_json(ID_A, "A würde passen", &doc("A"), "manual", T1, T2),
+                note_json(ID_C, &long_title, &doc("C"), "manual", T1, T2),
             ],
             serde_json::json!({}),
         );
@@ -2189,7 +2461,7 @@ mod tests {
         insert_local(&db, &make_note(ID_A, "A bleibt", T1));
         let long_title = "x".repeat(201);
         let backup = backup_bytes(
-            vec![note_json(ID_C, &long_title, &doc("C"), "Allgemein", "manual", T1, T2)],
+            vec![note_json(ID_C, &long_title, &doc("C"), "manual", T1, T2)],
             serde_json::json!({}),
         );
         let result = {
@@ -2199,7 +2471,7 @@ mod tests {
         };
         assert!(result.is_err());
         assert_eq!(note_count(&db), 1);
-        let (title, _, _, _, _, _) = fetch_note(&db, ID_A);
+        let (title, _, _, _, _) = fetch_note(&db, ID_A);
         assert_eq!(title, "A bleibt");
     }
 
@@ -2337,11 +2609,23 @@ mod tests {
 
     #[test]
     fn frontmatter_escapes_quotes_in_title() {
-        let fm = front_matter("Sag \"Hallo\"", "Allgemein", T1);
+        let fm = front_matter(
+            "Sag \"Hallo\"",
+            &["Allgemein".to_string(), "Stadt \"Heil\"".to_string()],
+            T1,
+        );
         assert!(
             fm.contains("title: \"Sag \\\"Hallo\\\"\""),
             "fm: {fm}"
         );
+        // Tag-Namen werden ebenfalls gequotet und maskiert.
+        assert!(
+            fm.contains("tags: [\"Allgemein\", \"Stadt \\\"Heil\\\"\"]"),
+            "fm: {fm}"
+        );
+        // Leere Tag-Liste: `tags` ist trotzdem immer vorhanden.
+        let fm_empty = front_matter("Ohne Tags", &[], T1);
+        assert!(fm_empty.contains("tags: []\n"), "fm: {fm_empty}");
     }
 
     // ----- Markdown-Export ------------------------------------------------------
@@ -2354,6 +2638,10 @@ mod tests {
         insert_local(&db, &note);
         // Gleicher Titel → Kollision, Suffix -2.
         insert_local(&db, &make_note(ID_B, "Gemeinnötig „Teil 1“", T3));
+        // Beide Notizen bekommen denselben Tag → identische Frontmatter.
+        let tag_studie = insert_tag(&db, "Studie");
+        link_note_tag(&db, ID_A, &tag_studie);
+        link_note_tag(&db, ID_B, &tag_studie);
 
         let dir = temp_dir("md-export");
         let count = {
@@ -2373,7 +2661,7 @@ mod tests {
         // nach Titel, hier identisch — beide tragen denselben Titel).
         for content in [&first, &second] {
             assert!(
-                content.starts_with("---\ntitle: \"Gemeinnötig „Teil 1“\"\ncategory: Allgemein\nupdated: "),
+                content.starts_with("---\ntitle: \"Gemeinnötig „Teil 1“\"\ntags: [\"Studie\"]\nupdated: "),
                 "content: {content}"
             );
             assert!(content.contains("\n---\n\n"), "content: {content}");

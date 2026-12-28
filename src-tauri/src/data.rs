@@ -47,8 +47,8 @@ mod tests {
     fn seed(db: &Db) {
         let conn = db.0.lock().unwrap();
         conn.execute(
-            "INSERT INTO notes (id, title, body_json, body_text, body_text_fold, category, source_kind, created_at, updated_at)
-             VALUES ('n1', 'Test', '{}', 'Test', 'test', 'Allgemein', 'manual', 't', 't')",
+            "INSERT INTO notes (id, title, body_json, body_text, body_text_fold, source_kind, created_at, updated_at)
+             VALUES ('n1', 'Test', '{}', 'Test', 'test', 'manual', 't', 't')",
             [],
         )
         .unwrap();
@@ -161,7 +161,8 @@ mod tests {
         let conn = db.0.lock().unwrap();
         assert_eq!(count(&conn, "notes"), 1, "Rollback fehlt: Notizen gelöscht");
         assert_eq!(count(&conn, "settings"), 1, "Rollback fehlt: Einstellungen gelöscht");
-        assert_eq!(count(&conn, "tags"), 1, "Rollback fehlt: Tags gelöscht");
+        // 4 = drei Seed-Kategorien (v4) + das gesäte „Studium“.
+        assert_eq!(count(&conn, "tags"), 4, "Rollback fehlt: Tags gelöscht");
         assert_eq!(count(&conn, "bible_verses"), 1, "Rollback fehlt: Bibelverse gelöscht");
         assert_eq!(count(&conn, "bible_meta"), 1, "Rollback fehlt: Meta gelöscht");
     }

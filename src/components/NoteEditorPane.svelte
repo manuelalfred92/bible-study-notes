@@ -2,12 +2,13 @@
   /**
    * Notiz-Editor (Task 6.1–6.4): Titel + ProseMirror-Richtext in einen
    * Entwurf (state.svelte.ts), Autosave mit Debounce oder explizites
-   * Speichern (Button/Strg+S), Kategorie-Umschalter, Lösch-Aktion mit
-   * Bestätigung (Dialog in AppShell), Navigations-Guard über request*.
+   * Speichern (Button/Strg+S), Kategorie-Zuweisung über die Tag-Zeile,
+   * Lösch-Aktion mit Bestätigung (Dialog in AppShell), Navigations-Guard
+   * über request*.
    *
-   * Aufbau folgt docs/mockups: Desktop-Titel + `.note-meta` (Kategorie-Pill,
-   * Datum, „Gespeichert“) über der Werkzeugleiste; Phone-Appbar mit
-   * „Notiz bearbeiten“ + `.saved-line`, Meta-Zeile über dem Titel.
+   * Aufbau folgt docs/mockups: Desktop-Titel + `.note-meta` (Datum,
+   * „Gespeichert") über der Werkzeugleiste; Phone-Appbar mit
+   * „Notiz bearbeiten" + `.saved-line`, Meta-Zeile über dem Titel.
    */
   import {
     ui,
@@ -18,11 +19,9 @@
     loadNoteIntoDraft,
     markDraftChanged,
     saveDraft,
-    setNoteCategory,
     toggleNoteTag,
     setTagManagerOpen,
     requestDeleteNote,
-    type Category,
   } from "../lib/state.svelte";
   import { settings } from "../lib/settings.svelte";
   import RichTextEditor from "./RichTextEditor.svelte";
@@ -42,8 +41,6 @@
     compact = false,
     onBack = undefined,
   }: { compact?: boolean; onBack?: (() => void) | undefined } = $props();
-
-  const CATEGORIES: Category[] = ["Allgemein", "Arbeitsheft", "Kongress"];
 
   const selected = $derived(notes.find((n) => n.id === ui.selectedNoteId) ?? null);
   /** Entwurfsschlüssel: echte Notiz-ID oder "neu" für den Erstentwurf. */
@@ -70,29 +67,9 @@
     ui.savingDraft ? "saving" : draft?.dirty ? "dirty" : "saved",
   );
 
-  /** Kategorie des Pills: Entwurf > Liste > aktiver Filter > Standard. */
-  const noteCategory = $derived<Category>(
-    draft?.category ??
-      selected?.category ??
-      ui.activeCategory ??
-      settings.defaultCategory,
-  );
-
-  async function changeCategory(e: Event): Promise<void> {
-    const key = draftKey;
-    if (!key) return;
-    const value = (e.currentTarget as HTMLSelectElement).value as Category;
-    try {
-      await setNoteCategory(key, value);
-      saveError = "";
-    } catch (err) {
-      saveError = err instanceof Error ? err.message : String(err);
-    }
-  }
-
-  // --- Tag-Zuweisung (Task 2.2) ---------------------------------------------
-  // Aktive Tags: Erstentwurf merkt sich die Wahl im Entwurf (gilt beim
-  // Anlegen), Bestandsnotizen zeigen die Zuordnung aus der Liste.
+  // --- Kategorie-Zuweisung (in der Technik Tags; Spec: unify-categories) ---
+  // Aktive Kategorien: Erstentwurf merkt sich die Wahl im Entwurf (gilt
+  // beim Anlegen), Bestandsnotizen zeigen die Zuordnung aus der Liste.
   const noteTagIds = $derived.by(() => {
     if (ui.isNewNote) return drafts["neu"]?.tagIds ?? [];
     return selected?.tags.map((t) => t.id) ?? [];
@@ -300,8 +277,6 @@
         </div>
       {:else}
         <span class="crumb">
-          {selected?.category ?? noteCategory}
-          <span class="faint">›</span>
           <b>{draft?.title || (ui.isNewNote ? "Neue Notiz" : "Ohne Titel")}</b>
         </span>
       {/if}
@@ -348,7 +323,7 @@
         {#snippet noteTagsRow()}
           <div class="note-tags" data-testid="editor-tags">
             {#if tagsState.list.length === 0}
-              <span class="tags-hint">Noch keine Tags</span>
+              <span class="tags-hint">Noch keine Kategorien</span>
             {:else}
               {#each tagsState.list as tag (tag.id)}
                 <button
@@ -358,14 +333,14 @@
                   data-testid={`editor-tag-${tag.id}`}
                   onclick={() => toggleTag(tag.id)}
                 >
-                  #{tag.name}
+                  {tag.name}
                 </button>
               {/each}
             {/if}
             <button
               type="button"
               class="tag-pick tag-pick-add"
-              aria-label="Tags verwalten"
+              aria-label="Kategorien verwalten"
               data-testid="editor-tag-manage"
               onclick={() => setTagManagerOpen(true)}
             >
@@ -374,26 +349,11 @@
           </div>
         {/snippet}
         {#if compact}
-          <div class="note-meta compact-meta">
-            <label class="sr-only" for="editor-category-compact">Kategorie</label>
-            <span class="select-wrap">
-              <select
-                id="editor-category-compact"
-                class="pill pill-select"
-                data-testid="editor-category"
-                value={noteCategory}
-                onchange={changeCategory}
-              >
-                {#each CATEGORIES as cat (cat)}
-                  <option value={cat}>{cat}</option>
-                {/each}
-              </select>
-              <svg class="select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none"
-                stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"
-                aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-            </span>
-            {#if metaDate}<span class="meta-date">{metaDate}</span>{/if}
-          </div>
+          {#if metaDate}
+            <div class="note-meta compact-meta">
+              <span class="meta-date">{metaDate}</span>
+            </div>
+          {/if}
           {@render noteTagsRow()}
         {/if}
         <label class="sr-only" for="editor-title">Titel</label>
@@ -408,23 +368,6 @@
         />
         {#if !compact}
           <div class="note-meta">
-            <label class="sr-only" for="editor-category">Kategorie</label>
-            <span class="select-wrap">
-              <select
-                id="editor-category"
-                class="pill pill-select"
-                data-testid="editor-category"
-                value={noteCategory}
-                onchange={changeCategory}
-              >
-                {#each CATEGORIES as cat (cat)}
-                  <option value={cat}>{cat}</option>
-                {/each}
-              </select>
-              <svg class="select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none"
-                stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"
-                aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-            </span>
             {#if metaDate}<span class="meta-date">{metaDate}</span>{/if}
             {#if settings.autosave}
               <span class="saved-dot" role="status" data-testid="editor-saved-dot">
@@ -540,9 +483,6 @@
     font-weight: 700;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-  .faint {
-    color: var(--faint);
   }
   /* Phone-Appbar (Mockup phone-editor): Titel + Speicher-Zeile. */
   .appbar-titles {
@@ -692,27 +632,6 @@
     .tag-pick-add {
       width: 44px;
       font-size: 17px;
-    }
-  }
-  .pill-select {
-    appearance: none;
-    -webkit-appearance: none;
-    min-height: 28px;
-    padding: 0 24px 0 10px;
-    border-radius: 8px;
-    border: 1px solid transparent;
-    font: inherit;
-    font-size: 12px;
-    font-weight: 650;
-    color: var(--accent-dark);
-    background: var(--accent-soft);
-    cursor: pointer;
-  }
-  @media (max-width: 1023px) {
-    .pill-select {
-      min-height: 44px;
-      padding: 0 26px 0 14px;
-      border-radius: 10px;
     }
   }
   .meta-date {

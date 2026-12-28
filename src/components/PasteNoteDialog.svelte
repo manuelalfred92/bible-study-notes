@@ -8,11 +8,8 @@
    * dann deaktiviert.
    */
   import { importFlow, closeImportDialog, createPastedNote } from "../lib/importFlow.svelte";
-  import { settings } from "../lib/settings.svelte";
-  import type { Category } from "../lib/api";
 
   let text = $state("");
-  let category = $state<Category>(settings.defaultCategory);
   let confirmBtn = $state<HTMLButtonElement>();
   /** Verhindert Mehrfach-Lesen der Zwischenablage pro offenem Dialog. */
   let clipboardTried = false;
@@ -31,7 +28,6 @@
       // Frischer Start beim nächsten Öffnen.
       clipboardTried = false;
       text = "";
-      category = settings.defaultCategory;
     }
   });
 
@@ -53,10 +49,9 @@
   }
 
   async function onCreate(): Promise<void> {
-    const ok = await createPastedNote(text, category);
+    const ok = await createPastedNote(text);
     if (!ok) return; // Fehler bleiben im Dialog (Banner), erneuter Versuch möglich.
     text = "";
-    category = settings.defaultCategory;
   }
 </script>
 
@@ -98,22 +93,6 @@
             text = (e.currentTarget as HTMLTextAreaElement).value;
           }}
         ></textarea>
-
-        <label class="field-label" for="paste-category-select">Kategorie</label>
-        <select
-          id="paste-category-select"
-          class="paste-category"
-          data-testid="paste-category"
-          value={category}
-          onchange={(e) => {
-            category = (e.currentTarget as HTMLSelectElement)
-              .value as Category;
-          }}
-        >
-          <option value="Allgemein">Allgemein</option>
-          <option value="Arbeitsheft">Arbeitsheft</option>
-          <option value="Kongress">Kongress</option>
-        </select>
 
         <p class="hint" data-testid="paste-hint">
           {#if text.trim()}
@@ -241,16 +220,6 @@
   .paste-textarea:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 1px;
-  }
-  .paste-category {
-    min-height: 44px;
-    padding: 0 12px;
-    border: 1px solid var(--line-strong);
-    border-radius: 12px;
-    background: var(--panel);
-    color: var(--text);
-    font-family: inherit;
-    font-size: 14px;
   }
   .hint {
     margin: 4px 0 0;

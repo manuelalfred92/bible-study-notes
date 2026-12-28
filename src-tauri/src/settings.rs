@@ -12,7 +12,6 @@ use rusqlite::params;
 use serde_json::{Map, Value};
 
 use crate::db::Db;
-use crate::model::Category;
 use crate::AppError;
 
 /// Validierer: prüft und normalisiert einen Wert; gibt den zu speichernden
@@ -26,7 +25,7 @@ struct SettingSpec {
     validate: Validator,
 }
 
-/// Registry der bekannten Einstellungen. Schlüssel stabil, Anzahl = 24.
+/// Registry der bekannten Einstellungen. Schlüssel stabil, Anzahl = 23.
 fn registry() -> BTreeMap<&'static str, SettingSpec> {
     let mut m: BTreeMap<&'static str, SettingSpec> = BTreeMap::new();
     m.insert(
@@ -244,22 +243,6 @@ fn registry() -> BTreeMap<&'static str, SettingSpec> {
         },
     );
     m.insert(
-        "defaultCategory",
-        SettingSpec {
-            default: "\"Allgemein\"",
-            validate: Box::new(|v: &str| {
-                let s = v.trim().trim_matches('"');
-                if Category::parse(s).is_some() {
-                    Ok(format!("\"{s}\""))
-                } else {
-                    Err(AppError::InvalidInput(format!(
-                        "Unbekannte Kategorie: {s}"
-                    )))
-                }
-            }),
-        },
-    );
-    m.insert(
         "importPreview",
         SettingSpec {
             default: "true",
@@ -421,13 +404,12 @@ mod tests {
             "externalSearchEnabled",
             "externalSearchDirectOpen",
             "autosave",
-            "defaultCategory",
             "importPreview",
             "autoUpdateCheck",
         ] {
             assert!(reg.contains_key(key), "Einstellung fehlt: {key}");
         }
-        assert_eq!(reg.len(), 24);
+        assert_eq!(reg.len(), 23);
     }
 
     #[test]
@@ -456,9 +438,11 @@ mod tests {
         assert_eq!(obj["externalSearchEnabled"], false);
         assert_eq!(obj["externalSearchDirectOpen"], false);
         assert_eq!(obj["autosave"], true);
-        assert_eq!(obj["defaultCategory"], "Allgemein");
         assert_eq!(obj["importPreview"], true);
         assert_eq!(obj["autoUpdateCheck"], true);
+        // defaultCategory ist entfallen (Kategorien sind normale Tags);
+        // ein Alt-Import wird nicht mehr ausgeworfen.
+        assert!(obj.get("defaultCategory").is_none());
     }
 
     #[test]
@@ -481,6 +465,25 @@ mod tests {
         let obj = settings_object(&conn).unwrap();
         assert_eq!(obj["suggestionTriggerLength"], 3);
         assert_eq!(obj["readerSidebarWidth"], 312);
+    }
+
+    #[test]
+    fn stored_default_category_row_is_ignored() {
+        // Altbestand mit defaultCategory-Zeile (aus einem v0.1.0-Backup):
+        // die Zeile bleibt als tote Zeile liegen, wird aber ignoriert —
+        // Kategorien sind jetzt normale Tags, keine Einstellung mehr.
+        let db = Db::open_in_memory().unwrap();
+        {
+            let conn = db.0.lock().unwrap();
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('defaultCategory', '\"Kongress\"')",
+                [],
+            )
+            .unwrap();
+        }
+        let conn = db.0.lock().unwrap();
+        let obj = settings_object(&conn).unwrap();
+        assert!(obj.get("defaultCategory").is_none());
     }
 
     #[test]
@@ -527,8 +530,5 @@ mod tests {
         let bool = reg.get("autosave").unwrap();
         assert!((bool.validate)("vielleicht").is_err());
         assert_eq!((bool.validate)("true").unwrap(), "true");
-        let cat = reg.get("defaultCategory").unwrap();
-        assert!((cat.validate)("Sonstiges").is_err());
-        assert_eq!((cat.validate)("Kongress").unwrap(), "\"Kongress\"");
     }
 }

@@ -32,7 +32,6 @@ import {
   refreshNotes,
   selectNote,
 } from "./state.svelte";
-import { settings } from "./settings.svelte";
 
 /** Minimal-API, das der gemountete Editor bereitstellt. */
 export interface NoteEditorApi {
@@ -98,11 +97,10 @@ export async function insertBibleReference(
     return result;
   }
 
-  // 3) Keine Notiz ausgewählt: neue Notiz in der Standard-Kategorie.
+  // 3) Keine Notiz ausgewählt: neue, noch nicht kategorisierte Notiz.
   const { result, json } = await insertIntoJson(null, "", target, opts);
   const note = await backend.createNote({
     title: "",
-    category: settings.defaultCategory,
     bodyText: "",
     bodyJson: json,
   });

@@ -19,7 +19,6 @@ import {
   notes,
   selectNote,
   setActiveArea,
-  setActiveCategory,
   setSearchQuery,
   ui,
 } from "../lib/state.svelte";
@@ -101,7 +100,7 @@ async function openChapter(bookTile: string, chapterTile: string): Promise<void>
 
 beforeEach(async () => {
   setActiveArea("notizen");
-  setActiveCategory(null);
+  ui.activeTagId = null;
   setSearchQuery("");
   selectNote(null);
   closeCompactEditor();

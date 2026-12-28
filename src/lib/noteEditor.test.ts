@@ -26,7 +26,7 @@ import {
   startNewNote,
   ui,
 } from "./state.svelte";
-import { initSettings, resetSettings, settings } from "./settings.svelte";
+import { initSettings, resetSettings } from "./settings.svelte";
 import { resetAppStatus } from "./status.svelte";
 import { bodyTextFromDocJSON } from "./richtext";
 import type { InsertionOptions, InsertionResult, ReferenceTarget } from "./insertion";
@@ -39,7 +39,7 @@ const TARGET: ReferenceTarget = {
 
 beforeEach(async () => {
   ui.activeArea = "notizen";
-  ui.activeCategory = null;
+  ui.activeTagId = null;
   ui.searchQuery = "";
   selectNote(null);
   closeCompactEditor();
@@ -107,7 +107,7 @@ describe("Pfad 2: vorhandener Entwurf", () => {
 });
 
 describe("Pfad 3: keine Notiz offen", () => {
-  it("legt eine neue Notiz in der Standard-Kategorie an und wählt sie", async () => {
+  it("legt eine neue Notiz an und wählt sie", async () => {
     // selectedNoteId null + isNewNote false → kein Entwurfsschlüssel.
     const result = await insertBibleReference(TARGET);
     expect(result.ok).toBe(true);
@@ -115,17 +115,11 @@ describe("Pfad 3: keine Notiz offen", () => {
     await refreshNotes();
     expect(notes.length).toBe(1);
     expect(notes[0].id).toBe(result.createdNoteId);
-    expect(notes[0].category).toBe(settings.defaultCategory); // „Allgemein"
+    // Neue Notizen starten ohne Kategorie (Spec: unify-categories-into-tags).
+    expect(notes[0].tags).toHaveLength(0);
     expect(ui.selectedNoteId).toBe(result.createdNoteId);
     const full = await backend.getNote(result.createdNoteId!);
     expect(full.bodyText).toContain("Ps 37:10");
     expect(full.title).toBe("");
-  });
-
-  it("nutzt die konfigurierte Standard-Kategorie", async () => {
-    settings.defaultCategory = "Kongress";
-    await insertBibleReference(TARGET);
-    await refreshNotes();
-    expect(notes[0].category).toBe("Kongress");
   });
 });

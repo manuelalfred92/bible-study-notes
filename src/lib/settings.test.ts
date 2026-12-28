@@ -50,11 +50,20 @@ describe("sanitize (Task 5.6)", () => {
       readerSidebarWidth: 999,
       suggestionTriggerLength: 99,
       autosave: "yes" as unknown as boolean,
-      defaultCategory: "Sonstiges" as unknown as SettingsState["defaultCategory"],
       quoteStyle: "italic",
       externalSearchEnabled: false,
     });
     expect(result).toEqual({ quoteStyle: "italic", externalSearchEnabled: false });
+  });
+
+  it("ignoriert den alten defaultCategory-Schlüssel (Dead-Row alter Daten)", () => {
+    // Vor der Kategorie-Vereinigung gab es eine Standard-Kategorie-Einstellung;
+    // alte Stores/Backups tragen die Zeile weiter — sanitize kopiert sie nicht.
+    const result = sanitize({
+      defaultCategory: "Kongress",
+      quoteStyle: "italic",
+    } as unknown as Partial<SettingsState>);
+    expect(result).toEqual({ quoteStyle: "italic" });
   });
 
   it("lässt Werte an den Bereichsgrenzen durch", () => {
@@ -74,7 +83,6 @@ describe("initSettings (Task 5.6)", () => {
       readerOpenIn: "galaxy" as unknown as SettingsState["readerOpenIn"],
       autosave: "yes" as unknown as boolean,
       suggestionTriggerLength: 0,
-      defaultCategory: "X" as unknown as SettingsState["defaultCategory"],
     });
     await initSettings(adapter);
     expect(settings).toEqual(SETTINGS_DEFAULTS);
@@ -84,13 +92,11 @@ describe("initSettings (Task 5.6)", () => {
     const { adapter } = memoryAdapter({
       readerSidebarWidth: 400,
       autosave: false,
-      defaultCategory: "Kongress",
       typoSuggestions: false,
     });
     await initSettings(adapter);
     expect(settings.readerSidebarWidth).toBe(400);
     expect(settings.autosave).toBe(false);
-    expect(settings.defaultCategory).toBe("Kongress");
     expect(settings.typoSuggestions).toBe(false);
     // Unberührte Schlüssel behalten ihre Defaults.
     expect(settings.quoteStyle).toBe(SETTINGS_DEFAULTS.quoteStyle);

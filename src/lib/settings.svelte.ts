@@ -1,7 +1,7 @@
 /**
  * Einstellungen jenseits der Darstellung (Task-Gruppe 5, OpenSpec settings).
  *
- * Modul-Pattern wie theme.svelte.ts: ein `$state`-Objekt für die 18 Nicht-
+ * Modul-Pattern wie theme.svelte.ts: ein `$state`-Objekt für die 17 Nicht-
  * Darstellungs-Einstellungen, Setter, die sofort wirken und über einen
  * austauschbaren Adapter persistieren (Tauri-Settings im Betrieb,
  * localStorage im Browser, In-Memory in Tests).
@@ -17,7 +17,6 @@
  */
 import { isTauri } from "@tauri-apps/api/core";
 import { settingsGet, settingsSet } from "./api";
-import type { Category } from "./api";
 
 export type ReaderOpenIn = "auto" | "sidebar" | "popup";
 export type ReaderSidebarSide = "left" | "right";
@@ -41,7 +40,6 @@ export interface SettingsState {
   externalSearchEnabled: boolean;
   externalSearchDirectOpen: boolean;
   autosave: boolean;
-  defaultCategory: Category;
   importPreview: boolean;
   autoUpdateCheck: boolean;
 }
@@ -63,7 +61,6 @@ export const SETTINGS_DEFAULTS: SettingsState = {
   externalSearchEnabled: false,
   externalSearchDirectOpen: false,
   autosave: true,
-  defaultCategory: "Allgemein",
   importPreview: true,
   autoUpdateCheck: true,
 };
@@ -73,8 +70,6 @@ export const SIDEBAR_WIDTH_MIN = 240;
 export const SIDEBAR_WIDTH_MAX = 480;
 export const TRIGGER_LENGTH_MIN = 3;
 export const TRIGGER_LENGTH_MAX = 5;
-
-const CATEGORIES: Category[] = ["Allgemein", "Arbeitsheft", "Kongress"];
 
 // --- Zustand ---------------------------------------------------------------
 
@@ -107,7 +102,6 @@ function tauriAdapter(): SettingsAdapter {
         externalSearchEnabled: s.externalSearchEnabled,
         externalSearchDirectOpen: s.externalSearchDirectOpen,
         autosave: s.autosave,
-        defaultCategory: s.defaultCategory,
         importPreview: s.importPreview,
         autoUpdateCheck: s.autoUpdateCheck,
       };
@@ -207,8 +201,8 @@ export function sanitize(input: Partial<SettingsState>): Partial<SettingsState> 
   if (externalSearchDirectOpen !== undefined) out.externalSearchDirectOpen = externalSearchDirectOpen;
   const autosave = bool(input.autosave);
   if (autosave !== undefined) out.autosave = autosave;
-  const defaultCategory = oneOf(input.defaultCategory, CATEGORIES);
-  if (defaultCategory) out.defaultCategory = defaultCategory;
+  // Der alte Schlüssel `defaultCategory` (vor der Kategorie-Vereinigung)
+  // wird bewusst nicht übernommen — sanitize kopiert nur bekannte Schlüssel.
   const importPreview = bool(input.importPreview);
   if (importPreview !== undefined) out.importPreview = importPreview;
   const autoUpdateCheck = bool(input.autoUpdateCheck);

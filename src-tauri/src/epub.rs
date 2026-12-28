@@ -12,7 +12,9 @@
 //! - **MWB (Arbeitsheft)**: erkennt wöchentliche Abschnitte in den
 //!   Spine-Dokumenten (Bilder, CSS und `-extracted.xhtml`-Seiten werden
 //!   ignoriert); der Commit legt pro ausgewählter Woche eine bearbeitbare
-//!   Notiz der Kategorie `Arbeitsheft` (`source_kind: workbook`) an.
+//!   Notiz mit dem Tag „Arbeitsheft" (`source_kind: workbook`) an. Das Tag
+//!   wird bei Bedarf neu angelegt (Get-or-Create), auch wenn die Nutzerin
+//!   es zuvor gelöscht hat.
 //!
 //! Original-Dateien werden nie kopiert; gelesen wird ausschließlich, was die
 //! Nutzerin/der Nutzer selbst über den Datewähler bereitstellt.
@@ -30,8 +32,8 @@ use zip::ZipArchive;
 
 use crate::books;
 use crate::db::Db;
-use crate::model::Category;
 use crate::notes::{create_note_in_tx, fold_text as fold, now_rfc3339, NoteCreateInput};
+use crate::tags::get_or_create_tag;
 use crate::AppError;
 
 /// Voller Text eines Elementbaums (für Titel und Überschriften).
@@ -1497,6 +1499,10 @@ pub(crate) fn mwb_commit_core(
         return Err(invalid("Diese Vorschau gehört nicht zum Arbeitsheft-Import.".into()));
     };
     let tx = conn.transaction()?;
+    // Tag „Arbeitsheft" per Get-or-Create: existiert es (noch) nicht —
+    // etwa weil die Nutzerin es gelöscht hat — wird es neu angelegt,
+    // statt den Import abzulehnen (Spec: content-import).
+    let arbeitsheft = get_or_create_tag(&tx, "Arbeitsheft")?;
     let mut note_count = 0usize;
     for sel in weeks {
         let Some(w) = staged_weeks.iter().find(|w| w.week_id == sel.week_id) else {
@@ -1515,9 +1521,8 @@ pub(crate) fn mwb_commit_core(
         let input = NoteCreateInput {
             title: title.to_string(),
             body_json: w.body_json.clone(),
-            category: Category::Arbeitsheft,
             source_kind: Some("workbook".to_string()),
-            tags: None,
+            tags: Some(vec![arbeitsheft.id.clone()]),
         };
         create_note_in_tx(&tx, input)?;
         note_count += 1;
@@ -2109,9 +2114,17 @@ mod tests {
         ];
         let result = mwb_commit_core(&mut conn, &preview.preview_id, &weeks).unwrap();
         assert_eq!(result.note_count, 2);
+        // Beide Notizen tragen das Tag „Arbeitsheft" (Kategorien sind
+        // normale Tags — keine eigene Spalte mehr).
         let notes: Vec<(String, String, String)> = {
             let mut stmt = conn
-                .prepare("SELECT title, category, source_kind FROM notes ORDER BY title")
+                .prepare(
+                    "SELECT n.title, n.source_kind, t.name
+                     FROM notes n
+                     JOIN note_tags nt ON nt.note_id = n.id
+                     JOIN tags t ON t.id = nt.tag_id
+                     ORDER BY n.title",
+                )
                 .unwrap();
             stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                 .unwrap()
@@ -2119,8 +2132,8 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(notes.len(), 2);
-        assert_eq!(notes[0].1, "Arbeitsheft");
-        assert_eq!(notes[0].2, "workbook");
+        assert_eq!(notes[0].1, "workbook");
+        assert!(notes.iter().all(|(_, _, tag)| tag == "Arbeitsheft"));
         // Editierbarer Titel wurde übernommen.
         assert!(notes.iter().any(|(t, _, _)| t == "Gideon — Woche 3"));
         assert!(notes.iter().any(|(t, _, _)| t == "Mein Wochen-Titel"));
@@ -2130,6 +2143,29 @@ mod tests {
         let preview2 = mwb_preview_core(&mwb_epub()).unwrap();
         let err = mwb_commit_core(&mut conn2, &preview2.preview_id, &bad).unwrap_err();
         assert!(err.to_string().contains("leer"));
+    }
+
+    #[test]
+    fn mwb_commit_recreates_workbook_tag_if_deleted() {
+        // Selbstheilung: wurde das Tag „Arbeitsheft" gelöscht, legt der
+        // Commit es beim nächsten Import automatisch wieder an.
+        let mut conn = mem_conn();
+        conn.execute("DELETE FROM tags WHERE name = 'Arbeitsheft'", [])
+            .unwrap();
+        let preview = mwb_preview_core(&mwb_epub()).unwrap();
+        let weeks = vec![MwbWeekCommit { week_id: 1, title: "Woche 1".into() }];
+        mwb_commit_core(&mut conn, &preview.preview_id, &weeks).unwrap();
+        let tagged: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM notes n
+                 JOIN note_tags nt ON nt.note_id = n.id
+                 JOIN tags t ON t.id = nt.tag_id
+                 WHERE t.name = 'Arbeitsheft'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tagged, 1);
     }
 
     #[test]

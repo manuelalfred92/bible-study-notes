@@ -1,8 +1,10 @@
 <script lang="ts">
   /**
-   * Tag-Verwaltung (Task 2.1 / GitHub #3): Tags anlegen, umbenennen und
-   * löschen. Löschen fragt erst nach und nennt die Anzahl der betroffenen
-   * Notizen. Optik nach docs/mockups (Modal-Klassen wie DeleteNoteDialog).
+   * Kategorie-Verwaltung (Task 2.1 / GitHub #3): Kategorien anlegen,
+   * umbenennen und löschen. In der Technik sind es Tags; die UI nennt sie
+   * „Kategorien" (Spec: unify-categories-into-tags). Löschen fragt erst
+   * nach und nennt die Anzahl der betroffenen Notizen. Optik nach
+   * docs/mockups (Modal-Klassen wie DeleteNoteDialog).
    */
   import {
     tagsState,
@@ -21,7 +23,7 @@
   let confirmDeleteId = $state<string | null>(null);
   let createInput: HTMLInputElement | undefined = $state();
 
-  /** Zähler je Tag; Tags ohne Notizen zeigen 0. */
+  /** Zähler je Kategorie; Kategorien ohne Notizen zeigen 0. */
   function countFor(id: string): number {
     return tagsState.counts[id] ?? 0;
   }
@@ -56,7 +58,7 @@
       newName = "";
       createInput?.focus();
     } catch (e) {
-      error = e instanceof Error ? e.message : "Der Tag konnte nicht angelegt werden.";
+      error = e instanceof Error ? e.message : "Die Kategorie konnte nicht angelegt werden.";
     } finally {
       busy = false;
     }
@@ -82,7 +84,7 @@
       await renameTag(id, name);
       cancelRename();
     } catch (e) {
-      error = e instanceof Error ? e.message : "Der Tag konnte nicht umbenannt werden.";
+      error = e instanceof Error ? e.message : "Die Kategorie konnte nicht umbenannt werden.";
     } finally {
       busy = false;
     }
@@ -106,7 +108,7 @@
       await deleteTag(id);
       confirmDeleteId = null;
     } catch (e) {
-      error = e instanceof Error ? e.message : "Der Tag konnte nicht gelöscht werden.";
+      error = e instanceof Error ? e.message : "Die Kategorie konnte nicht gelöscht werden.";
     } finally {
       busy = false;
     }
@@ -131,9 +133,9 @@
     >
       <div class="modal-head">
         <div>
-          <div class="modal-title" id="tag-manager-title">Tags verwalten</div>
+          <div class="modal-title" id="tag-manager-title">Kategorien verwalten</div>
           <div class="modal-sub">
-            Eigene Schlagworte für Notizen — zum Filtern und Ordnen.
+            Eigene Kategorien für Notizen — zum Filtern und Ordnen.
           </div>
         </div>
       </div>
@@ -142,12 +144,12 @@
         {#if confirmDeleteId && deleteTarget}
           <div class="confirm-box" data-testid="tag-delete-confirm">
             <p>
-              Tag „{deleteTarget.name}“ löschen?
+              Kategorie „{deleteTarget.name}“ löschen?
               {#if countFor(deleteTarget.id) > 0}
                 {countFor(deleteTarget.id)} {noteWord(countFor(deleteTarget.id))}
-                {countFor(deleteTarget.id) === 1 ? "verliert" : "verlieren"} diesen Tag.
+                {countFor(deleteTarget.id) === 1 ? "verliert" : "verlieren"} diese Kategorie.
               {:else}
-                Kein Tag ist zugeordnet.
+                Keine Notiz ist zugeordnet.
               {/if}
             </p>
             <div class="confirm-actions">
@@ -155,7 +157,7 @@
                 Abbrechen
               </button>
               <button type="button" class="btn btn-danger" data-testid="tag-delete-confirm-btn" onclick={confirmDelete}>
-                Tag löschen
+                Kategorie löschen
               </button>
             </div>
           </div>
@@ -168,11 +170,11 @@
             onCreate();
           }}
         >
-          <label class="sr-only" for="tag-new-name">Neuer Tag-Name</label>
+          <label class="sr-only" for="tag-new-name">Neue Kategorie</label>
           <input
             id="tag-new-name"
             type="text"
-            placeholder="Neuer Tag …"
+            placeholder="Neue Kategorie …"
             maxlength="40"
             bind:value={newName}
             bind:this={createInput}
@@ -189,7 +191,7 @@
 
         {#if tagsState.list.length === 0}
           <p class="tag-empty" data-testid="tag-manager-empty">
-            Noch keine Tags angelegt. Lege oben einen Tag an.
+            Noch keine Kategorien angelegt. Lege oben eine Kategorie an.
           </p>
         {:else}
           <ul class="tag-list" data-testid="tag-manager-list">
@@ -203,7 +205,7 @@
                       onSaveRename(tag.id);
                     }}
                   >
-                    <label class="sr-only" for={`tag-rename-${tag.id}`}>Tag umbenennen</label>
+                    <label class="sr-only" for={`tag-rename-${tag.id}`}>Kategorie umbenennen</label>
                     <input
                       id={`tag-rename-${tag.id}`}
                       type="text"
@@ -226,7 +228,7 @@
                   <button
                     type="button"
                     class="btn btn-outline btn-sm"
-                    aria-label={`Tag „${tag.name}“ umbenennen`}
+                    aria-label={`Kategorie „${tag.name}“ umbenennen`}
                     data-testid={`tag-rename-${tag.id}`}
                     onclick={() => startRename(tag.id, tag.name)}
                   >
@@ -235,7 +237,7 @@
                   <button
                     type="button"
                     class="btn btn-outline btn-sm danger-text"
-                    aria-label={`Tag „${tag.name}“ löschen`}
+                    aria-label={`Kategorie „${tag.name}“ löschen`}
                     data-testid={`tag-delete-${tag.id}`}
                     onclick={() => askDelete(tag.id)}
                   >

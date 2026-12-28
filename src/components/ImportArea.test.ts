@@ -4,8 +4,8 @@
  * Metadaten), Kompakt-Bestätigung bei deaktivierter Vorschau-Einstellung,
  * transaktionaler Commit (Erfolg/Fehler), MWB-Auswahl mit Kontrollfeldern
  * und editierbaren Titeln sowie der Paste-Fallback (leerer Inhalt legt keine
- * Notiz an, Absatzumbrüche bleiben erhalten, Kategorie wählbar,
- * `sourceKind: paste`).
+ * Notiz an, Absatzumbrüche bleiben erhalten, neue Notiz startet ohne
+ * Kategorie, `sourceKind: paste`).
  *
  * Alle Inhalte sind synthetisch (Content-Regel: keine echten Publications-
  * Texte im Test); Datei-Dialog und Import-Befehle sind gemockt. Die
@@ -398,7 +398,7 @@ describe("Text einfügen (10.7)", () => {
     expect(notes).toHaveLength(0);
   });
 
-  it("legt die Notiz mit gewählter Kategorie und sourceKind „paste“ an", async () => {
+  it("legt die Notiz ohne Kategorie und mit sourceKind „paste“ an", async () => {
     const createSpy = vi.spyOn(backend, "createNote");
     await mountArea();
 
@@ -408,9 +408,6 @@ describe("Text einfügen (10.7)", () => {
 
     const textarea = screen.getByTestId("paste-textarea") as HTMLTextAreaElement;
     await typeInto(textarea, "Gedanke zum Studienabend");
-    const category = screen.getByTestId("paste-category") as HTMLSelectElement;
-    category.value = "Kongress";
-    await fireEvent.change(category);
     expect(
       (screen.getByTestId("paste-confirm") as HTMLButtonElement).disabled,
     ).toBe(false);
@@ -423,13 +420,13 @@ describe("Text einfügen (10.7)", () => {
     expect(createSpy).toHaveBeenCalledTimes(1);
     const input = createSpy.mock.calls[0][0];
     expect(input.title).toBe("Gedanke zum Studienabend");
-    expect(input.category).toBe("Kongress");
+    expect(input.tagIds).toBeUndefined();
     expect(input.sourceKind).toBe("paste");
 
-    // Die Notiz ist im Bereich sichtbar (bearbeitbare Notiz).
+    // Die Notiz ist im Bereich sichtbar (bearbeitbare Notiz), ohne Kategorien.
     expect(notes).toHaveLength(1);
     expect(notes[0].title).toBe("Gedanke zum Studienabend");
-    expect(notes[0].category).toBe("Kongress");
+    expect(notes[0].tags).toHaveLength(0);
     expect(screen.getByTestId("import-success").textContent).toContain(
       "angelegt",
     );

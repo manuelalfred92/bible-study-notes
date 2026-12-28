@@ -86,7 +86,6 @@ describe("UpdateSettings (Tasks 12.2–12.4)", () => {
     // darf (Task 12.3: Erhaltung der lokalen Daten).
     await backend.createNote({
       title: "Bleibt erhalten",
-      category: "Allgemein",
       bodyText: "Synthetischer Testinhalt.",
     });
     await refreshNotes();

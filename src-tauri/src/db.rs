@@ -4,10 +4,10 @@
 
 use std::path::Path;
 use std::sync::Mutex;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 /// Aktueller Schema-Stand; neue Migrationen erhöhen die Zahl um 1.
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 4;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS notes (
@@ -144,6 +144,66 @@ pub fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
         tx.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), [])?;
         tx.commit()?;
     }
+    if version < 4 {
+        // v4: Die festen Kategorien werden zu normalen Tags (vereintes
+        // System, Spec: unify-categories-into-tags). Die drei Seed-Kategorien
+        // werden als gewöhnliche Tags angelegt (Get-or-Create über name_fold:
+        // ein gleiches Tag der Nutzerin wird wiederverwendet, nie dupliziert),
+        // die Zuordnungen aus notes.category werden nach note_tags
+        // zurückgespielt, danach verschwinden Index und Spalte. Läuft auch
+        // auf frischen Datenbanken (dort leer, aber die Seeds entstehen so
+        // bei der Initialisierung).
+        let tx = conn.transaction()?;
+        for seed in ["Allgemein", "Arbeitsheft", "Kongress"] {
+            let folded = crate::notes::fold_text(seed);
+            let exists: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM tags WHERE name_fold = ?1",
+                    rusqlite::params![folded],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                tx.execute(
+                    "INSERT INTO tags (id, name, name_fold, created_at) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        uuid::Uuid::new_v4().to_string(),
+                        seed,
+                        folded,
+                        crate::notes::now_rfc3339()
+                    ],
+                )?;
+            }
+        }
+        // Backfill: jede Notiz-Kategorie wird zu einer Tag-Zuordnung.
+        let mut stmt = tx.prepare("SELECT id, category FROM notes")?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .filter_map(Result::ok)
+            .collect();
+        drop(stmt);
+        for (note_id, category) in rows {
+            let folded = crate::notes::fold_text(&category);
+            let tag_id: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM tags WHERE name_fold = ?1",
+                    rusqlite::params![folded],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(tag_id) = tag_id {
+                tx.execute(
+                    "INSERT OR IGNORE INTO note_tags (note_id, tag_id) VALUES (?1, ?2)",
+                    rusqlite::params![note_id, tag_id],
+                )?;
+            }
+        }
+        // Index zuerst, dann Spalte (DROP COLUMN scheitert an indexierten Spalten).
+        tx.execute("DROP INDEX IF EXISTS idx_notes_category", [])?;
+        tx.execute("ALTER TABLE notes DROP COLUMN category", [])?;
+        tx.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), [])?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -184,6 +244,16 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+        // Frische Installationen erhalten die drei Seed-Kategorien sofort
+        // als gewöhnliche Tags (vereintes Kategorie-System).
+        let names: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT name FROM tags ORDER BY name").unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(names, vec!["Allgemein", "Arbeitsheft", "Kongress"]);
     }
 
     #[test]
@@ -194,8 +264,8 @@ mod tests {
             let db = Db::open(&path).unwrap();
             let conn = db.0.lock().unwrap();
             conn.execute(
-                "INSERT INTO notes (id, title, body_json, body_text, body_text_fold, category, source_kind, created_at, updated_at)
-                 VALUES ('n1', 'Test', '{\"type\":\"doc\"}', 'Test', 'test', 'Allgemein', 'manual', 't', 't')",
+                "INSERT INTO notes (id, title, body_json, body_text, body_text_fold, source_kind, created_at, updated_at)
+                 VALUES ('n1', 'Test', '{\"type\":\"doc\"}', 'Test', 'test', 'manual', 't', 't')",
                 [],
             )
             .unwrap();
@@ -308,6 +378,154 @@ mod tests {
                 .pragma_query_value(None, "user_version", |row| row.get(0))
                 .unwrap();
             assert_eq!(version, SCHEMA_VERSION);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Hilfsfunktion: Notiz in einen Altbestand (mit category-Spalte) legen.
+    fn insert_legacy_note(conn: &rusqlite::Connection, id: &str, title: &str, category: &str) {
+        conn.execute(
+            "INSERT INTO notes (id, title, body_json, body_text, body_text_fold, category, source_kind, created_at, updated_at)
+             VALUES (?1, ?2, '{}', 'x', 'x', ?3, 'manual', 't', 't')",
+            rusqlite::params![id, title, category],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn migration_v4_converts_categories_to_tags() {
+        let path = temp_db_path("v4-tags");
+        let _ = std::fs::remove_file(&path);
+        {
+            // Altbestand simulieren: v3-Stand (Tags-Tabellen existieren,
+            // notes hat noch die category-Spalte), Version 3.
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1).unwrap();
+            conn.execute(
+                "ALTER TABLE notes ADD COLUMN title_fold TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch(SCHEMA_V3).unwrap();
+            conn.pragma_update(None, "user_version", 3).unwrap();
+            insert_legacy_note(&conn, "alt1", "Alt", "Kongress");
+            insert_legacy_note(&conn, "alt2", "Alt 2", "Allgemein");
+        }
+        {
+            let db = Db::open(&path).unwrap();
+            let conn = db.0.lock().unwrap();
+            // Die drei Seed-Kategorien existieren genau einmal als Tags.
+            let names: Vec<String> = {
+                let mut stmt = conn.prepare("SELECT name FROM tags ORDER BY name").unwrap();
+                stmt.query_map([], |row| row.get(0))
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+            };
+            assert_eq!(names, vec!["Allgemein", "Arbeitsheft", "Kongress"]);
+            // Backfill: alt1 → Kongress, alt2 → Allgemein (je eine Zuordnung).
+            let links: Vec<(String, String)> = {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT n.id, t.name FROM notes n
+                         JOIN note_tags nt ON nt.note_id = n.id
+                         JOIN tags t ON t.id = nt.tag_id
+                         ORDER BY n.id",
+                    )
+                    .unwrap();
+                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+            };
+            assert_eq!(
+                links,
+                vec![
+                    ("alt1".to_string(), "Kongress".to_string()),
+                    ("alt2".to_string(), "Allgemein".to_string()),
+                ]
+            );
+            // Spalte und Index sind weg.
+            let cols: Vec<String> = {
+                let mut stmt = conn.prepare("PRAGMA table_info(notes)").unwrap();
+                stmt.query_map([], |row| row.get(1))
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+            };
+            assert!(!cols.iter().any(|c| c == "category"), "Spalten: {cols:?}");
+            let idx: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_notes_category'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(idx, 0);
+            let version: i32 = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+        }
+        // Erneutes Öffnen ist idempotent: keine doppelten Tags/Zuordnungen.
+        {
+            let db = Db::open(&path).unwrap();
+            let conn = db.0.lock().unwrap();
+            let tag_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM tags", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(tag_count, 3);
+            let link_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM note_tags", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(link_count, 2);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn migration_v4_reuses_existing_tag_with_same_name() {
+        let path = temp_db_path("v4-reuse");
+        let _ = std::fs::remove_file(&path);
+        {
+            // Altbestand mit einem eigenen Tag „kongress" (schreibt sich
+            // anders als die Seed-Kategorie): die Migration darf keinen
+            // zweiten Tag mit demselben Namen anlegen, sondern verknüpft damit.
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1).unwrap();
+            conn.execute(
+                "ALTER TABLE notes ADD COLUMN title_fold TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch(SCHEMA_V3).unwrap();
+            conn.pragma_update(None, "user_version", 3).unwrap();
+            conn.execute(
+                "INSERT INTO tags (id, name, name_fold, created_at)
+                 VALUES ('t1', 'kongress', 'kongress', 't')",
+                [],
+            )
+            .unwrap();
+            insert_legacy_note(&conn, "alt1", "Alt", "Kongress");
+        }
+        {
+            let db = Db::open(&path).unwrap();
+            let conn = db.0.lock().unwrap();
+            // Genau drei Tags: „kongress" wurde wiederverwendet, nicht dupliziert.
+            let tag_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM tags", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(tag_count, 3);
+            // Die Category-Zuordnung zeigt auf das bestehende Tag t1.
+            let linked: Option<String> = conn
+                .query_row(
+                    "SELECT t.id FROM note_tags nt JOIN tags t ON t.id = nt.tag_id
+                     WHERE nt.note_id = 'alt1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(linked.as_deref(), Some("t1"));
         }
         let _ = std::fs::remove_file(&path);
     }

@@ -2,14 +2,15 @@
 //!
 //! Der Editor liefert ProseMirror-Dokument-JSON; der Rust-Kern leitet daraus
 //! deterministisch einen Klartext-Suchindex (`body_text`, `body_text_fold`) ab.
-//! Kategorie und Quellen-Typ werden serverseitig geprüft — nie vertrauen.
+//! Der Quellen-Typ wird serverseitig geprüft — nie vertrauen. Kategorien sind
+//! normale Tags (vereintes System, Spec: unify-categories-into-tags).
 
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::db::Db;
-use crate::model::{Category, SOURCE_KINDS};
+use crate::model::SOURCE_KINDS;
 use crate::AppError;
 
 /// Titel-Längenlimit (Spec: notes — Title single line, reasonable max).
@@ -77,7 +78,6 @@ pub struct NoteSummary {
     pub id: String,
     pub title: String,
     pub snippet: String,
-    pub category: Category,
     pub tags: Vec<crate::tags::Tag>,
     #[serde(rename = "createdAt")]
     pub created_at: String,
@@ -93,7 +93,6 @@ pub struct Note {
     pub body_json: serde_json::Value,
     #[serde(rename = "bodyText")]
     pub body_text: String,
-    pub category: Category,
     pub tags: Vec<crate::tags::Tag>,
     #[serde(rename = "sourceKind")]
     pub source_kind: String,
@@ -109,7 +108,6 @@ pub struct NoteCreateInput {
     pub title: String,
     #[serde(rename = "bodyJson")]
     pub body_json: serde_json::Value,
-    pub category: Category,
     #[serde(rename = "sourceKind")]
     pub source_kind: Option<String>,
     /// Optionale Tag-Zuordnung beim Anlegen (z. B. EPUB-Import, Spec:
@@ -123,7 +121,6 @@ pub struct NoteUpdateInput {
     pub title: Option<String>,
     #[serde(rename = "bodyJson")]
     pub body_json: Option<serde_json::Value>,
-    pub category: Option<Category>,
 }
 
 pub(crate) fn now_rfc3339() -> String {
@@ -176,8 +173,6 @@ fn row_to_summary(
         id: id.clone(),
         title: row.get("title")?,
         snippet: snippet_from(&row.get::<_, String>("body_text")?),
-        category: Category::parse(&row.get::<_, String>("category")?)
-            .ok_or(rusqlite::Error::QueryReturnedNoRows)?,
         tags: tags.get(&id).cloned().unwrap_or_default(),
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
@@ -196,8 +191,6 @@ fn row_to_note(
         body_json: serde_json::from_str(&body_json)
             .map_err(|_| rusqlite::Error::QueryReturnedNoRows)?,
         body_text: row.get("body_text")?,
-        category: Category::parse(&row.get::<_, String>("category")?)
-            .ok_or(rusqlite::Error::QueryReturnedNoRows)?,
         tags: tags.get(&id).cloned().unwrap_or_default(),
         source_kind: row.get("source_kind")?,
         created_at: row.get("created_at")?,
@@ -232,9 +225,9 @@ pub(crate) fn all_note_tags(
     Ok(map)
 }
 
-const SUMMARY_COLS: &str = "id, title, body_text, category, created_at, updated_at";
+const SUMMARY_COLS: &str = "id, title, body_text, created_at, updated_at";
 const NOTE_COLS: &str =
-    "id, title, body_json, body_text, category, source_kind, created_at, updated_at";
+    "id, title, body_json, body_text, source_kind, created_at, updated_at";
 
 /// Legt eine Notiz an. Interne Funktion (testbar ohne tauri::State).
 /// Optionale Tags werden in derselben Transaktion zugeordnet.
@@ -265,8 +258,8 @@ pub fn create_note_in_tx(
     let id = Uuid::new_v4().to_string();
     let now = now_rfc3339();
     conn.execute(
-        "INSERT INTO notes (id, title, title_fold, body_json, body_text, body_text_fold, category, source_kind, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO notes (id, title, title_fold, body_json, body_text, body_text_fold, source_kind, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             id,
             title,
@@ -274,7 +267,6 @@ pub fn create_note_in_tx(
             input.body_json.to_string(),
             body_text,
             body_text_fold,
-            input.category.as_str(),
             source_kind,
             now,
             now,
@@ -290,7 +282,7 @@ pub fn create_note_in_tx(
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let (tid, tname) = row.ok_or_else(|| AppError::NotFound(format!("Tag {tag_id}")))?;
+        let (tid, tname) = row.ok_or_else(|| AppError::NotFound(format!("Kategorie {tag_id}")))?;
         conn.execute(
             "INSERT OR IGNORE INTO note_tags (note_id, tag_id) VALUES (?1, ?2)",
             params![id, tid],
@@ -306,7 +298,6 @@ pub fn create_note_in_tx(
         title,
         body_json: input.body_json,
         body_text,
-        category: input.category,
         tags,
         source_kind,
         created_at: now.clone(),
@@ -320,23 +311,14 @@ pub fn notes_create(db: tauri::State<Db>, input: NoteCreateInput) -> Result<Note
     create_note(&mut conn, input)
 }
 
-/// Listet Notizen (optional nach Kategorie, Tag und/oder Suchtext
-/// gefiltert). Interne Funktion.
+/// Listet Notizen (optional nach Tag und/oder Suchtext gefiltert).
+/// Interne Funktion. Der Tag-Filter ist der einzige Kategorie-/Tag-Filter
+/// (vereintes System: Kategorien sind normale Tags).
 pub fn list_notes(
     conn: &rusqlite::Connection,
-    category: Option<String>,
-    query: Option<String>,
     tag: Option<String>,
+    query: Option<String>,
 ) -> Result<Vec<NoteSummary>, AppError> {
-    // Kategorie exakt validieren; unbekannte Werte sind ein Fehler, nicht ein
-    // stiller Filter (Spec: notes).
-    let category_filter = match category.as_deref() {
-        None | Some("") => None,
-        Some(c) => Some(
-            Category::parse(c)
-                .ok_or_else(|| AppError::InvalidInput(format!("Unbekannte Kategorie: {c}")))?,
-        ),
-    };
     // Tag-Filter: unbekannte Tag-ID ist ein Fehler (kein stiller leerlauf).
     let tag_filter = match tag.as_deref() {
         None | Some("") => None,
@@ -347,7 +329,7 @@ pub fn list_notes(
                 })
                 .optional()?;
             if exists.is_none() {
-                return Err(AppError::NotFound(format!("Tag {t}")));
+                return Err(AppError::NotFound(format!("Kategorie {t}")));
             }
             Some(t.to_string())
         }
@@ -358,10 +340,6 @@ pub fn list_notes(
     // ?1..?n, wenn nicht alle Filter gesetzt sind.
     let mut sql = format!("SELECT {SUMMARY_COLS} FROM notes WHERE 1=1");
     let mut params: Vec<String> = Vec::new();
-    if let Some(cat) = &category_filter {
-        params.push(cat.as_str().to_string());
-        sql.push_str(&format!(" AND category = ?{}", params.len()));
-    }
     if let Some(t) = &tag_filter {
         params.push(t.clone());
         sql.push_str(&format!(
@@ -396,49 +374,11 @@ pub fn list_notes(
 #[tauri::command]
 pub fn notes_list(
     db: tauri::State<Db>,
-    category: Option<String>,
-    query: Option<String>,
     tag: Option<String>,
+    query: Option<String>,
 ) -> Result<Vec<NoteSummary>, AppError> {
     let conn = db.0.lock().map_err(|_| AppError::Locked)?;
-    list_notes(&conn, category, query, tag)
-}
-
-/// Notiz-Zähler pro Kategorie für die Filter-Chips (Spec: notes —
-/// Kategorie-Zähler). Optional mit demselben Suchfilter wie die Liste,
-/// damit die Zähler zum sichtbaren Trefferstand passen.
-pub fn category_counts(
-    conn: &rusqlite::Connection,
-    query: Option<&str>,
-) -> Result<std::collections::HashMap<String, i64>, AppError> {
-    let has_query = query.map(|q| !q.trim().is_empty()).unwrap_or(false);
-    let mut sql = String::from("SELECT category, COUNT(*) FROM notes WHERE 1=1");
-    let mut params: Vec<String> = Vec::new();
-    if has_query {
-        let like = format!("%{}%", fold_text(query.unwrap().trim()));
-        params.push(like.clone());
-        params.push(like);
-        sql.push_str(
-            " AND (body_text_fold LIKE ?1 ESCAPE '\\' OR title_fold LIKE ?2 ESCAPE '\\')",
-        );
-    }
-    sql.push_str(" GROUP BY category");
-    let mut stmt = conn.prepare(&sql)?;
-    let rows: Vec<(String, i64)> = stmt
-        .query_map(rusqlite::params_from_iter(params.iter()), |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows.into_iter().collect())
-}
-
-#[tauri::command]
-pub fn notes_category_counts(
-    db: tauri::State<Db>,
-    query: Option<String>,
-) -> Result<std::collections::HashMap<String, i64>, AppError> {
-    let conn = db.0.lock().map_err(|_| AppError::Locked)?;
-    category_counts(&conn, query.as_deref())
+    list_notes(&conn, tag, query)
 }
 
 /// Liest eine Notiz (Volltext, inkl. Tags). Interne Funktion.
@@ -469,7 +409,6 @@ pub fn update_note(
         Some(t) => validate_title(&t)?,
         None => existing.title.clone(),
     };
-    let category = input.category.unwrap_or(existing.category);
     let (body_json, body_text, body_text_fold) = match input.body_json {
         Some(b) => {
             let text = extract_body_text(&b);
@@ -486,8 +425,8 @@ pub fn update_note(
     let now = now_rfc3339();
     let title_fold = fold_text(&title);
     conn.execute(
-        "UPDATE notes SET title = ?1, title_fold = ?2, body_json = ?3, body_text = ?4, body_text_fold = ?5, category = ?6, updated_at = ?7 WHERE id = ?8",
-        params![title, title_fold, body_json, body_text, body_text_fold, category.as_str(), now, id],
+        "UPDATE notes SET title = ?1, title_fold = ?2, body_json = ?3, body_text = ?4, body_text_fold = ?5, updated_at = ?6 WHERE id = ?7",
+        params![title, title_fold, body_json, body_text, body_text_fold, now, id],
     )?;
     get_note(conn, id)
 }
@@ -610,7 +549,6 @@ mod tests {
             NoteCreateInput {
                 title: "  Mein Titel  ".into(),
                 body_json: doc("Inhalt mit Straße"),
-                category: Category::Kongress,
                 source_kind: Some("manual".into()),
                 tags: None,
             },
@@ -618,7 +556,7 @@ mod tests {
         .unwrap();
         assert_eq!(created.title, "Mein Titel");
         assert_eq!(created.body_text, "Inhalt mit Straße");
-        assert_eq!(created.category, Category::Kongress);
+        assert!(created.tags.is_empty(), "neue Notizen starten ungetagggt");
 
         let fetched = get_note(&conn, &created.id).unwrap();
         assert_eq!(fetched.title, created.title);
@@ -632,7 +570,6 @@ mod tests {
             NoteUpdateInput {
                 title: Some("Neuer Titel".into()),
                 body_json: None,
-                category: None,
             },
         )
         .unwrap();
@@ -640,9 +577,9 @@ mod tests {
         assert_eq!(updated.body_text, "Inhalt mit Straße");
 
         // Nach Update findet die Suche den neuen Inhalt (Falt-Spalte).
-        let hits = list_notes(&conn, None, Some("STRASSE".into()), None).unwrap();
+        let hits = list_notes(&conn, None, Some("STRASSE".into())).unwrap();
         assert_eq!(hits.len(), 1);
-        let hits_fold = list_notes(&conn, None, Some("straße".into()), None).unwrap();
+        let hits_fold = list_notes(&conn, None, Some("straße".into())).unwrap();
         assert_eq!(hits_fold.len(), 1);
 
         delete_note(&conn, &created.id).unwrap();
@@ -651,17 +588,14 @@ mod tests {
     }
 
     #[test]
-    fn create_rejects_unknown_category_and_source() {
+    fn create_rejects_unknown_source() {
         let db = test_db();
         let mut conn = db.0.lock().unwrap();
-        // Ungültige Kategorie schlägt schon beim Deserialisieren fehl; hier
-        // prüfen wir den Quellen-Typ.
         let err = create_note(
             &mut conn,
             NoteCreateInput {
                 title: "X".into(),
                 body_json: doc("y"),
-                category: Category::Allgemein,
                 source_kind: Some("llm".into()),
                 tags: None,
             },
@@ -671,17 +605,19 @@ mod tests {
     }
 
     #[test]
-    fn list_filters_by_category_and_query() {
+    fn list_filters_by_tag_and_query() {
         let db = test_db();
         let mut conn = db.0.lock().unwrap();
+        let tag_a = crate::tags::create_tag(&conn, "Studie").unwrap();
+        let tag_b = crate::tags::create_tag(&conn, "Vortrag").unwrap();
+        // A: nur Studie, B: nur Vortrag, C: beide (mehrere Kategorien je Notiz).
         create_note(
             &mut conn,
             NoteCreateInput {
                 title: "A".into(),
                 body_json: doc("Psalm 23"),
-                category: Category::Allgemein,
                 source_kind: None,
-                tags: None,
+                tags: Some(vec![tag_a.id.clone()]),
             },
         )
         .unwrap();
@@ -690,23 +626,55 @@ mod tests {
             NoteCreateInput {
                 title: "B".into(),
                 body_json: doc("Römer 8"),
-                category: Category::Arbeitsheft,
                 source_kind: None,
-                tags: None,
+                tags: Some(vec![tag_b.id.clone()]),
+            },
+        )
+        .unwrap();
+        create_note(
+            &mut conn,
+            NoteCreateInput {
+                title: "C".into(),
+                body_json: doc("Gideon"),
+                source_kind: None,
+                tags: Some(vec![tag_a.id.clone(), tag_b.id.clone()]),
             },
         )
         .unwrap();
 
-        let all = list_notes(&conn, None, None, None).unwrap();
-        assert_eq!(all.len(), 2);
-        let arbeitsheft = list_notes(&conn, Some("Arbeitsheft".into()), None, None).unwrap();
-        assert_eq!(arbeitsheft.len(), 1);
-        assert_eq!(arbeitsheft[0].title, "B");
-        let search = list_notes(&conn, None, Some("psalm".into()), None).unwrap();
+        let all = list_notes(&conn, None, None).unwrap();
+        assert_eq!(all.len(), 3);
+        // Einzel-Filter: beide Tags finden A bzw. B und C (C hat beide).
+        let studium = list_notes(&conn, Some(tag_a.id.clone()), None).unwrap();
+        let mut titles: Vec<&str> = studium.iter().map(|n| n.title.as_str()).collect();
+        titles.sort();
+        assert_eq!(titles, vec!["A", "C"]);
+        let vortrag = list_notes(&conn, Some(tag_b.id.clone()), None).unwrap();
+        assert_eq!(vortrag.len(), 2);
+        // Suchfilter wirkt unabhängig vom Tag-Filter.
+        let search = list_notes(&conn, None, Some("psalm".into())).unwrap();
         assert_eq!(search.len(), 1);
         assert_eq!(search[0].title, "A");
-        // Unbekannte Kategorie: Fehler, nicht stiller Leerfilter.
-        assert!(list_notes(&conn, Some("Sonstiges".into()), None, None).is_err());
+        // Tag + Suche kombiniert: nur die getaggte Notiz mit Treffer.
+        let both = list_notes(&conn, Some(tag_a.id.clone()), Some("psalm".into())).unwrap();
+        assert_eq!(both.len(), 1);
+        assert_eq!(both[0].title, "A");
+        let none = list_notes(&conn, Some(tag_b.id.clone()), Some("psalm".into())).unwrap();
+        assert!(none.is_empty());
+        // Unbekannter Tag: Fehler, nicht stiller Leerfilter.
+        assert!(list_notes(&conn, Some("gibts-nicht".into()), None).is_err());
+        // Unbekannte Tag-ID beim Anlegen: Fehler.
+        let err = create_note(
+            &mut conn,
+            NoteCreateInput {
+                title: "D".into(),
+                body_json: doc("x"),
+                source_kind: None,
+                tags: Some(vec!["gibts-nicht".to_string()]),
+            },
+        )
+        .err();
+        assert!(err.is_some());
     }
 
     #[test]
@@ -718,61 +686,21 @@ mod tests {
             NoteCreateInput {
                 title: "Grüße aus Psalm 37".into(),
                 body_json: doc("Geduld und Zuversicht"),
-                category: Category::Allgemein,
                 source_kind: None,
                 tags: None,
             },
         )
         .unwrap();
         // Titeltreffer mit Umlaut-Faltung („grusse" findet „Grüße").
-        let hits = list_notes(&conn, None, Some("grusse".into()), None).unwrap();
+        let hits = list_notes(&conn, None, Some("grusse".into())).unwrap();
         assert_eq!(hits.len(), 1);
         // Texttreffer.
-        let hits = list_notes(&conn, None, Some("zuversicht".into()), None).unwrap();
+        let hits = list_notes(&conn, None, Some("zuversicht".into())).unwrap();
         assert_eq!(hits.len(), 1);
         // Titel + Text together in one query.
-        let hits = list_notes(&conn, None, Some("psalm".into()), None).unwrap();
+        let hits = list_notes(&conn, None, Some("psalm".into())).unwrap();
         assert_eq!(hits.len(), 1);
         // Kein Treffer → leer.
-        assert!(list_notes(&conn, None, Some("anaconda".into()), None).unwrap().is_empty());
-    }
-
-    #[test]
-    fn category_counts_per_category_and_query() {
-        let db = test_db();
-        let mut conn = db.0.lock().unwrap();
-        let mut kongress_id = String::new();
-        for (title, body, cat) in [
-            ("A", "Psalm 23", Category::Allgemein),
-            ("B", "Römer 8", Category::Allgemein),
-            ("C", "Psalm 1", Category::Kongress),
-        ] {
-            let created = create_note(
-                &mut conn,
-                NoteCreateInput {
-                    title: title.into(),
-                    body_json: doc(body),
-                    category: cat,
-                    source_kind: None,
-                    tags: None,
-                },
-            )
-            .unwrap();
-            if cat == Category::Kongress {
-                kongress_id = created.id;
-            }
-        }
-        let counts = category_counts(&conn, None).unwrap();
-        assert_eq!(counts.get("Allgemein"), Some(&2));
-        assert_eq!(counts.get("Kongress"), Some(&1));
-        assert_eq!(counts.get("Arbeitsheft"), None);
-        // Suchfilter wirkt auf die Zähler (Titel UND Text).
-        let counts = category_counts(&conn, Some("psalm")).unwrap();
-        assert_eq!(counts.get("Allgemein"), Some(&1));
-        assert_eq!(counts.get("Kongress"), Some(&1));
-        // Nach Löschen aktualisieren sich die Zähler.
-        delete_note(&conn, &kongress_id).unwrap();
-        let counts = category_counts(&conn, None).unwrap();
-        assert_eq!(counts.get("Kongress"), None);
+        assert!(list_notes(&conn, None, Some("anaconda".into())).unwrap().is_empty());
     }
 }

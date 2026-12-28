@@ -66,7 +66,6 @@ pub fn run() {
             notes::notes_get,
             notes::notes_update,
             notes::notes_delete,
-            notes::notes_category_counts,
             tags::tags_list,
             tags::tags_create,
             tags::tags_rename,

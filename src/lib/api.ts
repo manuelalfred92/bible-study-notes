@@ -17,10 +17,10 @@ import {
  * (Feldnamen in camelCase, wie von serde serialisiert).
  */
 
-export type Category = "Allgemein" | "Arbeitsheft" | "Kongress";
 export type SourceKind = "manual" | "paste" | "workbook";
 
-/** Ein nutzerdefinierter Tag (spiegelt Rust `tags::Tag`). */
+/** Ein nutzerdefinierter Tag (spiegelt Rust `tags::Tag`). In der App als
+ *  „Kategorie" bezeichnet — technisch bleiben alle Namen tag-basiert. */
 export interface Tag {
   id: string;
   name: string;
@@ -30,7 +30,6 @@ export interface NoteSummary {
   id: string;
   title: string;
   snippet: string;
-  category: Category;
   createdAt: string;
   updatedAt: string;
   /** Zugordnete Tags (Reihenfolge: Name). */
@@ -42,7 +41,6 @@ export interface Note {
   title: string;
   bodyJson: unknown;
   bodyText: string;
-  category: Category;
   sourceKind: string;
   createdAt: string;
   updatedAt: string;
@@ -53,7 +51,6 @@ export interface Note {
 export interface NoteCreateInput {
   title: string;
   bodyJson: unknown;
-  category: Category;
   sourceKind?: SourceKind;
   /** Optionale Tag-Kennungen (IDs) beim Anlegen; unbekannte IDs sind ein Fehler. */
   tags?: string[];
@@ -62,7 +59,13 @@ export interface NoteCreateInput {
 export interface NoteUpdateInput {
   title?: string;
   bodyJson?: unknown;
-  category?: Category;
+}
+
+/** Filter für die Notizliste: Tags und Suchtext sind die einzigen Filter. */
+export interface NotesListParams {
+  query?: string | null;
+  /** Optional: nur Notizen mit diesem Tag (Tag-Kennung/ID). */
+  tag?: string | null;
 }
 
 export interface Settings {
@@ -94,7 +97,6 @@ export interface Settings {
   externalSearchEnabled: boolean;
   externalSearchDirectOpen: boolean;
   autosave: boolean;
-  defaultCategory: Category;
   importPreview: boolean;
   autoUpdateCheck: boolean;
 }
@@ -110,14 +112,8 @@ export function settingsSet(
   return invoke("settings_set", { key, value });
 }
 
-export function notesList(params: {
-  category?: Category | null;
-  query?: string | null;
-  /** Optional: nur Notizen mit diesem Tag (Tag-Kennung/ID). */
-  tag?: string | null;
-}): Promise<NoteSummary[]> {
+export function notesList(params: NotesListParams): Promise<NoteSummary[]> {
   return invoke("notes_list", {
-    category: params.category ?? null,
     query: params.query ?? null,
     tag: params.tag ?? null,
   });
@@ -171,14 +167,8 @@ export function notesDeleteByTag(tagId: string): Promise<number> {
   return invoke("notes_delete_by_tag", { tagId });
 }
 
-/** Notiz-Zähler pro Kategorie für die Filter-Chips (Task 6.2). */
-export function notesCategoryCounts(
-  query: string | null,
-): Promise<Partial<Record<Category, number>>> {
-  return invoke("notes_category_counts", { query });
-}
-
-/** Notiz-Zähler pro Tag-Kennung für den Tag-Filter (optional mit Suchfilter). */
+/** Notiz-Zähler pro Tag-Kennung für den Kategorien-Filter (optional mit
+ *  Suchfilter). */
 export function notesTagCounts(
   query: string | null,
 ): Promise<Record<string, number>> {
@@ -210,19 +200,18 @@ export function appStatus(): Promise<AppStatusInfo> {
  * Aufrufer und fällt auf das In-Memory-Backend zurück.
  */
 export const tauriBackend: Backend = {
-  async listNotes({ category, query, tag }) {
-    return notesList({ category, query, tag });
+  async listNotes({ query, tag }) {
+    return notesList({ query, tag });
   },
   async getNote(id) {
     return notesGet(id);
   },
-  async createNote({ title, category, bodyText, bodyJson, sourceKind, tagIds }) {
+  async createNote({ title, bodyText, bodyJson, sourceKind, tagIds }) {
     // Rich-Text-Editor (Task 6) liefert bodyJson direkt; der Klartext-
     // Fallback (Import/Paste) wird in eine Doc-Hülle gewickelt.
     return notesCreate({
       title,
       bodyJson: bodyJson ?? docShell(bodyText),
-      category,
       sourceKind,
       tags: tagIds,
     });
@@ -234,14 +223,10 @@ export const tauriBackend: Backend = {
     return notesUpdate(id, {
       title: input.title,
       bodyJson,
-      category: input.category,
     });
   },
   async deleteNote(id) {
     return notesDelete(id);
-  },
-  async categoryCounts(query) {
-    return notesCategoryCounts(query);
   },
   async listTags() {
     return tagsList();
