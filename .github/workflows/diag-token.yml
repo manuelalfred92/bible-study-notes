@@ -1,0 +1,29 @@
+name: Diagnose GITHUB_TOKEN
+
+# Wegwerf-Diagnose: zeigt die effektiven Berechtigungen des CI-Tokens.
+# Hintergrund: Der Release-Run v0.1.0 scheiterte am Anlegen der GitHub-Release
+# mit „Resource not accessible by integration", obwohl
+# `permissions: contents: write` gesetzt ist. Diese Diagnose klärt, ob der
+# Token-write-Berechtigung hat oder die Repo-Einstellung
+# „Workflow permissions" sie begrenzt.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Token-Berechtigungen anzeigen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "--- Token-Identität ---"
+          gh api /rate_limit -q '.resources.core | "core-Limit OK"' || true
+          echo "--- Repo-Permissions des Tokens ---"
+          gh api "repos/$GITHUB_REPOSITORY" -q '.permissions'
+          echo "--- Repo-Workflow-Einstellung (Default-Permissions) ---"
+          gh api "repos/$GITHUB_REPOSITORY/actions/permissions/workflow" || echo "(Einstellung nicht lesbar – Admin-Scope nötig)"
