@@ -351,3 +351,23 @@ export async function readingStateSet(
   if (!(await isTauri())) return;
   await invoke("reading_state_set", { book, chapter, verse });
 }
+
+// ---------------------------------------------------------------------------
+// Externe Suche (Task-Gruppe 9, OpenSpec external-search)
+// ---------------------------------------------------------------------------
+
+/** Übergibt die Suche an den Standardbrowser (Rust `external_open_search`).
+ *
+ * Der Rust-Kern bereinigt den Text (`site:jw.org <Text>`, UTF-8-
+ * Prozentcodierung) und öffnet ausschließlich die Google-Such-URL im
+ * Systembrowser. Die App lädt dabei keine Inhalte und speichert nichts.
+ *
+ * Außerhalb Tauri (Browser-Entwicklung) gibt es keinen Systembrowser-
+ * Übergabe-Kanal — dann ein klarer Fehler statt eines stillen Scheiterns.
+ */
+export async function externalOpenSearch(text: string): Promise<void> {
+  if (!(await isTauri())) {
+    throw new Error("Die externe Suche ist nur in der Desktop-App verfügbar.");
+  }
+  await invoke("external_open_search", { text });
+}

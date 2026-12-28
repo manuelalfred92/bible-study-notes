@@ -59,10 +59,13 @@
   } from "../lib/referenceEngine";
   import { insertReference, type PickerSelection } from "../lib/insertion";
   import type { NoteEditorApi } from "../lib/noteEditor.svelte";
-  import { settings } from "../lib/settings.svelte";
+  import { settings, setBool } from "../lib/settings.svelte";
   import { currentLayout } from "../lib/layout.svelte";
   import { setActiveArea } from "../lib/state.svelte";
+  import { externalOpenSearch } from "../lib/api";
+  import { cleanSelectionText } from "../lib/externalSearch";
   import ReferencePicker from "./ReferencePicker.svelte";
+  import ExternalSearchDialog from "./ExternalSearchDialog.svelte";
   import "../editor.css";
 
   let {
@@ -105,6 +108,11 @@
   let selBar = $state({ visible: false, x: 0, y: 0, text: "" });
   let copied = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Externe Suche (Task 9.x): Bestätigungsdialog + Fehlerzustände.
+   *  `bannerError` erscheint ohne Dialog (Direct-Open fehlgeschlagen). */
+  let extSearch = $state({ open: false, busy: false, error: "" });
+  let extSearchBanner = $state("");
 
   /** Offener Referenz-Picker (7.8): Trigger-Fragment + Kartenposition. */
   let picker = $state<{
@@ -620,8 +628,60 @@
     }
   }
 
+  // --- Externe Suche (Task 9.x, OpenSpec external-search) ------------------
+  // Übergabe ausschließlich an den Systembrowser (Rust `external_open_search`
+  // baut die Google-Such-URL und öffnet sie). Kein Fetch, kein eingebetteter
+  // Inhalt, keine stores; Abbrechen/Fehler lassen Notiz und Auswahl unverändert.
+
+  /** Startet die externe Suche: Direct-Open oder Bestätigungsdialog. */
+  function startExternalSearch(): void {
+    const cleaned = cleanSelectionText(selBar.text);
+    if (!cleaned) return; // Leere Auswahl: keine Aktion (Spec).
+    if (settings.externalSearchDirectOpen) {
+      void runExternalSearch(cleaned);
+      return;
+    }
+    extSearch = { open: true, busy: false, error: "" };
+  }
+
+  /** Übergibt die bereinigte Suche an den Browser; meldet Fehler klar. */
+  async function runExternalSearch(text: string): Promise<void> {
+    extSearch = { open: extSearch.open, busy: true, error: "" };
+    try {
+      await externalOpenSearch(text);
+      extSearch = { open: false, busy: false, error: "" };
+      extSearchBanner = "";
+    } catch (e) {
+      const message =
+        e instanceof Error && e.message
+          ? e.message
+          : "Der Standardbrowser konnte nicht geöffnet werden.";
+      if (extSearch.open) {
+        // Bestätigung bleibt offen: Nutzer kann erneut bestätigen oder
+        // abbrechen — kein Retry über einen anderen Dienst.
+        extSearch = { open: true, busy: false, error: message };
+      } else {
+        extSearchBanner = message;
+      }
+    }
+  }
+
+  /** Bricht ab: Dialog zu, Auswahl und Notiz unverändert (Spec). */
+  function cancelExternalSearch(): void {
+    extSearch = { open: false, busy: false, error: "" };
+  }
+
+  /** Bestätigt; „Immer direkt öffnen" wird hier persistiert (Task 9.4). */
+  function confirmExternalSearch(always: boolean): void {
+    if (always) setBool("externalSearchDirectOpen", true);
+    void runExternalSearch(cleanSelectionText(selBar.text));
+  }
+
   function onKeydown(e: KeyboardEvent): void {
     if (e.key === "Escape") {
+      // Der Externe-Suche-Dialog fängt Escape selbst ab und lässt die
+      // Auswahl erhalten — hier nicht zusätzlich die Werkzeugleiste blenden.
+      if (extSearch.open) return;
       hideSelBar();
       // Den Picker schließt dessen eigener Fenster-Handler (und merkt sich
       // dort das weggedrückte Token) — hier nicht doppelt schließen.
@@ -872,16 +932,33 @@
       {copied ? "Kopiert ✓" : "Kopieren"}
     </button>
     {#if settings.externalSearchEnabled}
-      <!-- Extensions-Slot: externe Suche (Task 9.x verdrahtet die Aktion).
-           Spec: der Slot erscheint nur, wenn die Option aktiviert ist. -->
+      <!-- Slot nur bei aktivierter Option (Spec: ohne Opt-in keine Aktion).
+           Die Aktion selbst läuft erst nach Klick + Bestätigung. -->
       <span data-testid="sel-external-slot">
         <button
           type="button"
           data-testid="sel-external-search"
           aria-label="Auf jw.org suchen"
+          onclick={startExternalSearch}
         >Auf jw.org suchen</button>
       </span>
     {/if}
+  </div>
+{/if}
+
+{#if extSearch.open}
+  <ExternalSearchDialog
+    text={selBar.text}
+    error={extSearch.error}
+    busy={extSearch.busy}
+    onCancel={cancelExternalSearch}
+    onConfirm={confirmExternalSearch}
+  />
+{/if}
+
+{#if extSearchBanner}
+  <div class="ext-search-banner" role="alert" data-testid="external-search-banner">
+    {extSearchBanner}
   </div>
 {/if}
 
@@ -890,6 +967,25 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+  }
+  /* Fehlerbanner der externen Suche (Task 9.5): fester Hinweis, wenn der
+     Browser nicht geöffnet werden konnte — Notiz und Auswahl bleiben. */
+  .ext-search-banner {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: 70;
+    max-width: min(420px, calc(100vw - 32px));
+    padding: 10px 14px;
+    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--line));
+    background: var(--panel);
+    color: var(--danger);
+    box-shadow: var(--shadow);
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.45;
   }
   /* Phone-Leiste unten (Mockup phone-editor): volle Breite, oben begrenzt.
      Sticky am Scroll-Boden, damit sie beim Scrollen sichtbar bleibt. */

@@ -9,6 +9,7 @@ mod books;
 mod bible;
 mod data;
 mod db;
+mod external;
 mod model;
 mod notes;
 mod references;
@@ -74,6 +75,7 @@ pub fn run() {
             bible::bible_search,
             bible::reading_state_get,
             bible::reading_state_set,
+            external::external_open_search,
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der App");
