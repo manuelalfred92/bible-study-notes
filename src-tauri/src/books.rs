@@ -76,16 +76,16 @@ pub const BOOKS: [Book; 66] = [
     book!(5, "5. Mose", "5Mo", 34, &["5mo", "5. mose", "5 mose", "deuteronomy", "deut", "dtn", "5. buch mose"]),
     book!(6, "Josua", "Jos", 24, &["jos", "josua"]),
     book!(7, "Richter", "Ri", 21, &["ri", "richter", "richter buch"]),
-    book!(8, "Rut", "Ru", 4, &["ru", "rut"]),
+    book!(8, "Rut", "Ru", 4, &["ru", "rut", "ruth"]),
     book!(9, "1. Samuel", "1Sa", 31, &["1sa", "1. samuel", "1 samuel", "samuel", "1. buch samuel"]),
     book!(10, "2. Samuel", "2Sa", 24, &["2sa", "2. samuel", "2 samuel", "2. buch samuel"]),
     book!(11, "1. Könige", "1Ki", 22, &["1ki", "1. könige", "1 könige", "könige", "1. buch könige"]),
     book!(12, "2. Könige", "2Ki", 25, &["2ki", "2. könige", "2 könige", "2. buch könige"]),
-    book!(13, "1. Chronik", "1Ch", 29, &["1ch", "1. chronik", "1 chronik", "chronik", "1. buch chronik"]),
-    book!(14, "2. Chronik", "2Ch", 36, &["2ch", "2. chronik", "2 chronik", "2. buch chronik"]),
+    book!(13, "1. Chronik", "1Ch", 29, &["1ch", "1. chronik", "1 chronik", "chronik", "1. buch chronik", "1. chronika", "1 chronika", "chronika"]),
+    book!(14, "2. Chronik", "2Ch", 36, &["2ch", "2. chronik", "2 chronik", "2. buch chronik", "2. chronika", "2 chronika"]),
     book!(15, "Esra", "Es", 10, &["es", "esra", "esra buch"]),
     book!(16, "Nehemia", "Ne", 13, &["ne", "nehemia"]),
-    book!(17, "Ester", "Esth", 10, &["esth", "ester", "est"]),
+    book!(17, "Ester", "Esth", 10, &["esth", "ester", "est", "esther"]),
     book!(18, "Hiob", "Hi", 42, &["hi", "hiob"]),
     book!(19, "Psalm", "Ps", 150, &["ps", "psalm", "psa", "psalmen"]),
     book!(20, "Sprüche", "Spr", 31, &["spr", "sprüche", "sprueche", "prüche", "sprueche buch"]),
@@ -118,7 +118,7 @@ pub const BOOKS: [Book; 66] = [
     book!(46, "1. Korinther", "1Kor", 16, &["1kor", "1. korinther", "1 korinther", "korinther", "1. buch korinther"]),
     book!(47, "2. Korinther", "2Kor", 13, &["2kor", "2. korinther", "2 korinther", "2. buch korinther"]),
     book!(48, "Galater", "Gal", 6, &["gal", "galater"]),
-    book!(49, "Efeser", "Eph", 6, &["eph", "efeser"]),
+    book!(49, "Efeser", "Eph", 6, &["eph", "efeser", "epheser"]),
     book!(50, "Philipper", "Phil", 4, &["phil", "philipper"]),
     book!(51, "Kolosser", "Kol", 4, &["kol", "kolosser"]),
     book!(52, "1. Thessalonicher", "1Thess", 5, &["1thess", "1. thessalonicher", "1 thessalonicher", "thessalonicher", "1. buch thessalonicher"]),
@@ -264,6 +264,16 @@ mod tests {
         // 1. Johannes vs. Johannes:getrennt.
         assert_eq!(resolve_folded("1. johannes"), Some(62));
         assert_eq!(resolve_folded("1joh"), Some(62));
+        // Alternative Schreibweisen in EPUB-Ausgaben (Editions-Varianten):
+        // „Ruth“, „1./2. Chronika“, „Esther“, „Epheser“ müssen matchen.
+        assert_eq!(resolve_folded("ruth"), Some(8));
+        assert_eq!(resolve_folded("1. chronika"), Some(13));
+        assert_eq!(resolve_folded("1 chronika"), Some(13));
+        assert_eq!(resolve_folded("chronika"), Some(13));
+        assert_eq!(resolve_folded("2. chronika"), Some(14));
+        assert_eq!(resolve_folded("2 chronika"), Some(14));
+        assert_eq!(resolve_folded("esther"), Some(17));
+        assert_eq!(resolve_folded("epheser"), Some(49));
         // Psalm 119 hat 150 Kapitel (bekannter Extremwert).
         assert_eq!(book(19).unwrap().chapters, 150);
         // Obadja: 1 Kapitel.
