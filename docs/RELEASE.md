@@ -15,10 +15,13 @@ Die Pipeline selbst liegt unter `.github/workflows/release.yml`.
   Inhalts-Reinheits-Prüfung, Versions-Synchronität, Übereinstimmung von Tag
   und App-Version, Rust-Tests. Schlügt eine Prüfung fehl, wird **nicht**
   gebaut und **nichts** veröffentlicht.
-- Danach baut `tauri-action` das Linux-x64-AppImage. Die privaten
-  Signier-Schlüssel als Umgebungsvariablen veranlassen den Build, die
-  Update-Artefakte zu signieren; `includeUpdaterJson` lädt zusätzlich
-  `latest.json` hoch.
+- Danach baut `tauri-action` das Linux-x64-AppImage. **Wichtig:** Die
+  Update-Artefakte werden nur erzeugt, wenn **beides** gesetzt ist —
+  `bundle.createUpdaterArtifacts: true` in `src-tauri/tauri.conf.json`
+  **und** die privaten Signier-Schlüssel als Umgebungsvariablen. Fehlt
+  die Einstellung, gebaut nur ein unsigniertes AppImage ohne `latest.json`
+  und `.sig` (der Update-Check findet dann nichts). Mit beiden wird der
+  Build signieren; `includeUpdaterJson` lädt zusätzlich `latest.json` hoch.
 - Veröffentlicht wird als GitHub-Release mit allen Artefakten: AppImage,
   Signaturdatei und `latest.json`.
 
