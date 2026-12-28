@@ -4,16 +4,27 @@
   import { currentLayout, watchLayout } from "../lib/layout.svelte";
   import { initSidebar, sidebarCollapsed } from "../lib/sidebar.svelte";
   import {
+    initPanes,
+    listWidthPx,
+    setListWidth,
+  } from "../lib/panes.svelte";
+  import {
     reading,
     readerSurfaceFor,
     readerSidebarWidthPx,
   } from "../lib/reading.svelte";
-  import { settings } from "../lib/settings.svelte";
+  import {
+    settings,
+    setSetting,
+    SIDEBAR_WIDTH_MIN,
+    SIDEBAR_WIDTH_MAX,
+  } from "../lib/settings.svelte";
   import SidebarNav from "./SidebarNav.svelte";
   import TabStrip from "./TabStrip.svelte";
   import BottomNav from "./BottomNav.svelte";
   import NoteListPane from "./NoteListPane.svelte";
   import NoteEditorPane from "./NoteEditorPane.svelte";
+  import PaneDivider from "./PaneDivider.svelte";
   import BibleArea from "./BibleArea.svelte";
   import ReadingSurface from "./ReadingSurface.svelte";
   import ImportArea from "./ImportArea.svelte";
@@ -25,6 +36,7 @@
   // Layout wird bei Resize/Orientierung neu berechnet (Task 3.1/3.5).
   onMount(() => {
     initSidebar();
+    initPanes();
     return watchLayout();
   });
 
@@ -57,6 +69,76 @@
     void resizeTick;
     return surface === "sidebar" ? readerSidebarWidthPx() : 0;
   });
+
+  // --- Resize-Trenner (Task 8.1, Issue #10) --------------------------------
+  // Linker Trenner: Notizliste <-> Editor (Breite aus panes.svelte.ts,
+  // sofort persistiert). Rechter Trenner: Editor <-> Leseflächen-
+  // Seitenleiste (Breite aus settings.readerSidebarWidth; laufend nur
+  // geklemmt, persistiert beim Loslassen). Pfeiltasten: 16-px-Schritte.
+  const KEYBOARD_STEP = 16;
+
+  let listDrag = $state<{ x0: number; w0: number } | null>(null);
+
+  function listGrab(clientX: number): void {
+    listDrag = { x0: clientX, w0: listWidthPx() };
+  }
+  function listMove(clientX: number): void {
+    if (!listDrag) return;
+    setListWidth(listDrag.w0 + (clientX - listDrag.x0));
+  }
+  function listRelease(): void {
+    listDrag = null;
+  }
+  function listKey(direction: number): void {
+    setListWidth(listWidthPx() + direction * KEYBOARD_STEP);
+  }
+
+  let readerDrag = $state<{ x0: number; w0: number; sign: number } | null>(
+    null,
+  );
+
+  function readerGrab(clientX: number): void {
+    readerDrag = {
+      x0: clientX,
+      w0: settings.readerSidebarWidth,
+      // Links liegt die Lesefläche vor der Navigation: nach rechts ziehen
+      // macht sie breiter. Rechts liegt sie nach dem Editor: nach links.
+      sign: settings.readerSidebarSide === "left" ? 1 : -1,
+    };
+  }
+  function readerMove(clientX: number): void {
+    if (!readerDrag) return;
+    const px = readerDrag.w0 + readerDrag.sign * (clientX - readerDrag.x0);
+    settings.readerSidebarWidth = Math.max(
+      SIDEBAR_WIDTH_MIN,
+      Math.min(SIDEBAR_WIDTH_MAX, Math.round(px)),
+    );
+  }
+  function readerRelease(): void {
+    if (!readerDrag) return;
+    // Endwert erneut klemmen und persistieren (setSetting validiert).
+    setSetting("readerSidebarWidth", settings.readerSidebarWidth);
+    readerDrag = null;
+  }
+  function readerKey(direction: number): void {
+    // Rechts = Seitenleiste breiter, links = schmaler — unabhängig davon,
+    // auf welcher Seite sie steht.
+    settings.readerSidebarWidth = Math.max(
+      SIDEBAR_WIDTH_MIN,
+      Math.min(SIDEBAR_WIDTH_MAX, settings.readerSidebarWidth + direction * KEYBOARD_STEP),
+    );
+  }
+
+  // Gitter-Breite(n) als CSS-Variablen: Liste immer, Lesefläche nur wenn
+  // sie als Seitenleiste steht.
+  const shellStyle = $derived(
+    [
+      `--list-w: ${listWidthPx()}px`,
+      surface === "sidebar" ? `--reader-w: ${readerWidth}px` : "",
+    ]
+      .filter(Boolean)
+      .join("; "),
+  );
 </script>
 
 <!--
@@ -76,7 +158,7 @@
         : "reader-right"
       : "",
   ]}
-  style={surface === "sidebar" ? `--reader-w: ${readerWidth}px` : undefined}
+  style={shellStyle}
   data-layout={layout}
   data-area={ui.activeArea}
   data-compact-view={layout === "compact" && ui.activeArea === "notizen" && ui.compactEditorOpen ? "editor" : "list"}
@@ -108,6 +190,32 @@
     <ImportArea />
   {/if}
 
+  <!-- Resize-Trenner (Task 8.1, Issue #10): nur im Desktop-Layout mit
+       Notizen. Der linke trennt Liste und Editor, der rechte (nur wenn die
+       Lesefläche als Seitenleiste steht) Editor und Seitenleiste. -->
+  {#if layout === "expanded" && ui.activeArea === "notizen"}
+    <PaneDivider
+      area="div"
+      label="Breite der Notizliste ändern"
+      testId="pane-divider-list"
+      onGrab={listGrab}
+      onMove={listMove}
+      onRelease={listRelease}
+      onKey={listKey}
+    />
+    {#if surface === "sidebar"}
+      <PaneDivider
+        area="div2"
+        label="Breite der Lese-Seitenleiste ändern"
+        testId="pane-divider-reader"
+        onGrab={readerGrab}
+        onMove={readerMove}
+        onRelease={readerRelease}
+        onKey={readerKey}
+      />
+    {/if}
+  {/if}
+
   <!-- Lesefläche für Bibelstellen (Task 8.7): nur im Notizen-Bereich
        (Task 7.2). Der Lese-Zustand bleibt global; die Notiz bleibt beim
        Lesen bearbeitbar, und beim Zurückwechseln in die Notizen kehrt
@@ -126,6 +234,8 @@
 <style>
   .app-shell {
     --nav-w: 236px;
+    /* Fallback; live gesetzt aus panes.svelte.ts (Task 8.1). */
+    --list-w: 332px;
     height: 100%;
     width: 100%;
     display: grid;
@@ -136,11 +246,12 @@
     --nav-w: 60px;
   }
 
-  /* Drei Pane (expanded) */
+  /* Drei Pane (expanded). Zwischen Liste und Editor steht eine 8-px-Trenner-
+     spalte ("div"), über die die Listenbreite zieht (Task 8.1). */
   .layout-expanded {
-    grid-template-columns: var(--nav-w) 332px 1fr;
+    grid-template-columns: var(--nav-w) var(--list-w) 8px 1fr;
     grid-template-rows: 1fr;
-    grid-template-areas: "nav list editor";
+    grid-template-areas: "nav list div editor";
   }
 
   /* Zwei Pane + obere Leiste (medium) */
@@ -188,16 +299,17 @@
   }
 
   /* Lesefläche als Seitenleiste (Task 8.7): zusätzliche Spalte mit Breite
-     --reader-w (aus readerSidebarWidthPx(), bei Resize neu berechnet).
+     --reader-w (aus readerSidebarWidthPx(), bei Resize neu berechnet; per
+     Trenner resizeable, Task 8.1 — Trennerspalte "div2" an ihrer Kante).
      Die Fläche gibt es seit Task 7.2 nur in den Notizen — für die anderen
      Bereiche braucht es keine Raster-Varianten mehr. */
   .layout-expanded.reader-right {
-    grid-template-columns: var(--nav-w) 332px 1fr var(--reader-w);
-    grid-template-areas: "nav list editor reader";
+    grid-template-columns: var(--nav-w) var(--list-w) 8px 1fr 8px var(--reader-w);
+    grid-template-areas: "nav list div editor div2 reader";
   }
   .layout-expanded.reader-left {
-    grid-template-columns: var(--reader-w) var(--nav-w) 332px 1fr;
-    grid-template-areas: "reader nav list editor";
+    grid-template-columns: var(--reader-w) 8px var(--nav-w) var(--list-w) 8px 1fr;
+    grid-template-areas: "reader div2 nav list div editor";
   }
   .layout-medium.reader-right {
     grid-template-columns: 312px 1fr var(--reader-w);

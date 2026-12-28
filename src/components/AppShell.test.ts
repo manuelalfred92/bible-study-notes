@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import AppShell from "./AppShell.svelte";
+import appShellSrc from "./AppShell.svelte?raw";
 import bottomNavSrc from "./BottomNav.svelte?raw";
 import noteEditorSrc from "./NoteEditorPane.svelte?raw";
 import noteListSrc from "./NoteListPane.svelte?raw";
@@ -23,8 +24,24 @@ import {
   tagsState,
   ui,
 } from "../lib/state.svelte";
-import { initSettings, resetSettings, setBool } from "../lib/settings.svelte";
+import {
+  initSettings,
+  resetSettings,
+  setBool,
+  settings,
+  SIDEBAR_WIDTH_MIN,
+  SIDEBAR_WIDTH_MAX,
+} from "../lib/settings.svelte";
 import { closeReader, openReference, reading } from "../lib/reading.svelte";
+import {
+  initPanes,
+  listWidthPx,
+  resetPanes,
+  unloadPanes,
+  LIST_WIDTH_DEFAULT,
+  LIST_WIDTH_MIN,
+  LIST_WIDTH_MAX,
+} from "../lib/panes.svelte";
 
 /** Setzt die Viewport-Breite und stößt ein Resize-Anlassung aus. */
 function setViewport(width: number): void {
@@ -101,6 +118,8 @@ beforeEach(async () => {
   resetSettings();
   localStorage.clear();
   await initSettings();
+  // Panenbreiten frisch (Default), Storage ist gerade geleert.
+  resetPanes();
   // Lesefläche geschlossen zurücksetzen (modulglobaler Zustand).
   closeReader();
   reading.reference = null;
@@ -750,5 +769,158 @@ describe("Lesefläche nur in den Notizen (Tasks 7.2/7.3)", () => {
     expect(
       (await screen.findByTestId("reader-surface")).getAttribute("data-surface"),
     ).toBe("sidebar");
+  });
+});
+
+describe("Resize-Trenner und Vollbreiten-Editor (Tasks 8.1/8.2, Issue #10)", () => {
+  const SHELL_SELECTOR = ".app-shell";
+
+  function shellEl(): HTMLElement {
+    return document.querySelector(SHELL_SELECTOR) as HTMLElement;
+  }
+
+  function listVar(): string {
+    return shellEl().style.getPropertyValue("--list-w");
+  }
+
+  beforeEach(() => {
+    setViewport(1440);
+  });
+
+  it("zeigt im Desktop-Layout beide Trenner, in Bibel keinen (8.1)", async () => {
+    render(AppShell);
+    expect(screen.getByTestId("pane-divider-list")).toBeTruthy();
+    // Ohne offene Lesefläche gibt es keinen rechten Trenner.
+    expect(screen.queryByTestId("pane-divider-reader")).toBeNull();
+    await fireEvent.click(screen.getByLabelText("Bibel"));
+    expect(ui.activeArea).toBe("bibel");
+    expect(screen.queryByTestId("pane-divider-list")).toBeNull();
+  });
+
+  it("zieht die Listenbreite am Trenner und begrenzt sie (8.1)", async () => {
+    render(AppShell);
+    // Default-Breite steht als CSS-Variable im Gitter.
+    expect(listVar()).toBe(`${LIST_WIDTH_DEFAULT}px`);
+    const divider = screen.getByTestId("pane-divider-list");
+    const x0 = 568; // grieffläche ≙ rechte Kante der Liste (Nav 236 + 332)
+    await fireEvent.pointerDown(divider, { button: 0, pointerId: 1, clientX: x0 });
+    await fireEvent.pointerMove(divider, { pointerId: 1, clientX: x0 + 60 });
+    expect(listWidthPx()).toBe(LIST_WIDTH_DEFAULT + 60);
+    expect(listVar()).toBe(`${LIST_WIDTH_DEFAULT + 60}px`);
+    await fireEvent.pointerUp(divider, { pointerId: 1, clientX: x0 + 60 });
+    // Sofort persistiert (Storage, wie bei der Sidebar-Einklappung).
+    expect(localStorage.getItem("bnotes.panes.listWidth.v1")).toBe(
+      String(LIST_WIDTH_DEFAULT + 60),
+    );
+  });
+
+  it("hält die Listenbreite an Min- und Max-Grenzen (8.1)", async () => {
+    render(AppShell);
+    const divider = screen.getByTestId("pane-divider-list");
+    const x0 = 568;
+    await fireEvent.pointerDown(divider, { button: 0, pointerId: 1, clientX: x0 });
+    // Weit nach links → untere Grenze.
+    await fireEvent.pointerMove(divider, { pointerId: 1, clientX: x0 - 500 });
+    expect(listWidthPx()).toBe(LIST_WIDTH_MIN);
+    // Weit nach rechts → obere Grenze.
+    await fireEvent.pointerMove(divider, { pointerId: 1, clientX: x0 + 900 });
+    expect(listWidthPx()).toBe(LIST_WIDTH_MAX);
+    await fireEvent.pointerUp(divider, { pointerId: 1, clientX: x0 + 900 });
+  });
+
+  it("ändert die Listenbreite per Pfeiltaste (8.1)", async () => {
+    render(AppShell);
+    const divider = screen.getByTestId("pane-divider-list");
+    await fireEvent.keyDown(divider, { key: "ArrowRight" });
+    expect(listWidthPx()).toBe(LIST_WIDTH_DEFAULT + 16);
+    await fireEvent.keyDown(divider, { key: "ArrowLeft" });
+    expect(listWidthPx()).toBe(LIST_WIDTH_DEFAULT);
+  });
+
+  it("übergibt die gezogene Breite in den nächsten Lauf (8.1)", async () => {
+    render(AppShell);
+    const divider = screen.getByTestId("pane-divider-list");
+    await fireEvent.pointerDown(divider, { button: 0, pointerId: 1, clientX: 568 });
+    await fireEvent.pointerMove(divider, { pointerId: 1, clientX: 668 });
+    await fireEvent.pointerUp(divider, { pointerId: 1, clientX: 668 });
+    expect(listWidthPx()).toBe(432);
+    // „Neustart“ simulieren: In-Memory verwerfen, Storage bleibt.
+    unloadPanes();
+    initPanes();
+    expect(listWidthPx()).toBe(432);
+  });
+
+  it("zieht die Lese-Seitenleiste am rechten Trenner und persistiert (8.1)", async () => {
+    render(AppShell);
+    openReference(
+      { book: 19, chapter: 37, from: 10, to: 10 },
+      { source: "note" },
+    );
+    // Bei 1440 px steht die Lesefläche als Seitenleiste rechts.
+    await screen.findByTestId("reader-surface");
+    expect(screen.getByTestId("pane-divider-reader")).toBeTruthy();
+    // Default der Einstellung: 312 px.
+    expect(settings.readerSidebarWidth).toBe(312);
+    const divider = screen.getByTestId("pane-divider-reader");
+    const x0 = 1100;
+    await fireEvent.pointerDown(divider, { button: 0, pointerId: 1, clientX: x0 });
+    // Rechts liegt die Lesefläche: 50 px nach links → 50 px breiter.
+    await fireEvent.pointerMove(divider, { pointerId: 1, clientX: x0 - 50 });
+    expect(settings.readerSidebarWidth).toBe(362);
+    await fireEvent.pointerUp(divider, { pointerId: 1, clientX: x0 - 50 });
+    // Beim Loslassen persistiert (Endwert bleibt erhalten).
+    expect(settings.readerSidebarWidth).toBe(362);
+  });
+
+  it("begrenzt die Seitenleistenbreite auf 240–480 px (8.1)", async () => {
+    render(AppShell);
+    openReference(
+      { book: 19, chapter: 37, from: 10, to: 10 },
+      { source: "note" },
+    );
+    await screen.findByTestId("reader-surface");
+    const divider = screen.getByTestId("pane-divider-reader");
+    const x0 = 1100;
+    await fireEvent.pointerDown(divider, { button: 0, pointerId: 1, clientX: x0 });
+    // Weit nach rechts → schmaler → Untergrenze.
+    await fireEvent.pointerMove(divider, { pointerId: 1, clientX: x0 + 600 });
+    expect(settings.readerSidebarWidth).toBe(SIDEBAR_WIDTH_MIN);
+    // Weit nach links → breiter → Obergrenze.
+    await fireEvent.pointerMove(divider, { pointerId: 1, clientX: x0 - 900 });
+    expect(settings.readerSidebarWidth).toBe(SIDEBAR_WIDTH_MAX);
+    await fireEvent.pointerUp(divider, { pointerId: 1, clientX: x0 - 900 });
+  });
+
+  it("setzt das Desktop-Gitter auf variable Breiten mit 1fr-Editor (8.1/8.2)", () => {
+    // Liste + Trennerspalte + restlicher Editor.
+    expectDeclarations(appShellSrc, ".layout-expanded", [
+      "var(--nav-w) var(--list-w) 8px 1fr",
+      '"nav list div editor"',
+    ]);
+    // Mit geöffneter Lesefläche: zweite Trennerspalte + Seitenleiste.
+    expectDeclarations(appShellSrc, ".layout-expanded.reader-right", [
+      "var(--list-w)",
+      "var(--reader-w)",
+      '"nav list div editor div2 reader"',
+    ]);
+    expectDeclarations(appShellSrc, ".layout-expanded.reader-left", [
+      "var(--reader-w)",
+      '"reader div2 nav list div editor"',
+    ]);
+  });
+
+  it("lässt den Editor über die volle Pane-Breite fließen (8.2)", () => {
+    const block = cssRule(noteEditorSrc, ".editor-inner");
+    expect(block, "CSS-Regel \".editor-inner\" gefunden").not.toBe("");
+    // Keine feste Maximalbreite, keine Mittelspalte mehr.
+    expect(block).not.toContain("max-width");
+    expect(block).not.toContain("margin: 0 auto");
+    expect(block).toContain("width: 100%");
+    expect(block).toContain("padding: 20px 24px");
+    // Auf Desktop mehr Seitenluft.
+    expect(noteEditorSrc).toContain("@media (min-width: 1024px)");
+    expectDeclarations(noteEditorSrc, ".editor-pane.compact .editor-inner", [
+      "padding: 12px 14px 0",
+    ]);
   });
 });

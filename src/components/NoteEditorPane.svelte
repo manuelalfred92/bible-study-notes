@@ -537,18 +537,23 @@
     flex-direction: column;
   }
   .editor-inner {
-    max-width: 840px;
+    /* Task 8.2 (Issue #10): der Editor nutzt im Desktop-Layout die volle
+       Pane-Breite statt einer schmalen Mittelspalte — mit ausreichend
+       Seitenluft (Padding, s. Media Query unten). */
     width: 100%;
-    margin: 0 auto;
     padding: 20px 24px;
     display: flex;
     flex-direction: column;
     flex: 1;
     min-height: 0;
   }
+  @media (min-width: 1024px) {
+    .editor-inner {
+      padding: 20px 32px;
+    }
+  }
   .editor-pane.compact .editor-inner {
     padding: 12px 14px 0;
-    max-width: none;
   }
   .note-title {
     font-size: 26px;

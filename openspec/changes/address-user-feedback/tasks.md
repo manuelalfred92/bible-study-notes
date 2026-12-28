@@ -42,8 +42,8 @@
 
 ## 8. Layout (#10)
 
-- [ ] 8.1 Linke + rechte Seitenleiste per Drag-Griff resizeable (Min/Max, persistiert); verify: UI-Test zieht Trenner, Breiten begrenzt + nach Neustart erhalten
-- [ ] 8.2 Editor auf Desktop über volle verfügbare Breite mit Padding; verify: Browser-Check bei breitem Fenster, Editor wächst
+- [x] 8.1 Linke + rechte Seitenleiste per Drag-Griff resizeable (Min/Max, persistiert); verify: UI-Test zieht Trenner, Breiten begrenzt + nach Neustart erhalten
+- [x] 8.2 Editor auf Desktop über volle verfügbare Breite mit Padding; verify: Browser-Check bei breitem Fenster, Editor wächst
 
 ## 9. Absicherung
 
