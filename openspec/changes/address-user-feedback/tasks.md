@@ -14,8 +14,8 @@
 
 ## 3. Präzises Löschen (#9)
 
-- [ ] 3.1 `reset_all` um Option `include_bible` erweitern; UI-Rückfrage „Auch die Bibel löschen?" vor „Alle Daten löschen"; verify: Rust-Test für beide Varianten, UI-Test für Ja/Nein-Fluss
-- [ ] 3.2 „Notizen mit Tag löschen"-Aktion mit Bestätigung (Tag + Anzahl); verify: UI-Test löscht nur getaggte Notizen, andere bleiben
+- [x] 3.1 `reset_all` um Option `include_bible` erweitern; UI-Rückfrage „Auch die Bibel löschen?" vor „Alle Daten löschen"; verify: Rust-Test für beide Varianten, UI-Test für Ja/Nein-Fluss
+- [x] 3.2 „Notizen mit Tag löschen"-Aktion mit Bestätigung (Tag + Anzahl); verify: UI-Test löscht nur getaggte Notizen, andere bleiben
 
 ## 4. Editor-Werkzeuge (#8, #5)
 

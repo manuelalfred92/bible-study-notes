@@ -453,10 +453,10 @@ mod tests {
         let b = create_tag(&conn, "Vortrag").unwrap();
         let n1 = make_note(&mut conn, "Bibelstudie");
         let n2 = make_note(&mut conn, "Vortragshinweise");
-        let n3 = make_note(&mut conn, "Ohne Tag");
+        let _n3 = make_note(&mut conn, "Ohne Tag");
         set_note_tags(&mut conn, &n1, &[a.id.clone()]).unwrap();
         set_note_tags(&mut conn, &n2, &[b.id.clone()]).unwrap();
-        // n3 bleibt ungetagggt und zählt nirgends.
+        // _n3 bleibt ungetagggt und zählt nirgends.
 
         // Ohne Suchfilter: Studie 1, Vortrag 1.
         let counts = tag_counts(&conn, None).unwrap();

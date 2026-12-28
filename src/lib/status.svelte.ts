@@ -39,11 +39,15 @@ export async function refreshAppStatus(): Promise<void> {
   }
 }
 
-/** Nach „Alle Daten löschen“ auf den frischen Zustand zurücksetzen. */
-export function resetAppStatus(): void {
+/** Nach „Alle Daten löschen“ auf den frischen Zustand zurücksetzen.
+ *  `keepBible` behält den Bibel-Stand, wenn die Bibel nicht gelöscht wurde
+ *  (Spec: settings — Keep the Bible). */
+export function resetAppStatus(keepBible = false): void {
   appStatus.noteCount = 0;
-  appStatus.hasBible = false;
-  appStatus.bibleImportedAt = null;
   appStatus.lastWorkbookImportAt = null;
   appStatus.appVersion = APP_VERSION;
+  if (!keepBible) {
+    appStatus.hasBible = false;
+    appStatus.bibleImportedAt = null;
+  }
 }

@@ -100,8 +100,12 @@ export interface Backend {
   setNoteTags(noteId: string, tagIds: string[]): Promise<Tag[]>;
   /** Notiz-Zähler pro Tag-Kennung; optional mit demselben Suchfilter. */
   tagCounts(query: string | null): Promise<Record<string, number>>;
-  /** Löscht sämtliche lokalen Daten (Notizen, Tags, Entwürfe, Lesestatus). */
-  resetAll(): Promise<void>;
+  /** Löscht sämtliche lokalen Daten (Notizen, Tags, Entwürfe, Lesestatus).
+   *  `includeBible` steuert, ob die importierte Bibel-Datenbank mit gelöscht
+   *  wird; ohne Angabe bleibt sie erhalten. */
+  resetAll(includeBible?: boolean): Promise<void>;
+  /** Löscht ausschließlich die Notizen eines Tags; liefert die Anzahl. */
+  deleteNotesByTag(tagId: string): Promise<number>;
 }
 
 // --- Zustand ---------------------------------------------------------------
@@ -819,7 +823,21 @@ function memoryBackend(): Backend {
       }
       return counts;
     },
-    async resetAll() {
+    async deleteNotesByTag(tagId) {
+      // Unbekannter Tag ist ein Fehler (Spiegel von Rust: kein „0 gelöscht“).
+      if (!tags.has(tagId)) throw new Error(`Tag nicht gefunden: ${tagId}`);
+      let removed = 0;
+      for (const [id, n] of [...store]) {
+        if (n.tags.some((t) => t.id === tagId)) {
+          store.delete(id);
+          removed += 1;
+        }
+      }
+      return removed;
+    },
+    async resetAll(_includeBible) {
+      // Im In-Memory-Backend gibt es keine Bibel-Datenbank; die Option ist
+      // hier bewusst ohne Wirkung (Signatur gespiegelt).
       store.clear();
       tags.clear();
       seq = 0;

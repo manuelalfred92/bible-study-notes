@@ -15,16 +15,19 @@ import SettingsSection from "./SettingsSection.svelte";
 import {
   backend,
   cancelAutosave,
+  clearTagsState,
   closeCompactEditor,
   draftFor,
   drafts,
   notes,
   refreshNotes,
+  refreshTags,
   selectNote,
   setActiveArea,
   setActiveCategory,
   setSearchQuery,
   setIsNewNote,
+  tagsState,
   ui,
 } from "../lib/state.svelte";
 import { docJSONFromText } from "../lib/richtext";
@@ -35,7 +38,7 @@ import {
   setSetting,
   settings,
 } from "../lib/settings.svelte";
-import { resetAppStatus } from "../lib/status.svelte";
+import { appStatus, resetAppStatus } from "../lib/status.svelte";
 import { watchLayout } from "../lib/layout.svelte";
 import { setUpdatesAdapter } from "../lib/updates";
 import { APP_VERSION } from "../lib/version";
@@ -120,6 +123,9 @@ beforeEach(async () => {
   // Auch den Backend-Speicher leeren, sonst sammeln sich Notizen
   // über die Tests (refreshNotes holt sie zurück).
   await backend.resetAll();
+  // Tag-Zustand zurücksetzen (überlebt sonst Tests hinweg).
+  clearTagsState();
+  ui.activeTagId = null;
   // Einstellungen frisch: Defaults aus dem ( geleerten) localStorage.
   resetSettings();
   localStorage.clear();
@@ -138,6 +144,7 @@ afterEach(() => {
   cancelAutosave(); // Keine hängenden Debounce-Timer über Tests hinweg.
   setViewport(1440);
   setUpdatesAdapter(null);
+  vi.restoreAllMocks(); // Spione (z. B. backend.resetAll) zurücknehmen.
 });
 
 describe("Navigation und Struktur (Tasks 5.1, 5.2)", () => {
@@ -459,11 +466,16 @@ describe("Daten & Datenschutz (Task 5.5)", () => {
       "Notizen",
       "Einstellungen",
       "Arbeitsheft-Notizen",
-      "Bibel-Datenbank",
       "Lesestatus",
     ]) {
       expect(panel.textContent, item).toContain(item);
     }
+    // Ohne importierte Bibel gibt es keine Rückfrage dazu (Task 3.1) …
+    expect(screen.queryByTestId("delete-bible-option")).toBeNull();
+    // … und ohne Tags zeigt die Tag-Löschung ihren Leerzustand (Task 3.2).
+    expect(screen.getByTestId("group-daten").textContent).toContain(
+      "Keine Tags vorhanden",
+    );
   });
 
   it("Abbrechen behält Notizen und Einstellungen", async () => {
@@ -497,7 +509,8 @@ describe("Daten & Datenschutz (Task 5.5)", () => {
     expect(settings.readerSidebarWidth).toBe(312);
     expect(Object.keys(drafts).length).toBe(0);
     expect(localStorage.getItem("bnotes.settings.v1")).toBeNull();
-    expect(screen.getByTestId("delete-done").textContent).toContain("neu importiert");
+    // Ohne importierte Bibel entfällt der Bibel-Teilsatz der Meldung.
+    expect(screen.getByTestId("delete-done").textContent).toContain("frischen Zustand");
   });
 
   it("der Backup-Export-Knopf startet den Sicherungs-Export", async () => {
@@ -512,6 +525,125 @@ describe("Daten & Datenschutz (Task 5.5)", () => {
     await fireEvent.click(screen.getByTestId("backup-export"));
     const message = await screen.findByTestId("data-action-message");
     expect(message.textContent).toContain("2 Notizen");
+  });
+});
+
+describe("Präzises Löschen (address-user-feedback Tasks 3.1–3.2)", () => {
+  /** Whitespace normalisieren: Panels brechen im Quelltext um. */
+  function norm(el: HTMLElement): string {
+    return (el.textContent ?? "").replace(/\s+/g, " ");
+  }
+
+  it("fragt vor „Alle Daten löschen“ nach der Bibel und behält sie auf Nein", async () => {
+    setViewport(1440);
+    appStatus.hasBible = true;
+    await seedNote("Bleibt nicht", "Inhalt");
+    const spy = vi.spyOn(backend, "resetAll");
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-daten"));
+    await fireEvent.click(screen.getByTestId("delete-all"));
+    // Rückfrage sichtbar und standardmäßig auf „Nein“.
+    const toggle = screen.getByTestId("delete-bible-toggle") as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    expect(norm(screen.getByTestId("delete-bible-hint"))).toContain("bleibt");
+    await fireEvent.click(screen.getByTestId("delete-confirm"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("delete-done")).toBeTruthy();
+    });
+    expect(spy).toHaveBeenCalledWith(false);
+    // Notizen sind weg, die Bibel bleibt erhalten und nutzbar.
+    expect(notes.length).toBe(0);
+    expect(appStatus.hasBible).toBe(true);
+    expect(screen.getByTestId("storage-bible-state").textContent).toContain("Vorhanden");
+    expect(norm(screen.getByTestId("delete-done"))).toContain(
+      "bleibt auf diesem Gerät erhalten",
+    );
+  });
+
+  it("löscht die Bibel mit, wenn „Auch die Bibel-Datenbank löschen?“ bestätigt wird", async () => {
+    setViewport(1440);
+    appStatus.hasBible = true;
+    await seedNote("Weg", "Inhalt");
+    const spy = vi.spyOn(backend, "resetAll");
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-daten"));
+    await fireEvent.click(screen.getByTestId("delete-all"));
+    await fireEvent.click(screen.getByTestId("delete-bible-toggle"));
+    expect(norm(screen.getByTestId("delete-bible-hint"))).toContain("neu importiert");
+    await fireEvent.click(screen.getByTestId("delete-confirm"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("delete-done")).toBeTruthy();
+    });
+    expect(spy).toHaveBeenCalledWith(true);
+    expect(appStatus.hasBible).toBe(false);
+    expect(norm(screen.getByTestId("delete-done"))).toContain("neu importiert");
+  });
+
+  it("„Notizen mit Tag löschen“ entfernt nur die getaggten Notizen", async () => {
+    setViewport(1440);
+    const studium = await backend.createTag("Studie");
+    const vortrag = await backend.createTag("Vortrag");
+    await backend.createNote({
+      title: "Studie 1",
+      category: "Allgemein",
+      bodyText: "a",
+      tagIds: [studium.id],
+    });
+    await backend.createNote({
+      title: "Studie 2",
+      category: "Arbeitsheft",
+      bodyText: "b",
+      tagIds: [studium.id, vortrag.id],
+    });
+    await backend.createNote({ title: "Ohne Tag", category: "Allgemein", bodyText: "c" });
+    await refreshNotes();
+    await refreshTags();
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-daten"));
+    // Zähler laufen im Auswahlmenü mit.
+    const select = screen.getByTestId("tag-delete-select") as HTMLSelectElement;
+    expect(select.textContent).toContain("Studie (2)");
+    expect(select.textContent).toContain("Vortrag (1)");
+    await fireEvent.change(select, { target: { value: studium.id } });
+    await fireEvent.click(screen.getByTestId("tag-delete-ask"));
+    // Bestätigung nennt Tag und Anzahl (Spec: notes — Delete notes by tag).
+    expect(norm(screen.getByTestId("tag-delete-confirm-title"))).toContain(
+      "2 Notizen mit Tag „Studie“ löschen?",
+    );
+    await fireEvent.click(screen.getByTestId("tag-delete-confirm-btn"));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("tag-delete-done")).toBeTruthy();
+    });
+    // Nur die ungetaggte Notiz bleibt („Studie 2“ trug beide Tags);
+    // der Tag selbst besteht weiter.
+    expect(notes.map((n) => n.title)).toEqual(["Ohne Tag"]);
+    expect(norm(screen.getByTestId("tag-delete-done"))).toContain(
+      "2 Notizen mit Tag „Studie“ gelöscht.",
+    );
+    expect(tagsState.list.map((t) => t.name)).toEqual(["Studie", "Vortrag"]);
+  });
+
+  it("Abbrechen bei der Tag-Löschung behält alle Notizen", async () => {
+    setViewport(1440);
+    const tag = await backend.createTag("Studie");
+    await backend.createNote({
+      title: "Eine",
+      category: "Allgemein",
+      bodyText: "a",
+      tagIds: [tag.id],
+    });
+    await refreshNotes();
+    await refreshTags();
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("side-daten"));
+    await fireEvent.change(screen.getByTestId("tag-delete-select"), {
+      target: { value: tag.id },
+    });
+    await fireEvent.click(screen.getByTestId("tag-delete-ask"));
+    expect(screen.getByTestId("tag-delete-confirm-panel")).toBeTruthy();
+    await fireEvent.click(screen.getByTestId("tag-delete-cancel"));
+    expect(screen.queryByTestId("tag-delete-confirm-panel")).toBeNull();
+    expect(notes.length).toBe(1);
   });
 });
 

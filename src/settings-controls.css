@@ -989,6 +989,23 @@ select.mini-select {
   color: var(--muted);
   line-height: 1.65;
 }
+/* Rückfrage „Auch die Bibel löschen?“ im Lösch-Panel (Task 3.1). */
+.confirm-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 4px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text);
+  cursor: pointer;
+}
+.confirm-check input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--danger);
+  cursor: pointer;
+}
 .confirm-hint {
   font-size: 11px;
   color: var(--muted);

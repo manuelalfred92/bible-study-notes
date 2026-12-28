@@ -6,6 +6,8 @@
     refreshNotes,
     selectNote,
     setIsNewNote,
+    tagsState,
+    ui,
   } from "../lib/state.svelte";
   import { resetSettings } from "../lib/settings.svelte";
   import { appStatus, refreshAppStatus, resetAppStatus } from "../lib/status.svelte";
@@ -35,6 +37,24 @@
   let confirming = $state(false);
   let deleting = $state(false);
   let doneMessage = $state("");
+  /** Rückfrage „Auch die Bibel löschen?“ (Task 3.1); Standard: Nein. */
+  let deleteBibleToo = $state(false);
+
+  // „Notizen mit Tag löschen“ (Task 3.2): Tag wählen, bestätigen, löschen.
+  let tagDeleteId = $state("");
+  let tagDeleteConfirming = $state(false);
+  let tagDeleting = $state(false);
+  let tagDoneMessage = $state("");
+  let tagDeleteError = $state("");
+
+  /** Gewählter Tag für die Tag-Löschung (oder null bei „Tag wählen …“). */
+  const tagDeleteSelected = $derived(
+    tagsState.list.find((t) => t.id === tagDeleteId) ?? null,
+  );
+  /** Anzahl Notizen mit dem gewählten Tag (für die Bestätigung). */
+  const tagDeleteCount = $derived(
+    tagDeleteId ? (tagsState.counts[tagDeleteId] ?? 0) : 0,
+  );
 
   // Speicherstand frisch halten (Notizen können sich seit dem App-Start
   // geändert haben; ein Abruffehler behält den letzten bekannten Stand).
@@ -59,10 +79,13 @@
   async function confirmDeleteAll(): Promise<void> {
     if (deleting) return;
     deleting = true;
+    // Die Bibel nur löschen, wenn sie vorhanden UND ausdrücklich bestätigt.
+    const hadBible = appStatus.hasBible;
+    const includeBible = hadBible && deleteBibleToo;
     try {
-      await backend.resetAll();
+      await backend.resetAll(includeBible);
       resetSettings();
-      resetAppStatus();
+      resetAppStatus(!includeBible);
       clearAllDrafts();
       clearTagsState();
       resetBackupFlow();
@@ -71,7 +94,12 @@
       await refreshNotes();
       await refreshAppStatus();
       confirming = false;
-      doneMessage = "Alle lokalen Daten wurden gelöscht. Die App ist wieder im frischen Zustand — die Bibel-Datenbank muss neu importiert werden.";
+      deleteBibleToo = false;
+      doneMessage = includeBible
+        ? "Alle lokalen Daten wurden gelöscht. Die App ist wieder im frischen Zustand — die Bibel-Datenbank muss neu importiert werden."
+        : hadBible
+          ? "Alle lokalen Daten wurden gelöscht. Die importierte Bibel-Datenbank bleibt auf diesem Gerät erhalten."
+          : "Alle lokalen Daten wurden gelöscht. Die App ist wieder im frischen Zustand.";
     } finally {
       deleting = false;
     }
@@ -79,6 +107,42 @@
 
   function cancelDeleteAll(): void {
     confirming = false;
+    deleteBibleToo = false;
+  }
+
+  /** Löscht nur die Notizen des gewählten Tags (Task 3.2). */
+  async function confirmDeleteByTag(): Promise<void> {
+    if (tagDeleting || !tagDeleteId) return;
+    tagDeleting = true;
+    tagDeleteError = "";
+    const tagName = tagDeleteSelected?.name ?? "";
+    try {
+      const selectedId = ui.selectedNoteId;
+      const removed = await backend.deleteNotesByTag(tagDeleteId);
+      // War die offene Notiz darunter, Editor schließen statt ins Leere.
+      if (selectedId) {
+        const exists = await backend
+          .getNote(selectedId)
+          .then(() => true)
+          .catch(() => false);
+        if (!exists) {
+          selectNote(null);
+          setIsNewNote(false);
+        }
+      }
+      tagDeleteConfirming = false;
+      tagDeleteId = "";
+      await refreshNotes();
+      tagDoneMessage =
+        removed === 1
+          ? `1 Notiz mit Tag „${tagName}“ gelöscht.`
+          : `${removed} Notizen mit Tag „${tagName}“ gelöscht.`;
+    } catch {
+      tagDeleteError = "Die Notizen mit diesem Tag konnten nicht gelöscht werden.";
+      tagDeleteConfirming = false;
+    } finally {
+      tagDeleting = false;
+    }
   }
 </script>
 
@@ -235,10 +299,95 @@
   <div class="set-group">
     <div class="set-group-head">Zurücksetzen</div>
 
+    <div class="set-row" data-testid="setting-row-deleteByTag">
+      <div class="set-row-main">
+        <div class="set-row-title">Notizen mit Tag löschen</div>
+        <div class="set-row-desc">Entfernt nur die Notizen eines bestimmten Tags — alle anderen Notizen bleiben erhalten.</div>
+        {#if tagsState.list.length === 0}
+          <div class="confirm-hint">Keine Tags vorhanden — lege zuerst einen Tag an.</div>
+        {:else}
+          <div class="tag-delete-row">
+            <span class="select-wrap">
+              <select
+                class="mini-select"
+                data-testid="tag-delete-select"
+                aria-label="Tag für die Löschung wählen"
+                bind:value={tagDeleteId}
+              >
+                <option value="">Tag wählen …</option>
+                {#each tagsState.list as tag (tag.id)}
+                  <option value={tag.id}>{tag.name} ({tagsState.counts[tag.id] ?? 0})</option>
+                {/each}
+              </select>
+              <svg class="select-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none"
+                stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"
+                aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </span>
+            <button
+              type="button"
+              class="btn btn-outline btn-sm"
+              data-testid="tag-delete-ask"
+              disabled={!tagDeleteId || tagDeleting}
+              onclick={() => {
+                tagDeleteConfirming = true;
+                tagDoneMessage = "";
+                tagDeleteError = "";
+              }}
+            >
+              Löschen …
+            </button>
+          </div>
+          {#if tagDeleteConfirming && tagDeleteSelected}
+            <div
+              class="confirm-panel"
+              data-testid="tag-delete-confirm-panel"
+              role="alertdialog"
+              aria-label={`Notizen mit Tag ${tagDeleteSelected.name} löschen`}
+            >
+              <div class="confirm-title" data-testid="tag-delete-confirm-title">
+                {tagDeleteCount} {tagDeleteCount === 1 ? "Notiz" : "Notizen"} mit Tag
+                „{tagDeleteSelected.name}“ löschen?
+              </div>
+              <div class="confirm-hint">
+                Alle anderen Notizen bleiben erhalten. Dieser Schritt kann nicht rückgängig
+                gemacht werden.
+              </div>
+              <div class="confirm-actions">
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm"
+                  data-testid="tag-delete-cancel"
+                  onclick={() => {
+                    tagDeleteConfirming = false;
+                  }}
+                >
+                  Abbrechen
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-danger btn-sm"
+                  data-testid="tag-delete-confirm-btn"
+                  disabled={tagDeleting}
+                  onclick={confirmDeleteByTag}
+                >
+                  {tagDeleting ? "Lösche …" : "Endgültig löschen"}
+                </button>
+              </div>
+            </div>
+          {/if}
+        {/if}
+        {#if tagDeleteError}
+          <p class="update-status err" data-testid="tag-delete-error" role="alert">{tagDeleteError}</p>
+        {/if}
+      </div>
+    </div>
+
     <div class="set-row last" data-testid="setting-row-deleteAll">
       <div class="set-row-main">
         <div class="set-row-title">Alle lokalen Daten löschen</div>
-        <div class="set-row-desc">Entfernt Notizen, Einstellungen, Arbeitsheft-Notizen, Bibel-Datenbank und Lesestatus.</div>
+        <div class="set-row-desc">Entfernt Notizen, Einstellungen, Arbeitsheft-Notizen und Lesestatus — die Bibel-Datenbank nur, wenn du ihr Löschen bestätigst.</div>
         {#if confirming}
           <div class="confirm-panel" data-testid="delete-confirm-panel" role="alertdialog" aria-label="Alle lokalen Daten löschen">
             <div class="confirm-title">Wirklich alle lokalen Daten löschen?</div>
@@ -246,9 +395,25 @@
               <li>Notizen</li>
               <li>Einstellungen</li>
               <li>Arbeitsheft-Notizen</li>
-              <li>Bibel-Datenbank</li>
               <li>Lesestatus</li>
             </ul>
+            {#if appStatus.hasBible}
+              <label class="confirm-check" data-testid="delete-bible-option">
+                <input
+                  type="checkbox"
+                  data-testid="delete-bible-toggle"
+                  bind:checked={deleteBibleToo}
+                />
+                Auch die Bibel-Datenbank löschen?
+              </label>
+              <div class="confirm-hint" data-testid="delete-bible-hint">
+                {#if deleteBibleToo}
+                  Die importierte Bibel wird entfernt und muss danach neu importiert werden.
+                {:else}
+                  Ohne Häkchen bleibt die Bibel auf diesem Gerät erhalten und nutzbar.
+                {/if}
+              </div>
+            {/if}
             <div class="confirm-hint">
               Dieser Schritt kann nicht rückgängig gemacht werden. Exportiere vorher ein Backup,
               wenn du deine Notizen behalten möchtest.
@@ -287,9 +452,19 @@
   {#if doneMessage}
     <p class="update-status ok" data-testid="delete-done" role="status">{doneMessage}</p>
   {/if}
+  {#if tagDoneMessage}
+    <p class="update-status ok" data-testid="tag-delete-done" role="status">{tagDoneMessage}</p>
+  {/if}
 </div>
 
 <style>
+  .tag-delete-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    flex-wrap: wrap;
+  }
   .msg-row {
     display: flex;
     align-items: flex-start;

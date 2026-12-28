@@ -185,8 +185,10 @@ export function notesTagCounts(
   return invoke("notes_tag_counts", { query });
 }
 
-export function dataResetAll(): Promise<void> {
-  return invoke("data_reset_all");
+/** Löscht alle lokalen Daten; `includeBible` gibt an, ob die importierte
+ *  Bibel-Datenbank mit entfernt wird (Spec: settings — Rückfrage). */
+export function dataResetAll(includeBible: boolean): Promise<void> {
+  return invoke("data_reset_all", { includeBible });
 }
 
 /** Lokaler Speicherstand (Task 5.5): Notizen, Bibel-Datenbank, Import-Daten. */
@@ -259,8 +261,11 @@ export const tauriBackend: Backend = {
   async tagCounts(query) {
     return notesTagCounts(query);
   },
-  async resetAll() {
-    return dataResetAll();
+  async resetAll(includeBible) {
+    return dataResetAll(includeBible ?? false);
+  },
+  async deleteNotesByTag(tagId) {
+    return notesDeleteByTag(tagId);
   },
 };
 

@@ -1,31 +1,42 @@
 //! Löschen aller lokalen Daten (Spec: settings — „Delete all local data
-//! requires confirmation").
+//! requires confirmation", „Ask about Bible when deleting all data").
 //!
-//! Entfernt in einer Transaktion Notizen, Einstellungen, die lokale Bibel-
-//! Datenbank und den Lesestatus. Original-Dateien und Backup-Dateien liegen
+//! Entfernt in einer Transaktion Notizen, Tags, Einstellungen und den
+//! Lesestatus; die lokale Bibel-Datenbank nur, wenn der Nutzer ihr Löschen
+//! bestätigt (`include_bible`). Original-Dateien und Backup-Dateien liegen
 //! außerhalb des App-Datenverzeichnisses und werden nie angefasst.
 
 use crate::db::Db;
 use crate::AppError;
 
 /// Setzt die App-Daten zurück. Idempotent: leere Tabellen sind kein Fehler.
-/// Interne Funktion (testbar ohne tauri::State); transaktional — schlägt
-/// eine Anweisung fehl, bleiben alle Daten unangetastet.
-pub fn reset_all(conn: &mut rusqlite::Connection) -> Result<(), AppError> {
+/// `include_bible` steuert, ob die importierte Bibel-Datenbank (`bible_verses`
+/// + `bible_meta`) mit gelöscht wird — bei `false` bleibt sie nutzbar.
+/// Interne Funktion (testbar ohne tauri::State); transaktional — schlägt eine
+/// Anweisung fehl, bleiben alle Daten unangetastet.
+pub fn reset_all(
+    conn: &mut rusqlite::Connection,
+    include_bible: bool,
+) -> Result<(), AppError> {
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM notes", [])?;
+    // Tags inklusive Zuordnungen entfernen (note_tags cascaded über beide FK);
+    // sonst tauchen Tags nach einem Neustart wieder auf.
+    tx.execute("DELETE FROM tags", [])?;
     tx.execute("DELETE FROM settings", [])?;
-    tx.execute("DELETE FROM bible_verses", [])?;
-    tx.execute("DELETE FROM bible_meta", [])?;
     tx.execute("DELETE FROM reading_state", [])?;
+    if include_bible {
+        tx.execute("DELETE FROM bible_verses", [])?;
+        tx.execute("DELETE FROM bible_meta", [])?;
+    }
     tx.commit()?;
     Ok(())
 }
 
 #[tauri::command]
-pub fn data_reset_all(db: tauri::State<Db>) -> Result<(), AppError> {
+pub fn data_reset_all(db: tauri::State<Db>, include_bible: bool) -> Result<(), AppError> {
     let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
-    reset_all(&mut conn)
+    reset_all(&mut conn, include_bible)
 }
 
 #[cfg(test)]
@@ -38,6 +49,16 @@ mod tests {
         conn.execute(
             "INSERT INTO notes (id, title, body_json, body_text, body_text_fold, category, source_kind, created_at, updated_at)
              VALUES ('n1', 'Test', '{}', 'Test', 'test', 'Allgemein', 'manual', 't', 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tags (id, name, name_fold, created_at) VALUES ('t1', 'Studium', 'studium', 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO note_tags (note_id, tag_id) VALUES ('n1', 't1')",
             [],
         )
         .unwrap();
@@ -78,18 +99,46 @@ mod tests {
         seed(&db);
         {
             let mut conn = db.0.lock().unwrap();
-            reset_all(&mut conn).unwrap();
+            reset_all(&mut conn, true).unwrap();
         }
         {
             let conn = db.0.lock().unwrap();
-            for table in ["notes", "settings", "bible_verses", "bible_meta", "reading_state"] {
+            for table in [
+                "notes",
+                "settings",
+                "tags",
+                "note_tags",
+                "bible_verses",
+                "bible_meta",
+                "reading_state",
+            ] {
                 assert_eq!(count(&conn, table), 0, "{table} nicht geleert");
             }
         }
         // Idempotent: zweiter Aufruf ohne Fehler.
         {
             let mut conn = db.0.lock().unwrap();
-            reset_all(&mut conn).unwrap();
+            reset_all(&mut conn, true).unwrap();
+        }
+    }
+
+    #[test]
+    fn reset_without_bible_keeps_bible_usable() {
+        let db = Db::open_in_memory().unwrap();
+        seed(&db);
+        {
+            let mut conn = db.0.lock().unwrap();
+            reset_all(&mut conn, false).unwrap();
+        }
+        {
+            let conn = db.0.lock().unwrap();
+            // Notizen, Tags, Einstellungen und Lesestatus sind weg …
+            for table in ["notes", "settings", "tags", "note_tags", "reading_state"] {
+                assert_eq!(count(&conn, table), 0, "{table} nicht geleert");
+            }
+            // … die Bibel bleibt erhalten (Spec: settings — Keep the Bible).
+            assert_eq!(count(&conn, "bible_verses"), 1, "Bibelverse dürfen nicht fehlen");
+            assert_eq!(count(&conn, "bible_meta"), 1, "Bibel-Meta darf nicht fehlen");
         }
     }
 
@@ -106,12 +155,13 @@ mod tests {
         }
         {
             let mut conn = db.0.lock().unwrap();
-            let err = reset_all(&mut conn).err();
+            let err = reset_all(&mut conn, true).err();
             assert!(err.is_some(), "Fehler hätte eintreten müssen");
         }
         let conn = db.0.lock().unwrap();
         assert_eq!(count(&conn, "notes"), 1, "Rollback fehlt: Notizen gelöscht");
         assert_eq!(count(&conn, "settings"), 1, "Rollback fehlt: Einstellungen gelöscht");
+        assert_eq!(count(&conn, "tags"), 1, "Rollback fehlt: Tags gelöscht");
         assert_eq!(count(&conn, "bible_verses"), 1, "Rollback fehlt: Bibelverse gelöscht");
         assert_eq!(count(&conn, "bible_meta"), 1, "Rollback fehlt: Meta gelöscht");
     }
