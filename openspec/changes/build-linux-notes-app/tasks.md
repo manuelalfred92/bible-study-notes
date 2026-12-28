@@ -113,11 +113,11 @@
 
 ## 13. Integration verification and Linux AppImage
 
-- [ ] 13.1 Run full Rust and frontend test suites and verify all pass with no publication files tracked in the repository
-- [ ] 13.2 Build the Linux x64 AppImage locally, verify it launches, and confirm the bundled app contains no `Examples/`, EPUB/RTF/JWPUB files, source publication files, or prebuilt Bible database
-- [ ] 13.3 Run an end-to-end smoke test with synthetic EPUB fixtures covering: first-run prompt, NWT preview/import, MWB preview with subset/title edit and import, paste fallback, rich-text note editing, typo suggestion accept/ignore, picker flows (ambiguous/unique direct/trigger length/tap and drag range/quote), inline reference opening in sidebar and popup, Bible overview/search/long chapter/verse insertion, external search off/confirmation/direct open/URL encoding, classic color + custom color + dark/system modes, autosave off save/discard/cancel, backup merge/replace and Markdown export, and resizing across 390/768/1024/1440 widths; record results
-- [ ] 13.4 Verify update check behavior offline and against mocked release metadata, invalid signature handling, and non-writable AppImage error message; record results without contacting real user data endpoints
-- [ ] 13.5 Finalize README/release notes with compliance, privacy, external-search, non-affiliation, and personal-use disclosures; verify documented commands and settings values match the app; review `git status`/diff for tracked `Examples/` or generated artifacts before tagging
+- [x] 13.1 Run full Rust and frontend test suites and verify all pass with no publication files tracked in the repository
+- [x] 13.2 Build the Linux x64 AppImage locally, verify it launches, and confirm the bundled app contains no `Examples/`, EPUB/RTF/JWPUB files, source publication files, or prebuilt Bible database
+- [x] 13.3 Run an end-to-end smoke test with synthetic EPUB fixtures covering: first-run prompt, NWT preview/import, MWB preview with subset/title edit and import, paste fallback, rich-text note editing, typo suggestion accept/ignore, picker flows (ambiguous/unique direct/trigger length/tap and drag range/quote), inline reference opening in sidebar and popup, Bible overview/search/long chapter/verse insertion, external search off/confirmation/direct open/URL encoding, classic color + custom color + dark/system modes, autosave off save/discard/cancel, backup merge/replace and Markdown export, and resizing across 390/768/1024/1440 widths; record results
+- [x] 13.4 Verify update check behavior offline and against mocked release metadata, invalid signature handling, and non-writable AppImage error message; record results without contacting real user data endpoints
+- [x] 13.5 Finalize README/release notes with compliance, privacy, external-search, non-affiliation, and personal-use disclosures; verify documented commands and settings values match the app; review `git status`/diff for tracked `Examples/` or generated artifacts before tagging
 
 ## Workflow follow-up
 

@@ -11,8 +11,9 @@ src-tauri/.cargo/config.toml
 
 # User-supplied publication files and local data — never commit these
 /Examples/
-# Lokale UI-Mockups (Design-Referenz, nicht Quellcode)
-/docs/
+# Lokale UI-Mockups (Design-Referenz, nicht Quellcode);
+# docs/RELEASE.md und docs/VERIFICATION.md sind Quelle und werden getrackt
+/docs/mockups/
 *.epub
 *.jwpub
 *.rtf

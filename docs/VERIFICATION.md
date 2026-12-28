@@ -1,0 +1,121 @@
+# Verifikationsaufnahme v0.1.0 (Task-Gruppe 13)
+
+Stand: 28. Dezember 2026, Commit-Stand `777aaff` und nachfolgende Group-13-
+Änderungen. Diese Aufnahme dokumentiert die Integrationsverifikation
+(Task-Gruppe 13) der OpenSpec-Änderung `build-linux-notes-app`. Alle Prüfungen
+liefen lokal; es waren keine realen Publikationsinhalte oder Nutzerdaten
+im Spiel.
+
+## 13.1 Test-Suiten und Repo-Reinheit
+
+| Prüfung | Ergebnis |
+| --- | --- |
+| Frontend (`npx vitest run`) | 25 Dateien, **372 Tests bestanden** |
+| Rust (`cargo test` in `src-tauri/`) | **105 Tests bestanden** |
+| `git ls-files` nach `.epub`/`.rtf`/`.jwpub`/`Examples/` | leer — sauber |
+| `npm run check:content` | bestanden |
+| `npm run check:version` | bestanden (0.1.0 in allen drei Dateien) |
+| `npx svelte-check --threshold error` | 0 Fehler, 0 Warnungen |
+
+## 13.2 Lokaler AppImage-Build
+
+- **Build:** `npx tauri build --bundles appimage` →
+  `src-tauri/target/release/bundle/appimage/Bible Study Notes_0.1.0_amd64.AppImage`
+  (100.83 MiB), Release-Profil, Frontend via `beforeBuildCommand` eingebettet.
+  Ein harmloser `dead_code`-Warnhinweis in `src-tauri/src/epub.rs`
+  (ungelesene Felder von `NwtStaged`) — kein Fehler.
+- **Inhalts-Prüfung** (AppImage entpackt, `find`-Scan über den gesamten
+  SquashFS-Baum): **kein** `Examples/`, **keine** `*.epub`/`*.rtf`/`*.jwpub`-Dateien,
+  **keine** vorgebaute Bibel-Datenbank (`*.db`, `*.sqlite*`, `*.wal`), keine
+  Publikationsquelldateien. Enthalten sind nur das App-Binary, Frontend-Ressourcen
+  und die WebKitGTK-Laufzeitbibliotheken.
+- **Start-Verifikation** (unter `Xvfb :99`, 1280×800, extrahiertes AppRun):
+  - Prozess lief durchgehend (> 25 s, von `timeout` mit Exit 124 beendet),
+  - Backend initialisiert: SQLite-Datenbank im App-Datenverzeichnis angelegt
+    (`~/.local/share/de.trstnjmn.biblestudynotes/bible-study-notes.db`),
+  - GTK-Fenster gemappt: Xlib-Enumeration fand das Fenster mit dem Titel
+    „Bible Study Notes“,
+  - kein Fehler in `stderr` (nur zwei harmlose GTK-Modul-Warnungen über
+    optionale GNOME-Zubehör-Module).
+- **Einschränkung der Umgebung:** Die visuelle WebKit-Darstellung ließ sich
+  unter Xvfb nicht festhalten (kein GPU-/Compositor-Pfad; Screenshots bleiben
+  einfarbig). Das ist eine Eigenschaft der Headless-Umgebung, kein Befund an
+  der App. Die Sichtprüfung aller Masken bleibt bewusst ein User-Schritt
+  (Task 4.5) bzw. lässt sich durch Doppelklick auf dem Desktop nachholen.
+
+## 13.3 End-to-End-Smoke-Test (synthetische Fixtures)
+
+**Fixtures:** Die Rust-Tests erzeugen synthetische EPUB-Zipse im Speicher
+(`src-tauri/src/epub.rs`: `build_epub`, `synthetic_full_nwt` — 14 Tests inkl.
+Zwei-Phasen-Staging und Commit). Die Frontend-Tests laufen gegen Fake-Adapter
+(keine echten Dateien, keine Endpunkte). Es wurde kein realer Publikationsinhalt
+verwendet (gesichert durch `npm run check:content`).
+
+**Fluss-Abdeckung** (alle 372 Frontend- und 105 Rust-Tests grün, siehe 13.1):
+
+| Fluss aus Task 13.3 | Abdeckung |
+| --- | --- |
+| First-Run-Aufforderung | `BibleArea`, `ReadingSurface`, `ReferencePicker`: „Import-Aufforderung“ statt Inhalte, Führung in den Import |
+| NWT-Vorschau/Import | `ImportArea`: Dateidialog, validierte Vorschau, Ersetzungswarnung, transaktionaler Commit, Rollback, Kompakt-Bestätigung |
+| MWB-Vorschau + Subset/Titel | `ImportArea`: Wochen vorausgewählt, nur Auswahl wird importiert, Titelfallback bei leerem editierten Titel |
+| Paste-Fallback | `ImportArea`: `sourceKind: "paste"`, Absätze erhalten, Abbrechen verwirft, Zwischenablage vorbefüllen |
+| Rich-Text-Notizbearbeitung | `RichTextEditor`, `NoteEditorPane`, `noteEditor`: Formatierung, Strg+S, Autosave, Kategorie |
+| Tippfehler annehmen/ignorieren | `RichTextEditor`: „Johaness 3,16“→„Meintest du Johannes 3:16?“, Übernehmen/Ignorieren, Abschalt-Schalter |
+| Picker-Flüsse | `ReferencePicker`: mehrdeutig/eindeutig, Direktsprung, Tap-Einzelseite, Ziehen aufwärts/abwärts, Zitat-Override, „Jedes Mal fragen“ |
+| Inline-Referenz in Seitenleiste/Popup | `NoteEditorPane` (Klick öffnet Lesefläche, Index) + `ReadingSurface` (Seitenleiste/Popup/Bottom-Sheet, Fokus-Rückkehr) |
+| Bibel-Überblick/Suche/langes Kapitel/Einfügen | `BibleArea` (39/27 Bücher, Psalm 119 mit 176 Versen, Suche + Snippet-Highlights, Einfüge-Brücke) + `insertion.test.ts` |
+| Externe Suche | `ExternalSearch` (Opt-in aus, Bestätigung, „Immer direkt“, Fehlerpfade) + `external.rs` (8 Rust-Tests: `site:jw.org`-URL, Prozent-Codierung, Umlaute/ß, Allowlist) |
+| Farben: klassisch/custom/dark/system | `AppearanceSection`, `AccentPicker`, `colors.test.ts`, `theme.test.ts` (6 Schemata, custom Akzent, System-Modus folgt `applySystemPreference`) |
+| Autosave aus: speichern/verwerfen/abbrechen | `NoteEditorPane` + `AppShell`: Hinweis bei ungespeicherten Änderungen, alle drei Pfade |
+| Backup Merge/Ersetzen + Markdown-Export | `DataSettings`: Zusammenführen mit Zählung, Rollback, Ersetzen mit Rückfrage, Export in gewähltes Verzeichnis |
+| Resizing 390/768/1024/1440 | `AppShell` (compact/medium/expanded) + `layout.test.ts` (Grenzen 599/600, 1023/1024, 1440) |
+
+**Ergebnis:** Jeder in Task 13.3 genannte Fluss hat automatisierte Tests; die
+kompletten Suiten sind grün. Der reale App-Start (13.2) bestätigt zusätzlich,
+dass die gebündelte App startet und ihre Datenstruktur anlegt.
+
+## 13.4 Update-Verhalten
+
+`src/lib/updates.test.ts` (14 Tests) und `src/components/UpdateSettings.test.ts`
+(9 Tests), alle mit Fake-Adaptern — **kein Kontakt zu echten Endpunkten oder
+Nutzerdaten**:
+
+- **Offline:** stiller Start-Check bleibt still (kein Fund, kein Blocker);
+  manueller Check zeigt „fehlgeschlagen“ als Meldung, ohne Blocker.
+- **Gemockte Release-Metadaten:** neuere Version → Fund mit Release-Hinweisen;
+  gleiche/ältere Version → „neueste Version“; stiller Start-Check speichert
+  Fund ohne UI; Check aus → keine Prüfung.
+- **Ungültige Signatur:** wird abgelehnt, Release-Link angeboten, keine
+  Installation.
+- **Nicht beschreibbare App-Datei:** Meldung mit Release-Link.
+- **Real-App-Start (13.2):** die App lief durchgehend ohne Fehler. Der stille
+  Start-Check richtet sich nur an den öffentlichen GitHub-Releases-Feed
+  (kein Nutzerdaten-Endpunkt) und ist per Design nicht blockierend. Da Task
+  13.4 die Ergebnisse „ohne Kontakt zu echten Nutzerdaten-Endpunkten“
+  verlangt, ist die Mock-Abdeckung oben der maßgebliche Nachweis; auf
+  Observierung im Live-Betrieb wurde verzichtet.
+
+## 13.5 README / Release-Hinweise
+
+- **README** enthält alle geforderten Angaben: Nicht-Zugehörigkeitshinweis,
+  Datenschutz (nur lokal, keine Telemetrie, keine Inhalts-Downloads), externe
+  Suche (Opt-in, standardmäßig aus, nur Systembrowser), Hinweis auf mögliche
+  Änderungen der Nutzungsbedingungen, persönliche nicht-kommerzielle Nutzung.
+- **Kommandos geprüft** (alle vorhanden und passend): `npm run dev/build/check/
+  check:content/check:version`, `cargo test/check`, `npm run tauri dev/build`,
+  `scripts/setup-linux-deps.sh`, `pkg-config`-Probe.
+- **Settings-Werte geprüft:** `externalSearchEnabled: false` (standardmäßig
+  aus), `autoUpdateCheck: true` (standardmäßig an), Suchbegriff
+  `site:jw.org` schreibgeschützt — deckungsgleich mit README und
+  Einstellungen-UI.
+- **Git-Review:** `git status`/`git diff` vor Tag `v0.1.0` und bei dieser
+  Aufnahme — keine getrackten `Examples/`-Dateien, keine generierten Artefakte
+  (AppImage liegt unter `target/`, ist gitignored).
+
+## Bewusst offene User-Schritte
+
+- **3.4 / 3.6 / 4.5:** manuelle Keyboard-/Touch- und Sichtprüfung auf echtem
+  Gerät bzw. Browser (bewusst nicht abgehakt).
+- **GitHub-Secrets setzen + Release-Run erneut ausführen** (`docs/RELEASE.md`).
+- **Sichtprüfung der Darstellung** auf dem Desktop (Doppelklick auf das
+  AppImage; die App startet dort mit echter GPU-Darstellung).

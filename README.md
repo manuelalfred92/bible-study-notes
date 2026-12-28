@@ -86,6 +86,7 @@ npm run dev          # Vite-Dev-Server (nur Frontend, ohne Backend)
 npm run build        # Frontend-Build nach dist/
 npm run check        # Svelte-/TypeScript-Prüfung
 npm run check:content  # Content-Reinheitsprüfung (siehe unten)
+npm run check:version  # Versions-Synchron-Prüfung (package.json/Cargo.toml/tauri.conf.json)
 cargo test           # Rust-Tests (im Verzeichnis src-tauri)
 cargo check          # Rust-Syntaxprüfung (im Verzeichnis src-tauri)
 npm run tauri dev    # Komplette App im Dev-Modus (WebKit erforderlich)
