@@ -160,10 +160,15 @@ export const tauriBackend: Backend = {
   async getNote(id) {
     return notesGet(id);
   },
-  async createNote({ title, category, bodyText, bodyJson }) {
+  async createNote({ title, category, bodyText, bodyJson, sourceKind }) {
     // Rich-Text-Editor (Task 6) liefert bodyJson direkt; der Klartext-
     // Fallback (Import/Paste) wird in eine Doc-Hülle gewickelt.
-    return notesCreate({ title, bodyJson: bodyJson ?? docShell(bodyText), category });
+    return notesCreate({
+      title,
+      bodyJson: bodyJson ?? docShell(bodyText),
+      category,
+      sourceKind,
+    });
   },
   async updateNote(id, input) {
     const bodyJson =
@@ -370,4 +375,90 @@ export async function externalOpenSearch(text: string): Promise<void> {
     throw new Error("Die externe Suche ist nur in der Desktop-App verfügbar.");
   }
   await invoke("external_open_search", { text });
+}
+
+// ---------------------------------------------------------------------------
+// Inhalts-Import (Task-Gruppe 10, OpenSpec content-import)
+// ---------------------------------------------------------------------------
+
+/**
+ * Vorschau des NWT-Imports (spiegelt Rust `NwtPreview`). Rust liest die
+ * Datei selbst (`path`), parst und validiert sie und legt die Verse
+ * zwischenablegen — geschrieben wird erst bei `nwtImportCommit`.
+ */
+export interface NwtPreview {
+  previewId: string;
+  title: string | null;
+  language: string | null;
+  /** Ausgabe/Jahr der Publication; null = in der Datei nicht gefunden. */
+  year: string | null;
+  bookCount: number;
+  chapterCount: number;
+  /** Aus der Datei abgeleitete Vers-Anzahl (Plausibilitätsprüfung). */
+  verseCount: number;
+  /** Wahr, wenn schon eine Bibel-Datenbank existiert (Ersetzungswarnung). */
+  existingBible: boolean;
+  existingImportedAt: string | null;
+}
+
+/** Ergebnis des NWT-Commits (spiegelt Rust `NwtCommitResult`). */
+export interface NwtCommitResult {
+  previewId: string;
+  verseCount: number;
+}
+
+/** Eine Woche der MWB-Vorschau (spiegelt Rust `MwbWeekPreview`). */
+export interface MwbWeekPreview {
+  weekId: number;
+  title: string;
+}
+
+/** Vorschau des MWB-Imports (spiegelt Rust `MwbPreview`). */
+export interface MwbPreview {
+  previewId: string;
+  weekCount: number;
+  weeks: MwbWeekPreview[];
+}
+
+/** Ergebnis des MWB-Commits (spiegelt Rust `MwbCommitResult`). */
+export interface MwbCommitResult {
+  noteCount: number;
+}
+
+const DESKTOP_ONLY_NWT = "Der NWT-Import ist nur in der Desktop-App verfügbar.";
+const DESKTOP_ONLY_MWB =
+  "Der Arbeitsheft-Import ist nur in der Desktop-App verfügbar.";
+
+/** Parst und validiert die gewählte NWT-EPUB-Datei (ohne Schreibvorgänge). */
+export async function nwtImportPreview(path: string): Promise<NwtPreview> {
+  if (!(await isTauri())) throw new Error(DESKTOP_ONLY_NWT);
+  return invoke("nwt_import_preview", { path });
+}
+
+/** Committet die zwischengelegte NWT transaktional (ersetzt vorhandene). */
+export async function nwtImportCommit(previewId: string): Promise<NwtCommitResult> {
+  if (!(await isTauri())) throw new Error(DESKTOP_ONLY_NWT);
+  return invoke("nwt_import_commit", { previewId });
+}
+
+/** Erkennt die Wochen der gewählten MWB-EPUB-Datei (ohne Schreibvorgänge). */
+export async function mwbImportPreview(path: string): Promise<MwbPreview> {
+  if (!(await isTauri())) throw new Error(DESKTOP_ONLY_MWB);
+  return invoke("mwb_import_preview", { path });
+}
+
+/**
+ * Legt für die übergebenen Wochen Arbeitsheft-Notizen an (ein Transakt).
+ * Rust `MwbWeekCommit` nutzt snake_case-Felder (kein `rename_all`) —
+ * die Umstellung passiert hier, damit Komponenten camelCase behalten.
+ */
+export async function mwbImportCommit(
+  previewId: string,
+  weeks: MwbWeekPreview[],
+): Promise<MwbCommitResult> {
+  if (!(await isTauri())) throw new Error(DESKTOP_ONLY_MWB);
+  return invoke("mwb_import_commit", {
+    previewId,
+    weeks: weeks.map((w) => ({ week_id: w.weekId, title: w.title })),
+  });
 }

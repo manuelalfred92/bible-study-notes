@@ -2,11 +2,12 @@
   import { setActiveArea } from "../lib/state.svelte";
   import { settings, setBool } from "../lib/settings.svelte";
   import { appStatus, refreshAppStatus } from "../lib/status.svelte";
+  import { openImportDialog } from "../lib/importFlow.svelte";
 
   /**
-   * Gruppe „Import“ (Task 5.5): lokaler Inhaltsstand (NWT + Arbeitsheft)
-   * und Aktionen, die in den Import-Bereich führen. Die eigentlichen
-   * Importflüsse folgen mit den Aufgabenpaketen 8–10.
+   * Gruppe „Import“ (Task 5.5/10): lokaler Inhaltsstand (NWT + Arbeitsheft)
+   * und Aktionen, die in den Import-Bereich führen. „Text einfügen“ öffnet
+   * den Paste-Dialog direkt, damit der Weg von den Einstellungen kurz bleibt.
    */
 
   $effect(() => {
@@ -76,7 +77,10 @@
         type="button"
         class="btn btn-outline btn-sm"
         data-testid="goto-paste-text"
-        onclick={() => setActiveArea("import")}>Zum Import</button
+        onclick={() => {
+          setActiveArea("import");
+          openImportDialog("paste");
+        }}>Text einfügen …</button
       >
     </div>
   </div>

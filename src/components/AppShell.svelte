@@ -15,7 +15,7 @@
   import NoteEditorPane from "./NoteEditorPane.svelte";
   import BibleArea from "./BibleArea.svelte";
   import ReadingSurface from "./ReadingSurface.svelte";
-  import AreaPlaceholder from "./AreaPlaceholder.svelte";
+  import ImportArea from "./ImportArea.svelte";
   import SettingsSection from "./SettingsSection.svelte";
   import SaveGuardDialog from "./SaveGuardDialog.svelte";
   import DeleteNoteDialog from "./DeleteNoteDialog.svelte";
@@ -43,10 +43,6 @@
     void resizeTick;
     return surface === "sidebar" ? readerSidebarWidthPx() : 0;
   });
-
-  const areaHints: Record<string, string> = {
-    import: "Import von Arbeitsheft-Dateien und Text-Einfügen folgen hier.",
-  };
 </script>
 
 <!--
@@ -93,8 +89,8 @@
     <SettingsSection />
   {:else if ui.activeArea === "bibel"}
     <BibleArea />
-  {:else}
-    <AreaPlaceholder title={ui.activeArea} hint={areaHints[ui.activeArea] ?? ""} />
+  {:else if ui.activeArea === "import"}
+    <ImportArea />
   {/if}
 
   <!-- Lesefläche für Bibelstellen (Task 8.7): global, damit der Zustand

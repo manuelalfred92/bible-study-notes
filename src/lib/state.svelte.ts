@@ -23,7 +23,7 @@
  * `drafts` werden per splice/delete verändert, nie neu gebunden. `backend`
  * ist kein reaktiver Zustand und bleibt ein normales `export let`.
  */
-import type { Category, Note, NoteSummary } from "./api";
+import type { Category, Note, NoteSummary, SourceKind } from "./api";
 import { settings } from "./settings.svelte";
 import {
   bodyTextFromDocJSON,
@@ -71,6 +71,8 @@ export interface Backend {
     category: Category;
     bodyText: string;
     bodyJson?: unknown;
+    /** Quellen-Kennzeichnung (Paste-Import); Standard: „manual". */
+    sourceKind?: SourceKind;
   }): Promise<Note>;
   updateNote(
     id: string,
@@ -561,7 +563,7 @@ function memoryBackend(): Backend {
       if (!n) throw new Error(`Eintrag nicht gefunden: ${id}`);
       return n;
     },
-    async createNote({ title, category, bodyText, bodyJson }) {
+    async createNote({ title, category, bodyText, bodyJson, sourceKind }) {
       const id = `mem-${++seq}`;
       const json = bodyJson ?? docJSONFromText(bodyText);
       const n: Note = {
@@ -570,7 +572,7 @@ function memoryBackend(): Backend {
         bodyJson: json,
         bodyText: bodyText || bodyTextFromDocJSON(json),
         category,
-        sourceKind: "manual",
+        sourceKind: sourceKind ?? "manual",
         createdAt: now(),
         updatedAt: now(),
       };

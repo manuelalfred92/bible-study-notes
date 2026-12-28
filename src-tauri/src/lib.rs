@@ -9,6 +9,7 @@ mod books;
 mod bible;
 mod data;
 mod db;
+mod epub;
 mod external;
 mod model;
 mod notes;
@@ -47,6 +48,7 @@ impl serde::Serialize for AppError {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -76,6 +78,10 @@ pub fn run() {
             bible::reading_state_get,
             bible::reading_state_set,
             external::external_open_search,
+            epub::nwt_import_preview,
+            epub::nwt_import_commit,
+            epub::mwb_import_preview,
+            epub::mwb_import_commit,
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der App");

@@ -1,0 +1,1595 @@
+//! Import eigener EPUB-Dateien (Task-Gruppe 10, OpenSpec content-import).
+//!
+//! Zwei Importarten, beide komplett lokal und in zwei Phasen (Vorschau →
+//! Bestätigung → Commit):
+//!
+//! - **NWT**: baut die lokale Bibel-Datenbank. Die Vorschau prüft die
+//!   Struktur (66 Bücher und 1.189 Kapitel als harte Anforderungen; die
+//!   Vers-Zahl wird aus der Datei abgeleitet und nur auf Plausibilität
+//!   geprüft — keine feste Gesamtsumme) und legt die Verse zeitlich
+//!   begrenzt zwischen ab. Der Commit ersetzt vorhandene Verse in einer
+//!   einzigen Transaktion (Rollback bei Fehlern).
+//! - **MWB (Arbeitsheft)**: erkennt wöchentliche Abschnitte in den
+//!   Spine-Dokumenten (Bilder, CSS und `-extracted.xhtml`-Seiten werden
+//!   ignoriert); der Commit legt pro ausgewählter Woche eine bearbeitbare
+//!   Notiz der Kategorie `Arbeitsheft` (`source_kind: workbook`) an.
+//!
+//! Original-Dateien werden nie kopiert; gelesen wird ausschließlich, was die
+//! Nutzerin/der Nutzer selbst über den Datewähler bereitstellt.
+
+use std::collections::BTreeMap;
+use std::io::{Cursor, Read};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use roxmltree::Document;
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+use zip::ZipArchive;
+
+use crate::books;
+use crate::db::Db;
+use crate::model::Category;
+use crate::notes::{create_note, fold_text as fold, now_rfc3339, NoteCreateInput};
+use crate::AppError;
+
+/// Voller Text eines Elementbaums (für Titel und Überschriften).
+///
+/// Achtung roxmltree: `descendants()` enthält den Knoten selbst, und `text()`
+/// auf einem Element liefert nur den Text seines ersten Text-Kind-Knotens.
+/// Deshalb nur Text-Knoten sammeln (und den eigenen Element-Knoten verwerfen).
+fn element_text(node: roxmltree::Node) -> String {
+    node.descendants()
+        .filter(|n| n.is_text())
+        .filter_map(|n| n.text())
+        .collect::<String>()
+}
+
+/// Harte Struktur-Anforderungen der NWT (Spec: content-import).
+const REQUIRED_BOOKS: usize = 66;
+const REQUIRED_CHAPTERS: usize = 1189;
+/// Plausibilität: Verse pro Kapitel (realer Höchstwert: Psalm 119 mit 176).
+const MAX_VERSES_PER_CHAPTER: u32 = 300;
+/// Vorbereitete Importe verfallen nach dieser Zeit (Task 10.2 „cancel/expiry").
+const STAGE_TTL: Duration = Duration::from_secs(30 * 60);
+
+fn invalid(msg: String) -> AppError {
+    AppError::InvalidInput(msg)
+}
+
+// ---------------------------------------------------------------------------
+// EPUB-Container, OPF und Spine
+// ---------------------------------------------------------------------------
+
+struct ManifestItem {
+    href: String,
+    media_type: String,
+}
+
+struct Opf {
+    /// Manifest-Einträge nach id (Spine verweist nur auf IDs).
+    manifest: BTreeMap<String, ManifestItem>,
+    /// idref-Liste des Spine in Lesereihenfolge.
+    spine_hrefs: Vec<String>,
+    title: Option<String>,
+    language: Option<String>,
+    date: Option<String>,
+}
+
+/// Ein Spine-Dokument: Archivpfad, Media-Typ und vollständiger Text.
+struct SpineDoc {
+    path: String,
+    media_type: String,
+    text: String,
+}
+
+struct EpubStructure {
+    spine: Vec<SpineDoc>,
+    title: Option<String>,
+    language: Option<String>,
+    date: Option<String>,
+}
+
+fn read_entry_text(zip: &mut ZipArchive<Cursor<&[u8]>>, path: &str) -> Result<String, AppError> {
+    let mut file = zip
+        .by_name(path)
+        .map_err(|_| invalid(format!("Datei fehlt im EPUB: {path}")))?;
+    let mut buf = String::new();
+    file.read_to_string(&mut buf)
+        .map_err(|e| invalid(format!("Datei {path} ist nicht lesbar: {e}")))?;
+    Ok(buf)
+}
+
+/// Lösen eines (relativen) Manifest-href gegen das OPF-Verzeichnis auf.
+fn resolve_href(base_dir: &str, href: &str) -> String {
+    let href = href.trim_start_matches('/');
+    if base_dir.is_empty() {
+        return href.to_string();
+    }
+    let mut parts: Vec<&str> = base_dir.trim_end_matches('/').split('/').collect();
+    for seg in href.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+fn parse_opf(text: &str) -> Result<Opf, AppError> {
+    let doc = Document::parse(text)
+        .map_err(|e| invalid(format!("Die OPF-Datei ist kein gültiges XML: {e}")))?;
+    let mut manifest = BTreeMap::new();
+    let mut spine_hrefs = Vec::new();
+    let mut title = None;
+    let mut language = None;
+    let mut date = None;
+    for node in doc.descendants() {
+        if !node.is_element() {
+            continue;
+        }
+        match node.tag_name().name() {
+            "item" => {
+                let id = node.attribute("id").unwrap_or("");
+                let href = node.attribute("href");
+                let media = node.attribute("media-type").unwrap_or("");
+                if !id.is_empty() {
+                    if let Some(href) = href {
+                        manifest.insert(
+                            id.to_string(),
+                            ManifestItem {
+                                href: href.to_string(),
+                                media_type: media.to_string(),
+                            },
+                        );
+                    }
+                }
+            }
+            "itemref" => {
+                if let Some(idref) = node.attribute("idref") {
+                    spine_hrefs.push(idref.to_string());
+                }
+            }
+            "title" => {
+                if title.is_none() {
+                    let t = element_text(node);
+                    let t = t.trim().to_string();
+                    if !t.is_empty() {
+                        title = Some(t);
+                    }
+                }
+            }
+            "language" => {
+                if language.is_none() {
+                    let t = element_text(node);
+                    let t = t.trim().to_string();
+                    if !t.is_empty() {
+                        language = Some(t);
+                    }
+                }
+            }
+            "date" => {
+                if date.is_none() {
+                    let t = element_text(node);
+                    let t = t.trim().to_string();
+                    if !t.is_empty() {
+                        date = Some(t);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if spine_hrefs.is_empty() {
+        return Err(invalid("Der EPUB enthält keinen Lesereihenfolge-Eintrag (Spine).".into()));
+    }
+    Ok(Opf {
+        manifest,
+        spine_hrefs,
+        title,
+        language,
+        date,
+    })
+}
+
+/// Container.xml → rootfile → OPF → Spine-Dokumente aus dem Archiv lesen.
+fn epub_structure(bytes: &[u8]) -> Result<EpubStructure, AppError> {
+    let mut zip = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|e| invalid(format!("EPUB konnte nicht geöffnet werden: {e}")))?;
+    let container_text = read_entry_text(&mut zip, "META-INF/container.xml")?;
+    let container = Document::parse(&container_text)
+        .map_err(|e| invalid(format!("container.xml ist ungültig: {e}")))?;
+    let rootfile = container
+        .descendants()
+        .find(|n| {
+            n.is_element() && n.tag_name().name() == "rootfile" && n.attribute("full-path").is_some()
+        })
+        .ok_or_else(|| invalid("container.xml enthält keinen rootfile-Eintrag.".to_string()))?;
+    let opf_path = rootfile.attribute("full-path").unwrap().to_string();
+    let opf_text = read_entry_text(&mut zip, &opf_path)?;
+    let opf = parse_opf(&opf_text)?;
+    let opf_dir = match opf_path.rfind('/') {
+        Some(i) => &opf_path[..=i],
+        None => "",
+    };
+    let mut spine = Vec::new();
+    for idref in &opf.spine_hrefs {
+        let item = opf
+            .manifest
+            .get(idref)
+            .ok_or_else(|| invalid(format!("Spine-Verweis {idref} fehlt im Manifest.")))?;
+        let path = resolve_href(opf_dir, &item.href);
+        let text = read_entry_text(&mut zip, &path)?;
+        spine.push(SpineDoc {
+            path,
+            media_type: item.media_type.clone(),
+            text,
+        });
+    }
+    Ok(EpubStructure {
+        spine,
+        title: opf.title,
+        language: opf.language,
+        date: opf.date,
+    })
+}
+
+fn file_stem(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name).to_string()
+}
+
+// ---------------------------------------------------------------------------
+// Text-Sammlung aus XHTML (Vers-Parser, Fußnoten-/Navigations-/Seitenzahlen-
+// Bereinigung, mehrteilige Verse)
+// ---------------------------------------------------------------------------
+
+/// Elemente, die nie zu Notiz- oder Vers-Text gehören (Fußnoten-Marker,
+/// Navigation, Bilder, Style/Script, Kopfdaten).
+const SKIP_TAGS: [&str; 9] = [
+    "sup", "nav", "img", "style", "script", "head", "link", "meta", "audio",
+];
+
+/// Blockelemente: erzeugen Absatzgrenzen (Luft im Vers-Text) und werden auf
+/// „Seitenzahl-Absatz" geprüft.
+const BLOCK_TAGS: [&str; 13] = [
+    "p",
+    "div",
+    "li",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "blockquote",
+    "td",
+    "section",
+    "article",
+];
+
+/// wahr, wenn das Element übersprungen werden soll (Fußnote, Navigation,
+/// Seitenzahl-Marker, Bilder, Style/Script …).
+fn is_skipped(node: roxmltree::Node) -> bool {
+    if !node.is_element() {
+        return false;
+    }
+    let name = node.tag_name().name();
+    if SKIP_TAGS.contains(&name) {
+        return true;
+    }
+    if let Some(t) = node.attribute("epub:type") {
+        if matches!(t, "footnote" | "noteref" | "reftext" | "pagination") {
+            return true;
+        }
+    }
+    for attr in ["class", "id", "role"] {
+        if let Some(v) = node.attribute(attr) {
+            for token in v.split_whitespace() {
+                let t = token.to_ascii_lowercase();
+                if t.contains("footnote")
+                    || t.contains("fussnote")
+                    || t.contains("pagenum")
+                    || t == "page-number"
+                    || t.contains("pagebreak")
+                    || t == "nav"
+                    || t == "navigation"
+                    || t == "toc"
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// `chapterN_verseM`-Anker deuten (Groß-/Kleinschreibung egal, optionale
+/// Trenner): „chapter12_verse34", „Chapter1_Verse2", „chapter1verse5".
+fn parse_chapter_verse_anchor(value: &str) -> Option<(u32, u32)> {
+    let lower = value.trim().to_ascii_lowercase();
+    let ci = lower.find("chapter")?;
+    let (chapter, rest) = take_leading_digits(&lower[ci + "chapter".len()..])?;
+    let vi = rest.find("verse")?;
+    let (verse, _) = take_leading_digits(&rest[vi + "verse".len()..])?;
+    if chapter == 0 || verse == 0 {
+        return None;
+    }
+    Some((chapter, verse))
+}
+
+fn take_leading_digits(s: &str) -> Option<(u32, &str)> {
+    let end = s
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(s.len());
+    if end == 0 {
+        return None;
+    }
+    let n: u32 = s[..end].parse().ok()?;
+    Some((n, &s[end..]))
+}
+
+/// Vers-Anker eines Elements: `id`/`name`/`data-verse`/`data-anchor`.
+fn anchor_of(node: roxmltree::Node) -> Option<(u32, u32)> {
+    for attr in ["id", "name", "data-verse", "data-anchor"] {
+        if let Some(v) = node.attribute(attr) {
+            if let Some(cv) = parse_chapter_verse_anchor(v) {
+                return Some(cv);
+            }
+        }
+    }
+    None
+}
+
+/// Reiner Text eines Teilbaums (für die Seitenzahl-Prüfung).
+fn subtree_text(node: roxmltree::Node, out: &mut String) {
+    if is_skipped(node) {
+        return;
+    }
+    if node.is_text() {
+        if let Some(t) = node.text() {
+            out.push_str(t);
+        }
+        return;
+    }
+    for child in node.children() {
+        subtree_text(child, out);
+    }
+}
+
+/// wahr, wenn der Text ausschließlich aus Ziffern (und Trennern) besteht —
+/// Seitenzahlen im Fließtext.
+fn is_numeric_page(text: &str) -> bool {
+    let t = text.trim();
+    !t.is_empty()
+        && t
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ch == '-' || ch == '.' || ch.is_whitespace())
+}
+
+/// Sammelt Verse eines Kapiteldokuments in Dokumentreihenfolge.
+struct VerseCollector {
+    /// Vers-Text-Aufbau des aktuellen Verses.
+    buf: String,
+    current: Option<(u32, u32)>,
+    /// Fertige Verse: (Kapitel, Vers, Text).
+    verses: Vec<(u32, u32, String)>,
+}
+
+impl VerseCollector {
+    fn new() -> Self {
+        Self {
+            buf: String::new(),
+            current: None,
+            verses: Vec::new(),
+        }
+    }
+
+    fn push_text(&mut self, text: &str) {
+        // Interne Whitespace-Läufe (XHTML-Einrückung, Zeilenumbrüche) auf ein
+        // einzelnes Leerzeichen falten; führende/abschließende verwerfen.
+        let mut collapsed = String::with_capacity(text.len());
+        let mut in_ws = false;
+        for ch in text.chars() {
+            if ch.is_whitespace() {
+                in_ws = true;
+            } else {
+                if in_ws && !collapsed.is_empty() {
+                    collapsed.push(' ');
+                }
+                in_ws = false;
+                collapsed.push(ch);
+            }
+        }
+        if collapsed.is_empty() {
+            return;
+        }
+        if !self.buf.is_empty() && !self.buf.ends_with(' ') {
+            self.buf.push(' ');
+        }
+        self.buf.push_str(&collapsed);
+    }
+
+    fn flush(&mut self) {
+        if let Some((chapter, verse)) = self.current.take() {
+            let text = self.buf.trim().to_string();
+            self.buf.clear();
+            // Leere Anker (z. B. Kapiteltitel) erzeugen keinen Vers.
+            if !text.is_empty() {
+                self.verses.push((chapter, verse, text));
+            }
+        }
+    }
+
+    fn collect(&mut self, node: roxmltree::Node) {
+        if node.is_text() {
+            if self.current.is_some() {
+                if let Some(t) = node.text() {
+                    self.push_text(t);
+                }
+            }
+            return;
+        }
+        if !node.is_element() || is_skipped(node) {
+            return;
+        }
+        if let Some((chapter, verse)) = anchor_of(node) {
+            self.flush();
+            self.current = Some((chapter, verse));
+            // Inline-Marker (Versnummer in a/span/sup …) selbst nicht als
+            // Text sammeln; geschachtelte Anker darin schon.
+            let inline_marker = matches!(
+                node.tag_name().name(),
+                "a" | "span" | "sup" | "sub" | "em" | "strong" | "b" | "i" | "u"
+            );
+            for child in node.children() {
+                if inline_marker && child.is_text() {
+                    continue;
+                }
+                self.collect(child);
+            }
+            return;
+        }
+        if BLOCK_TAGS.contains(&node.tag_name().name()) {
+            // Seitenzahlen-Absätze verwerfen (ganze Blöcke nur aus Ziffern).
+            let mut probe = String::new();
+            subtree_text(node, &mut probe);
+            if is_numeric_page(&probe) {
+                return;
+            }
+            if !self.buf.is_empty() {
+                self.buf.push(' ');
+            }
+            for child in node.children() {
+                self.collect(child);
+            }
+            return;
+        }
+        for child in node.children() {
+            self.collect(child);
+        }
+    }
+
+    fn finish(mut self) -> Vec<(u32, u32, String)> {
+        self.flush();
+        self.verses
+    }
+}
+
+// ---------------------------------------------------------------------------
+// NWT-Parser und -Validierung
+// ---------------------------------------------------------------------------
+
+/// Ein Wort für den Buch-Match: nur Buchstaben/Ziffern, klein, Umlaute
+/// gefaltet (Zeilenumbrüche und Satzzeichen zählen nicht).
+fn clean_word(w: &str) -> String {
+    fold(&w.chars().filter(|c| c.is_alphanumeric() || c.is_ascii_digit()).collect::<String>())
+}
+
+/// Trennt eine führende Zifferngruppe samt optionalem Trennzeichen ab:
+/// „62_1joh" → „1joh", „01_mose" → „mose". Innere Ziffern bleiben erhalten
+/// („1joh" ≠ „joh": 1. Johannes vs. Johannes-Evangelium). Ohne führende
+/// Ziffern (oder wenn nichts bleibt): None.
+fn strip_leading_number_group(s: &str) -> Option<&str> {
+    let after_digits = s.trim_start_matches(|c: char| c.is_ascii_digit());
+    if after_digits.len() == s.len() {
+        return None;
+    }
+    let after_sep = after_digits.trim_start_matches(|c: char| c == '_' || c == '-' || c == '.');
+    if after_sep.is_empty() {
+        None
+    } else {
+        Some(after_sep)
+    }
+}
+
+/// Buch eines Dokuments erkennen: erst Dateiname, dann Titel/Überschrift
+/// (ganz, dann Wortpaare — „1. Mose" vor dem Einzelwort „Mose" —, dann
+/// Einzelwörter). `None` = Dokument gehört zu keiner Buch-Spalte (Cover …).
+fn detect_book(doc: &Document, stem: &str) -> Option<u8> {
+    let stem_lower = stem.to_ascii_lowercase();
+    let mut candidates: Vec<String> = vec![stem_lower.clone()];
+    // Führende Buchnummer abtrennen, interne Ziffern behalten.
+    if let Some(stripped) = strip_leading_number_group(&stem_lower) {
+        if !candidates.contains(&stripped.to_string()) {
+            candidates.push(stripped.to_string());
+        }
+    }
+    // Laufende Ziffern am Ende entfernen: „1mo001" → „1mo".
+    let trimmed: String = stem_lower
+        .trim_end_matches(|c: char| c.is_ascii_digit() || c == '_' || c == '-')
+        .to_string();
+    if !trimmed.is_empty() && !candidates.contains(&trimmed) {
+        candidates.push(trimmed);
+    }
+    let alpha: String = stem_lower.chars().take_while(|c| c.is_alphabetic()).collect();
+    if !alpha.is_empty() && !candidates.contains(&alpha) {
+        candidates.push(alpha);
+    }
+    for c in &candidates {
+        if let Some(b) = books::resolve_folded(&fold(c)) {
+            return Some(b);
+        }
+    }
+    // Titel/Überschriften des Dokuments.
+    for node in doc.descendants() {
+        if !node.is_element() {
+            continue;
+        }
+        if matches!(node.tag_name().name(), "title" | "h1" | "h2") {
+            let raw = element_text(node);
+            let raw = raw.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            if let Some(b) = books::resolve_folded(&fold(raw)) {
+                return Some(b);
+            }
+            let words: Vec<String> = raw
+                .split_whitespace()
+                .map(clean_word)
+                .filter(|w| !w.is_empty())
+                .collect();
+            // Wortpaare zuerst: „1. Mose" muss vor „Mose" gewinnen.
+            for pair in words.windows(2) {
+                let joined = format!("{} {}", pair[0], pair[1]);
+                if let Some(b) = books::resolve_folded(&joined) {
+                    return Some(b);
+                }
+            }
+            for w in &words {
+                if let Some(b) = books::resolve_folded(w) {
+                    return Some(b);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Rohe NWT-Daten: Buch → Kapitel → Verse (Vers-Nummer, Text).
+type NwtBooks = BTreeMap<u8, BTreeMap<u16, Vec<(u16, String)>>>;
+
+/// Parst alle Spine-Dokumente und liefert die geordneten Buch-Daten.
+fn parse_nwt(structure: &EpubStructure) -> Result<NwtBooks, AppError> {
+    let mut books_map: NwtBooks = BTreeMap::new();
+    for doc_entry in &structure.spine {
+        let doc = Document::parse(&doc_entry.text).map_err(|e| {
+            invalid(format!("{} ist kein gültiges XHTML: {e}", doc_entry.path))
+        })?;
+        let stem = file_stem(&doc_entry.path);
+        let Some(book_no) = detect_book(&doc, &stem) else {
+            continue; // Dokumente ohne Buchzuordnung (Cover, Impressum).
+        };
+        let mut collector = VerseCollector::new();
+        collector.collect(doc.root_element());
+        for (chapter, verse, text) in collector.finish() {
+            if chapter > u16::MAX as u32 || verse > u16::MAX as u32 {
+                return Err(invalid(format!(
+                    "Anker chapter{chapter}_verse{verse} in {} ist außerhalb des gültigen Bereichs.",
+                    doc_entry.path
+                )));
+            }
+            let chapters = books_map.entry(book_no).or_default();
+            let list = chapters.entry(chapter as u16).or_default();
+            if list.iter().any(|(v, _)| *v == verse as u16) {
+                return Err(invalid(format!(
+                    "Doppelter Vers-Anker in {}: Kapitel {chapter}, Vers {verse}.",
+                    doc_entry.path
+                )));
+            }
+            list.push((verse as u16, text));
+        }
+    }
+    // Verse je Kapitel in Vers-Reihenfolge bringen (Dateien können streuen).
+    for chapters in books_map.values_mut() {
+        for verses in chapters.values_mut() {
+            verses.sort_by_key(|(v, _)| *v);
+        }
+    }
+    Ok(books_map)
+}
+
+/// Harte Struktur-Prüfung + abgeleitete Verse-Zahl mit Plausibilitäts-
+/// bandbreite (keine feste Gesamtsumme; Spec: content-import).
+fn validate_nwt(books_map: &NwtBooks) -> Result<(usize, usize, usize), AppError> {
+    if books_map.len() != REQUIRED_BOOKS {
+        return Err(invalid(format!(
+            "Erwartet {REQUIRED_BOOKS} Bücher, erkannt: {}.",
+            books_map.len()
+        )));
+    }
+    let mut chapter_total = 0usize;
+    let mut verse_total = 0usize;
+    for (no, chapters) in books_map {
+        let book = books::book(*no).ok_or_else(|| invalid(format!("Unbekanntes Buch: {no}")))?;
+        if chapters.len() != book.chapters as usize {
+            return Err(invalid(format!(
+                "{}: erwartet {} Kapitel, erkannt {}.",
+                book.name,
+                book.chapters,
+                chapters.len()
+            )));
+        }
+        for c in 1..=book.chapters as u16 {
+            let verses = chapters.get(&c).ok_or_else(|| {
+                invalid(format!("{}: Kapitel {c} fehlt.", book.name))
+            })?;
+            if verses.is_empty() {
+                return Err(invalid(format!("{} {}: kein Vers erkannt.", book.name, c)));
+            }
+            if verses.len() as u32 > MAX_VERSES_PER_CHAPTER {
+                return Err(invalid(format!(
+                    "{} {}: {} Verse überschreiten die Plausibilitätsgrenze.",
+                    book.name,
+                    c,
+                    verses.len()
+                )));
+            }
+        }
+        chapter_total += chapters.len();
+        verse_total += chapters.values().map(|v| v.len()).sum::<usize>();
+    }
+    if chapter_total != REQUIRED_CHAPTERS {
+        return Err(invalid(format!(
+            "Erwartet {REQUIRED_CHAPTERS} Kapitel, erkannt: {chapter_total}."
+        )));
+    }
+    // Plausibilität: mindestens ein Vers pro Kapitel (oben geprüft), hoch
+    // gerechnet weit über der realen NWT (≈ 26 Verse pro Kapitel im Schnitt).
+    if verse_total < chapter_total || verse_total > chapter_total * 250 {
+        return Err(invalid(format!(
+            "Die abgeleitete Vers-Zahl ({verse_total}) ist für {chapter_total} Kapitel nicht plausibel."
+        )));
+    }
+    Ok((books_map.len(), chapter_total, verse_total))
+}
+
+/// Alle Verse flach für den Commit: (Buch, Kapitel, Vers, Text).
+fn flatten_verses(books_map: &NwtBooks) -> Vec<(u8, u16, u16, String)> {
+    let mut out = Vec::new();
+    for (b, chapters) in books_map {
+        for (c, verses) in chapters {
+            for (v, text) in verses {
+                out.push((*b, *c, *v, text.clone()));
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Zwei-Phasen-Staging (Vorschau → Commit), Task 10.2
+// ---------------------------------------------------------------------------
+
+struct NwtStaged {
+    verses: Vec<(u8, u16, u16, String)>,
+    book_count: usize,
+    chapter_count: usize,
+    verse_count: usize,
+    title: Option<String>,
+    language: Option<String>,
+    year: Option<String>,
+}
+
+struct StagedWeek {
+    week_id: usize,
+    title: String,
+    body: String,
+}
+
+enum Staged {
+    Nwt(NwtStaged),
+    Mwb(Vec<StagedWeek>),
+}
+
+struct StagedEntry {
+    staged: Staged,
+    created: Instant,
+}
+
+fn stage_store() -> &'static Mutex<Vec<(String, StagedEntry)>> {
+    static STORE: OnceLock<Mutex<Vec<(String, StagedEntry)>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn stage_put(staged: Staged) -> Result<String, AppError> {
+    let id = Uuid::new_v4().to_string();
+    let mut store = stage_store().lock().map_err(|_| AppError::Locked)?;
+    store.push((
+        id.clone(),
+        StagedEntry {
+            staged,
+            created: Instant::now(),
+        },
+    ));
+    Ok(id)
+}
+
+/// Holt (und entfernt) einen vorbereiteten Import; abgelaufene Einträge
+/// werden verworfen („cancel/expiry").
+fn stage_take(id: &str, ttl: Duration) -> Result<Staged, AppError> {
+    let mut store = stage_store().lock().map_err(|_| AppError::Locked)?;
+    let now = Instant::now();
+    store.retain(|(_, e)| now.duration_since(e.created) < ttl);
+    let pos = store
+        .iter()
+        .position(|(k, _)| k == id)
+        .ok_or_else(|| {
+            invalid("Die Import-Vorschau ist abgelaufen. Bitte erneut vorschauen.".to_string())
+        })?;
+    Ok(store.remove(pos).1.staged)
+}
+
+/// Erstes Vorkommen von 4 Ziffern im Datum (Jahresangabe der Ausgabe).
+fn extract_year(date: &str) -> Option<String> {
+    let digits: String = date.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.len() >= 4 {
+        Some(digits[..4].to_string())
+    } else {
+        None
+    }
+}
+
+fn read_epub_file(path: &str) -> Result<Vec<u8>, AppError> {
+    if path.trim().is_empty() {
+        return Err(invalid("Kein Dateipfad übergeben.".into()));
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|e| invalid(format!("Datei konnte nicht gelesen werden: {e}")))?;
+    if bytes.is_empty() {
+        return Err(invalid("Die ausgewählte Datei ist leer.".into()));
+    }
+    Ok(bytes)
+}
+
+// ---------------------------------------------------------------------------
+// NWT: Vorschau und Commit
+// ---------------------------------------------------------------------------
+
+/// Vorschau-Daten für die UI (camelCase wie das Frontend-Interface).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NwtPreview {
+    pub preview_id: String,
+    pub title: Option<String>,
+    pub language: Option<String>,
+    pub year: Option<String>,
+    pub book_count: usize,
+    pub chapter_count: usize,
+    pub verse_count: usize,
+    /// Wahr, wenn schon eine Bibel-Datenbank existiert (Ersetzungswarnung).
+    pub existing_bible: bool,
+    pub existing_imported_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NwtCommitResult {
+    pub preview_id: String,
+    pub verse_count: usize,
+}
+
+/// Kern der Vorschau: parsen, validieren, zwischenablegen — ohne Daten-
+/// schreibvorgänge (Spec: „returns preview data without writes").
+pub(crate) fn nwt_preview_core(
+    conn: &rusqlite::Connection,
+    bytes: &[u8],
+) -> Result<NwtPreview, AppError> {
+    let structure = epub_structure(bytes)?;
+    let books_map = parse_nwt(&structure)?;
+    let (book_count, chapter_count, verse_count) = validate_nwt(&books_map)?;
+    let verses = flatten_verses(&books_map);
+    // Vorhandenen Stand für die Ersetzungswarnung mitnehmen.
+    let status = crate::status::app_status_for(conn)?;
+    let year = structure.date.as_deref().and_then(extract_year);
+    let id = stage_put(Staged::Nwt(NwtStaged {
+        verses,
+        book_count,
+        chapter_count,
+        verse_count,
+        title: structure.title.clone(),
+        language: structure.language.clone(),
+        year: year.clone(),
+    }))?;
+    Ok(NwtPreview {
+        preview_id: id,
+        title: structure.title,
+        language: structure.language,
+        year,
+        book_count,
+        chapter_count,
+        verse_count,
+        existing_bible: status.has_bible,
+        existing_imported_at: status.bible_imported_at,
+    })
+}
+
+/// Kern des NWT-Commits: ersetzt alle Verse in EINER Transaktion. Schlägt
+/// eine Anweisung fehl, rollt SQLite vollständig zurück (alte Daten bleiben).
+pub(crate) fn nwt_commit_core(
+    conn: &mut rusqlite::Connection,
+    preview_id: &str,
+) -> Result<NwtCommitResult, AppError> {
+    let staged = stage_take(preview_id, STAGE_TTL)?;
+    let Staged::Nwt(nwt) = staged else {
+        return Err(invalid("Diese Vorschau gehört nicht zum NWT-Import.".into()));
+    };
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM bible_verses", [])?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO bible_verses (book, chapter, verse, text, text_fold) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for (book, chapter, verse, text) in &nwt.verses {
+            stmt.execute(params![book, chapter, verse, text, fold(text)])?;
+        }
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO bible_meta (key, value) VALUES ('imported_at', ?1)",
+        params![now_rfc3339()],
+    )?;
+    tx.commit()?;
+    Ok(NwtCommitResult {
+        preview_id: preview_id.to_string(),
+        verse_count: nwt.verse_count,
+    })
+}
+
+#[tauri::command]
+pub fn nwt_import_preview(db: tauri::State<Db>, path: String) -> Result<NwtPreview, AppError> {
+    let bytes = read_epub_file(&path)?;
+    let conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    nwt_preview_core(&conn, &bytes)
+}
+
+#[tauri::command]
+pub fn nwt_import_commit(
+    db: tauri::State<Db>,
+    preview_id: String,
+) -> Result<NwtCommitResult, AppError> {
+    let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    nwt_commit_core(&mut conn, &preview_id)
+}
+
+// ---------------------------------------------------------------------------
+// MWB (Arbeitsheft): Parser, Vorschau, Commit
+// ---------------------------------------------------------------------------
+
+/// Wochen-Erkennung aus Dateiname oder Überschrift („Woche 3", „week 12").
+fn detect_week(doc: &Document, path: &str) -> Option<(usize, String)> {
+    // Dateiname: week3 / woche-12 / kw_5.
+    let stem = file_stem(path).to_ascii_lowercase();
+    for prefix in ["week", "woche", "kw"] {
+        if let Some(rest) = stem.strip_prefix(prefix) {
+            let digits: String = rest
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !digits.is_empty() {
+                if let Ok(n) = digits.parse::<usize>() {
+                    return Some((n, format!("Woche {n}")));
+                }
+            }
+        }
+    }
+    // Überschrift: erstes title/h1/h2 mit Wochen-Nummer.
+    for node in doc.descendants() {
+        if !node.is_element() {
+            continue;
+        }
+        if matches!(node.tag_name().name(), "title" | "h1" | "h2") {
+            let text = element_text(node);
+            if let Some(n) = week_number_from_text(&text) {
+                return Some((n, format!("Woche {n}")));
+            }
+        }
+    }
+    None
+}
+
+/// Zieht die Wochen-Nummer aus einem Text („Woche 12", „week 3:", „KW 7").
+fn week_number_from_text(text: &str) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    for prefix in ["woche", "week", "kw"] {
+        if let Some(pos) = lower.find(prefix) {
+            let rest = &lower[pos + prefix.len()..];
+            let digits: String = rest
+                .chars()
+                .skip_while(|c| !(c.is_ascii_digit()))
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if !digits.is_empty() {
+                if let Ok(n) = digits.parse::<usize>() {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Erste nicht-leere Überschrift (h1/h2 vor dem Dokumenttitel) eines Dokuments.
+fn heading_title(doc: &Document) -> Option<String> {
+    for pass in 0..2 {
+        for node in doc.descendants() {
+            if !node.is_element() {
+                continue;
+            }
+            let name = node.tag_name().name();
+            let wanted = if pass == 0 {
+                matches!(name, "h1" | "h2")
+            } else {
+                name == "title"
+            };
+            if wanted {
+                let t = element_text(node);
+                let t = t.trim();
+                if !t.is_empty() {
+                    return Some(t.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Haupttext eines Dokuments: Block-Absätze, Absatzgrenzen als Zeilenumbrüche,
+/// Navigation/Kopf/Fuß/Aside und Marker-Elemente entfallen.
+fn document_body_text(doc: &Document) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    collect_body_lines(doc.root_element(), &mut lines);
+    // Leerzeilen zusammenfassen; führende/abschließende entfernen.
+    let mut out: Vec<String> = Vec::new();
+    for line in lines {
+        if line.trim().is_empty() {
+            if !out.is_empty() && !out.last().unwrap().trim().is_empty() {
+                out.push(String::new());
+            }
+        } else {
+            out.push(line);
+        }
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
+fn collect_body_lines(node: roxmltree::Node, out: &mut Vec<String>) {
+    if node.is_text() {
+        if let Some(raw) = node.text() {
+            let t = raw.trim();
+            if !t.is_empty() {
+                out.push(t.to_string());
+            }
+        }
+        return;
+    }
+    if !node.is_element() || is_skipped(node) {
+        return;
+    }
+    let name = node.tag_name().name();
+    if matches!(name, "header" | "footer" | "aside") {
+        return;
+    }
+    if BLOCK_TAGS.contains(&name) {
+        let mut sub: Vec<String> = Vec::new();
+        for child in node.children() {
+            collect_body_lines(child, &mut sub);
+        }
+        let joined = sub.join(" ").trim().to_string();
+        if !joined.is_empty() {
+            out.push(joined);
+        }
+        return;
+    }
+    for child in node.children() {
+        collect_body_lines(child, out);
+    }
+}
+
+/// Erkennt die Wochen-Abschnitte eines Arbeitsheft-EPUBs. Bilder, CSS und
+/// `-extracted.xhtml`-Seiten werden ignoriert (Task 10.4).
+fn parse_mwb(structure: &EpubStructure) -> Result<Vec<StagedWeek>, AppError> {
+    let mut weeks: Vec<StagedWeek> = Vec::new();
+    for doc_entry in &structure.spine {
+        let lower_path = doc_entry.path.to_ascii_lowercase();
+        if lower_path.contains("-extracted") {
+            continue; // Ableite-Seiten des EPUBs ignorieren.
+        }
+        if !matches!(
+            doc_entry.media_type.as_str(),
+            "application/xhtml+xml" | "text/html"
+        ) {
+            continue; // Bilder, CSS, Skripte …
+        }
+        let doc = Document::parse(&doc_entry.text).map_err(|e| {
+            invalid(format!("{} ist kein gültiges XHTML: {e}", doc_entry.path))
+        })?;
+        let Some((week_id, fallback_title)) = detect_week(&doc, &doc_entry.path) else {
+            continue;
+        };
+        let title = heading_title(&doc).unwrap_or(fallback_title);
+        let body = document_body_text(&doc);
+        weeks.push(StagedWeek {
+            week_id,
+            title,
+            body,
+        });
+    }
+    if weeks.is_empty() {
+        return Err(invalid(
+            "Im EPUB wurden keine Wochen-Abschnitte erkannt.".to_string(),
+        ));
+    }
+    weeks.sort_by_key(|w| w.week_id);
+    Ok(weeks)
+}
+
+/// Eine Woche der MWB-Vorschau (camelCase).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MwbWeekPreview {
+    pub week_id: usize,
+    pub title: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MwbPreview {
+    pub preview_id: String,
+    pub week_count: usize,
+    pub weeks: Vec<MwbWeekPreview>,
+}
+
+pub(crate) fn mwb_preview_core(bytes: &[u8]) -> Result<MwbPreview, AppError> {
+    let structure = epub_structure(bytes)?;
+    let weeks = parse_mwb(&structure)?;
+    let preview_weeks: Vec<MwbWeekPreview> = weeks
+        .iter()
+        .map(|w| MwbWeekPreview {
+            week_id: w.week_id,
+            title: w.title.clone(),
+        })
+        .collect();
+    let id = stage_put(Staged::Mwb(weeks))?;
+    Ok(MwbPreview {
+        preview_id: id,
+        week_count: preview_weeks.len(),
+        weeks: preview_weeks,
+    })
+}
+
+/// Auswahl einer Woche beim Commit (Titel ist vom Nutzer editierbar).
+#[derive(Debug, Deserialize)]
+pub struct MwbWeekCommit {
+    pub week_id: usize,
+    pub title: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MwbCommitResult {
+    pub note_count: usize,
+}
+
+/// Klartext → ProseMirror-Doc-JSON (eine Zeile = ein Absatz, wie
+/// `docJSONFromText` im Frontend).
+fn body_json_from_text(text: &str) -> serde_json::Value {
+    let paragraphs: Vec<serde_json::Value> = text
+        .split('\n')
+        .map(|line| {
+            if line.trim().is_empty() {
+                serde_json::json!({ "type": "paragraph" })
+            } else {
+                serde_json::json!({
+                    "type": "paragraph",
+                    "content": [{ "type": "text", "text": line }]
+                })
+            }
+        })
+        .collect();
+    serde_json::json!({ "type": "doc", "content": paragraphs })
+}
+
+/// Kern des MWB-Commits: eine Notiz je ausgewählter Woche, in EINER
+/// Transaktion (Rollback bei Fehlern).
+pub(crate) fn mwb_commit_core(
+    conn: &mut rusqlite::Connection,
+    preview_id: &str,
+    weeks: &[MwbWeekCommit],
+) -> Result<MwbCommitResult, AppError> {
+    if weeks.is_empty() {
+        return Err(invalid("Keine Woche ausgewählt.".into()));
+    }
+    let staged = stage_take(preview_id, STAGE_TTL)?;
+    let Staged::Mwb(staged_weeks) = staged else {
+        return Err(invalid("Diese Vorschau gehört nicht zum Arbeitsheft-Import.".into()));
+    };
+    let tx = conn.transaction()?;
+    let mut note_count = 0usize;
+    for sel in weeks {
+        let Some(w) = staged_weeks.iter().find(|w| w.week_id == sel.week_id) else {
+            return Err(invalid(format!(
+                "Woche {} ist in dieser Vorschau nicht enthalten.",
+                sel.week_id
+            )));
+        };
+        let title = sel.title.trim();
+        if title.is_empty() {
+            return Err(invalid(format!(
+                "Der Titel für Woche {} darf nicht leer sein.",
+                w.week_id
+            )));
+        }
+        let input = NoteCreateInput {
+            title: title.to_string(),
+            body_json: body_json_from_text(&w.body),
+            category: Category::Arbeitsheft,
+            source_kind: Some("workbook".to_string()),
+        };
+        create_note(&tx, input)?;
+        note_count += 1;
+    }
+    tx.commit()?;
+    Ok(MwbCommitResult { note_count })
+}
+
+#[tauri::command]
+pub fn mwb_import_preview(path: String) -> Result<MwbPreview, AppError> {
+    let bytes = read_epub_file(&path)?;
+    mwb_preview_core(&bytes)
+}
+
+#[tauri::command]
+pub fn mwb_import_commit(
+    db: tauri::State<Db>,
+    preview_id: String,
+    weeks: Vec<MwbWeekCommit>,
+) -> Result<MwbCommitResult, AppError> {
+    let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    mwb_commit_core(&mut conn, &preview_id, &weeks)
+}
+
+// ---------------------------------------------------------------------------
+// Tests (synthetische EPUBs, keine echten Publikationsinhalte)
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+    use zip::write::{FileOptions, ZipWriter};
+
+    /// Baut ein minimales EPUB-Archiv aus den angegebenen Einträgen.
+    fn build_epub(entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            let opts: FileOptions<'_, ()> = FileOptions::default();
+            for (name, content) in entries {
+                zip.start_file(*name, opts).unwrap();
+                zip.write_all(content.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    fn container_xml(opf_path: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendcontainer:1"><rootfiles><rootfile full-path="{opf_path}" media-type="application/oebps-package+xml"/></rootfiles></container>"#
+        )
+    }
+
+    /// Minimal-OPF mit Manifest + Spine über die übergebenen hrefs.
+    fn opf_xml(items: &[(&str, &str, &str)]) -> String {
+        let mut manifest = String::new();
+        let mut spine = String::new();
+        for (id, href, media) in items {
+            manifest.push_str(&format!(
+                r#"<item id="{id}" href="{href}" media-type="{media}"/>"#
+            ));
+            if *media == "application/xhtml+xml" {
+                spine.push_str(&format!(r#"<itemref idref="{id}"/>"#));
+            }
+        }
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Testausgabe</dc:title><dc:language>de</dc:language><dc:date>2024-05-01</dc:date></metadata><manifest>{manifest}</manifest><spine>{spine}</spine></package>"#
+        )
+    }
+
+    fn xhtml(body: &str) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Test</title></head><body>{body}</body></html>"#
+        )
+    }
+
+    /// Synthetische Voll-NWT: ein Dokument je Buch, alle Kapitel mit
+    /// 3 Versen. Nutzt den Katalog aus books.rs (keine Publikationsdaten).
+    fn synthetic_full_nwt() -> Vec<u8> {
+        let mut items: Vec<(String, String, String)> = Vec::new();
+        let mut entries: Vec<(String, String)> = Vec::new();
+        for b in books::BOOKS.iter() {
+            let mut body = format!("<h1>{}</h1>", b.name);
+            for c in 1..=b.chapters {
+                for v in 1..=3 {
+                    body.push_str(&format!(
+                        r#"<p id="chapter{c}_verse{v}">Vers {v} von Kapitel {c} in {}.</p>"#,
+                        b.name
+                    ));
+                }
+            }
+            // Dateiname „NN_Kürzel“: strip_leading_number_group trennt die
+            // Buchnummer ab, das Kürzel selbst ist immer ein Alias.
+            let href = format!("text/{:02}_{}.xhtml", b.number, b.abbrev.to_ascii_lowercase());
+            items.push((
+                format!("chap{}", b.number),
+                href.clone(),
+                "application/xhtml+xml".into(),
+            ));
+            // Archivpfad = OPF-Verzeichnis + href (resolve_href).
+            entries.push((format!("OEBPS/{href}"), xhtml(&body)));
+        }
+        let opf = opf_xml_from_items(&items);
+        let mut all = vec![
+            ("META-INF/container.xml".to_string(), container_xml("OEBPS/content.opf")),
+            ("OEBPS/content.opf".to_string(), opf),
+        ];
+        all.extend(entries);
+        build_epub_entries(&all)
+    }
+
+    fn opf_xml_from_items(items: &[(String, String, String)]) -> String {
+        let mut manifest = String::new();
+        let mut spine = String::new();
+        for (id, href, media) in items {
+            manifest.push_str(&format!(
+                r#"<item id="{id}" href="{href}" media-type="{media}"/>"#
+            ));
+            spine.push_str(&format!(r#"<itemref idref="{id}"/>"#));
+        }
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Synthetische NWT</dc:title><dc:language>de</dc:language><dc:date>2024</dc:date></metadata><manifest>{manifest}</manifest><spine>{spine}</spine></package>"#
+        )
+    }
+
+    fn build_epub_entries(entries: &[(String, String)]) -> Vec<u8> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            let opts: FileOptions<'_, ()> = FileOptions::default();
+            for (name, content) in entries {
+                zip.start_file(name.as_str(), opts).unwrap();
+                zip.write_all(content.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    fn mem_conn() -> rusqlite::Connection {
+        let db = crate::db::Db::open_in_memory().unwrap();
+        db.0.into_inner().unwrap()
+    }
+
+    // -- Anker-Parsing ------------------------------------------------------
+
+    #[test]
+    fn anchor_parses_variants() {
+        assert_eq!(parse_chapter_verse_anchor("chapter12_verse34"), Some((12, 34)));
+        assert_eq!(parse_chapter_verse_anchor("Chapter1_Verse2"), Some((1, 2)));
+        assert_eq!(parse_chapter_verse_anchor("chapter1verse5"), Some((1, 5)));
+        assert_eq!(parse_chapter_verse_anchor("CHAPTER3_VERSE7-extra"), Some((3, 7)));
+        assert_eq!(parse_chapter_verse_anchor("keine-anker"), None);
+        assert_eq!(parse_chapter_verse_anchor("chapter0_verse1"), None);
+        assert_eq!(parse_chapter_verse_anchor("chapter5_verseno"), None);
+    }
+
+    #[test]
+    fn detect_book_from_filename_and_title() {
+        let src1 = xhtml(r#"<h1>1. Mose</h1><p id="chapter1_verse1">Text</p>"#);
+        let doc = Document::parse(&src1).unwrap();
+        assert_eq!(detect_book(&doc, "1mo001"), Some(1));
+        let src2 = xhtml(r#"<h1>Römer</h1>"#);
+        let doc2 = Document::parse(&src2).unwrap();
+        assert_eq!(detect_book(&doc2, "irgendwas"), Some(45));
+        let src3 = xhtml(r#"<p>Kein Buch</p>"#);
+        let doc3 = Document::parse(&src3).unwrap();
+        assert_eq!(detect_book(&doc3, "cover"), None);
+    }
+
+    // -- Vers-Sammlung und Bereinigung -------------------------------------
+
+    #[test]
+    fn collector_joins_paragraphs_and_skips_noise() {
+        let src = xhtml(
+            r#"
+            <div>
+              <p id="chapter1_verse1">Erster Teil
+                zweiter Absatz</p>
+              <p class="pagenum">42</p>
+              <p>42</p>
+              <sup class="footnote">Fußnotentext</sup>
+              <nav>Inhaltsverzeichnis</nav>
+              <p id="chapter1_verse2">Zweiter Vers</p>
+            </div>"#,
+        );
+        let doc = Document::parse(&src).unwrap();
+        let mut collector = VerseCollector::new();
+        collector.collect(doc.root_element());
+        let verses = collector.finish();
+        assert_eq!(verses.len(), 2);
+        assert_eq!(verses[0], (1, 1, "Erster Teil zweiter Absatz".into()));
+        assert_eq!(verses[1], (1, 2, "Zweiter Vers".into()));
+    }
+
+    #[test]
+    fn collector_ignores_anchor_without_text() {
+        // Leerer Vers-Anker (z. B. Kapiteltitel-Platzhalter) erzeugt keinen Vers.
+        let src = xhtml(r#"<h1>Kapitelüberschrift</h1><p id="chapter1_verse1"></p>"#);
+        let doc = Document::parse(&src).unwrap();
+        let mut collector = VerseCollector::new();
+        collector.collect(doc.root_element());
+        let verses = collector.finish();
+        assert!(verses.is_empty());
+    }
+
+    // -- NWT-Vorschau und -Commit ------------------------------------------
+
+    #[test]
+    fn nwt_preview_needs_66_books() {
+        // Nur ein Buch im EPUB → harte Ablehnung.
+        let bytes = build_epub(&[
+            ("META-INF/container.xml", &container_xml("content.opf")),
+            ("content.opf", &opf_xml(&[("c1", "gen.xhtml", "application/xhtml+xml")])),
+            (
+                "gen.xhtml",
+                &xhtml(
+                    r#"<h1>1. Mose</h1><p id="chapter1_verse1">a</p><p id="chapter1_verse2">b</p>"#,
+                ),
+            ),
+        ]);
+        let conn = mem_conn();
+        let err = nwt_preview_core(&conn, &bytes).unwrap_err();
+        assert!(err.to_string().contains("66 Bücher"));
+    }
+
+    #[test]
+    fn nwt_full_synthetic_passes_and_commits() {
+        let bytes = synthetic_full_nwt();
+        let mut conn = mem_conn();
+        let preview = nwt_preview_core(&conn, &bytes).unwrap();
+        assert_eq!(preview.book_count, 66);
+        assert_eq!(preview.chapter_count, 1189);
+        assert_eq!(preview.verse_count, 1189 * 3);
+        assert_eq!(preview.title.as_deref(), Some("Synthetische NWT"));
+        assert_eq!(preview.language.as_deref(), Some("de"));
+        assert_eq!(preview.year.as_deref(), Some("2024"));
+        assert!(!preview.existing_bible);
+
+        // Vorschau schreibt nichts.
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM bible_verses", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+
+        let result = nwt_commit_core(&mut conn, &preview.preview_id).unwrap();
+        assert_eq!(result.verse_count, 1189 * 3);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM bible_verses", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1189 * 3);
+
+        // Commit verbraucht die Vorschau (zweiter Versuch schlägt fehl).
+        let err = nwt_commit_core(&mut conn, &preview.preview_id).unwrap_err();
+        assert!(err.to_string().contains("abgelaufen"));
+    }
+
+    #[test]
+    fn nwt_commit_replaces_existing_verses() {
+        let mut conn = mem_conn();
+        // Alter Stand: ein Vers.
+        conn.execute(
+            "INSERT INTO bible_verses (book, chapter, verse, text, text_fold) VALUES (1, 1, 1, 'alter Text', 'alter text')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO bible_meta (key, value) VALUES ('imported_at', '2000-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        let preview = nwt_preview_core(&conn, &synthetic_full_nwt()).unwrap();
+        assert!(preview.existing_bible);
+        nwt_commit_core(&mut conn, &preview.preview_id).unwrap();
+
+        let old: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM bible_verses WHERE text = 'alter Text'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(old, 0);
+        let total: i64 = conn
+            .query_row("SELECT COUNT(*) FROM bible_verses", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 1189 * 3);
+    }
+
+    #[test]
+    fn nwt_preview_rejects_missing_book() {
+        // Ein Buch fehlt komplett (Nummer 65 wird übersprungen) → Ablehnung.
+        let mut items: Vec<(String, String, String)> = Vec::new();
+        let mut entries: Vec<(String, String)> = Vec::new();
+        for b in books::BOOKS.iter() {
+            if b.number == 65 {
+                continue;
+            }
+            let mut body = format!("<h1>{}</h1>", b.name);
+            for c in 1..=b.chapters {
+                for v in 1..=3 {
+                    body.push_str(&format!(
+                        r#"<p id="chapter{c}_verse{v}">x</p>"#
+                    ));
+                }
+            }
+            let href = format!("text/{:02}.xhtml", b.number);
+            items.push((format!("chap{}", b.number), href.clone(), "application/xhtml+xml".into()));
+            // Archivpfad = OPF-Verzeichnis + href (resolve_href).
+            entries.push((format!("OEBPS/{href}"), xhtml(&body)));
+        }
+        let opf = opf_xml_from_items(&items);
+        let mut all = vec![
+            ("META-INF/container.xml".to_string(), container_xml("OEBPS/content.opf")),
+            ("OEBPS/content.opf".to_string(), opf),
+        ];
+        all.extend(entries);
+        let bytes = build_epub_entries(&all);
+        let conn = mem_conn();
+        let err = nwt_preview_core(&conn, &bytes).unwrap_err();
+        assert!(err.to_string().contains("66 Bücher"), "Fehlertext: {err}");
+    }
+
+    // -- MWB-Parser ---------------------------------------------------------
+
+    fn mwb_epub() -> Vec<u8> {
+        let week3 = xhtml(
+            r#"<h1>Woche 3 — Gideon</h1><p>Erster Abschnitt.</p><p>Zweiter Abschnitt.</p>"#,
+        );
+        let week1 = xhtml(
+            r#"<h1>Woche 1 — Introduction</h1><p>Nur ein Absatz.</p>"#,
+        );
+        let noise = xhtml(r#"<p>Woche 99?</p><p>Das ist nur ein Hinweis ohne Wochen-Struktur.</p>"#);
+        let extracted =
+            xhtml(r#"<h1>week 3-extracted</h1><p>Ableite-Seite, muss ignoriert werden.</p>"#);
+        build_epub(&[
+            ("META-INF/container.xml", &container_xml("OEBPS/content.opf")),
+            (
+                "OEBPS/content.opf",
+                // hrefs sind relativ zum OPF-Verzeichnis OEBPS/.
+                &opf_xml(&[
+                    ("w1", "week1.xhtml", "application/xhtml+xml"),
+                    ("w3", "week3.xhtml", "application/xhtml+xml"),
+                    ("noise", "info.xhtml", "application/xhtml+xml"),
+                    ("ex", "week3-extracted.xhtml", "application/xhtml+xml"),
+                    ("img", "cover.jpg", "image/jpeg"),
+                    ("css", "style.css", "text/css"),
+                ]),
+            ),
+            ("OEBPS/week1.xhtml", &week1),
+            ("OEBPS/week3.xhtml", &week3),
+            ("OEBPS/info.xhtml", &noise),
+            ("OEBPS/week3-extracted.xhtml", &extracted),
+            ("OEBPS/cover.jpg", "nicht ein Bild, aber egal"),
+            ("OEBPS/style.css", "body { margin: 0; }"),
+        ])
+    }
+
+    #[test]
+    fn mwb_detects_weeks_and_ignores_noise() {
+        let preview = mwb_preview_core(&mwb_epub()).unwrap();
+        // week1, week3 erkannt; info.xhtml hat „Woche 99?“ im Fließtext
+        // (keine Überschrift) → keine Woche; extracted ignoriert.
+        assert_eq!(preview.week_count, 2);
+        assert_eq!(preview.weeks[0].week_id, 1);
+        assert_eq!(preview.weeks[1].week_id, 3);
+        assert!(preview.weeks[0].title.contains("Woche 1"));
+    }
+
+    #[test]
+    fn mwb_commit_creates_workbook_notes_with_editable_title() {
+        let mut conn = mem_conn();
+        let preview = mwb_preview_core(&mwb_epub()).unwrap();
+        let weeks = vec![
+            MwbWeekCommit { week_id: 1, title: "Mein Wochen-Titel".into() },
+            MwbWeekCommit { week_id: 3, title: "Gideon — Woche 3".into() },
+        ];
+        let result = mwb_commit_core(&mut conn, &preview.preview_id, &weeks).unwrap();
+        assert_eq!(result.note_count, 2);
+        let notes: Vec<(String, String, String)> = {
+            let mut stmt = conn
+                .prepare("SELECT title, category, source_kind FROM notes ORDER BY title")
+                .unwrap();
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(notes.len(), 2);
+        assert_eq!(notes[0].1, "Arbeitsheft");
+        assert_eq!(notes[0].2, "workbook");
+        // Editierbarer Titel wurde übernommen.
+        assert!(notes.iter().any(|(t, _, _)| t == "Gideon — Woche 3"));
+        assert!(notes.iter().any(|(t, _, _)| t == "Mein Wochen-Titel"));
+        // Kein leerer Titel möglich.
+        let bad = vec![MwbWeekCommit { week_id: 1, title: "   ".into() }];
+        let mut conn2 = mem_conn();
+        let preview2 = mwb_preview_core(&mwb_epub()).unwrap();
+        let err = mwb_commit_core(&mut conn2, &preview2.preview_id, &bad).unwrap_err();
+        assert!(err.to_string().contains("leer"));
+    }
+
+    #[test]
+    fn mwb_commit_without_selection_fails() {
+        let preview = mwb_preview_core(&mwb_epub()).unwrap();
+        let mut conn = mem_conn();
+        let err = mwb_commit_core(&mut conn, &preview.preview_id, &[]).unwrap_err();
+        assert!(err.to_string().contains("Keine Woche"));
+    }
+
+    #[test]
+    fn commit_rejects_wrong_staging_type() {
+        // MWB-Vorschau kann nicht als NWT committet werden.
+        let mwb = mwb_preview_core(&mwb_epub()).unwrap();
+        let mut conn = mem_conn();
+        let err = nwt_commit_core(&mut conn, &mwb.preview_id).unwrap_err();
+        assert!(err.to_string().contains("NWT"));
+    }
+
+    #[test]
+    fn missing_file_is_reported() {
+        let err = read_epub_file("/definitiv/gibt/es/nicht/epub12345.epub").unwrap_err();
+        assert!(err.to_string().contains("konnte nicht gelesen werden"));
+        let err = read_epub_file("   ").unwrap_err();
+        assert!(err.to_string().contains("Kein Dateipfad"));
+    }
+
+    #[test]
+    fn non_epub_is_reported() {
+        let err = nwt_preview_core(&mem_conn(), b"kein zip").unwrap_err();
+        assert!(err.to_string().contains("EPUB konnte nicht geöffnet werden"));
+    }
+}

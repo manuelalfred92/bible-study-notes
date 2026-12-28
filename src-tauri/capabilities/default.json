@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Standard-Berechtigung für das Hauptfenster",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:default"]
 }
