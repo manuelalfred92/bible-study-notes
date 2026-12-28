@@ -6,9 +6,10 @@
 # veröffentlicht. Danach baut tauri-action das Linux-x64-AppImage und
 # veröffentlicht die GitHub-Release mit neutralen, nicht-zugehörigkeitshin-
 # weisenden Texten. Die signierten Update-Artefakte (AppImage-Signatur und
-# latest.json) erzeugt der Build selbst, sobald die privaten Signier-
-# Schlüssel als Umgebungsvariablen gesetzt sind (includeUpdaterJson lädt
-# latest.json zusätzlich hoch).
+# latest.json) erzeugt der Build nur, wenn `bundle.createUpdaterArtifacts`
+# in tauri.conf.json gesetzt ist UND die privaten Signier-Schlüssel als
+# Umgebungsvariablen hinterlegt sind (includeUpdaterJson lädt latest.json
+# zusätzlich hoch).
 #
 # Secrets (nur hier abgelegt, niemals im Repo — siehe docs/RELEASE.md):
 #   TAURI_SIGNING_PRIVATE_KEY        Inhalt der privaten Signierdatei

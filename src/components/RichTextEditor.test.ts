@@ -171,3 +171,47 @@ describe("Tippvorschlag-Chip (7.10)", () => {
     expect(screen.queryByTestId("ref-suggestion")).toBeNull();
   });
 });
+
+describe("Cursor bleibt beim Speichern-Rückspiegel stehen (Regression)", () => {
+  /**
+   * Der Debounced-Autosave spiegelt den gerade getippten Text vom Backend
+   * zurück — inhaltlich identisch, aber mit anderer JSON-Schlüsselreihenfolge.
+   * Frühere Fassungen haben den Editor-Zustand dadurch neu aufgebaut und den
+   * Cursor mitten im Tippen an den Dokumentanfang gesprungen. `applyValue`
+   * vergleicht deshalb inhaltlich (kanonische Editor-Form), nicht die rohe
+   * JSON-Reihenfolge, und baut den Zustand bei Gleichheit NICHT neu auf.
+   */
+  it("selbst gleicher Inhalt mit anderer Schlüsselreihenfolge setzt den Cursor nicht zurück", async () => {
+    const { rerender } = render(RichTextEditor, {
+      props: { value: docWithText("Hallo Welt") },
+    });
+    await waitMounted();
+    const editor = screen.getByTestId("rich-editor");
+    // Editor fokussieren und Cursor ans Textende legen (wie beim Tippen).
+    editor.focus();
+    const textNode = editor.querySelector("p")?.firstChild;
+    expect(textNode, "Absetz mit Textknoten").toBeTruthy();
+    const range = document.createRange();
+    range.setStart(textNode!, "Hallo Welt".length);
+    range.setEnd(textNode!, "Hallo Welt".length);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    // An ProseMirror melden, damit die Auswahl in den Zustand wandert.
+    document.dispatchEvent(new Event("selectionchange"));
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Rückspiegelung: gleicher Inhalt, andere Schlüsselreihenfolge.
+    const reordered: DocJSON = {
+      content: [{ content: [{ text: "Hallo Welt", type: "text" }], type: "paragraph" }],
+      type: "doc",
+    };
+    await rerender({ value: reordered });
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Cursor steht weiter am Textende, nicht am Dokumentanfang.
+    const after = window.getSelection();
+    expect(after?.anchorNode).toBe(textNode);
+    expect(after?.anchorOffset).toBe("Hallo Welt".length);
+  });
+});

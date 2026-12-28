@@ -697,7 +697,8 @@ struct NwtStaged {
 struct StagedWeek {
     week_id: usize,
     title: String,
-    body: String,
+    /// ProseMirror-Dokument-JSON (Formatierung erhalten).
+    body_json: serde_json::Value,
 }
 
 enum Staged {
@@ -995,59 +996,391 @@ fn heading_title(doc: &Document) -> Option<String> {
     None
 }
 
-/// Haupttext eines Dokuments: Block-Absätze, Absatzgrenzen als Zeilenumbrüche,
-/// Navigation/Kopf/Fuß/Aside und Marker-Elemente entfallen.
-fn document_body_text(doc: &Document) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    collect_body_lines(doc.root_element(), &mut lines);
-    // Leerzeilen zusammenfassen; führende/abschließende entfernen.
-    let mut out: Vec<String> = Vec::new();
-    for line in lines {
-        if line.trim().is_empty() {
-            if !out.is_empty() && !out.last().unwrap().trim().is_empty() {
-                out.push(String::new());
-            }
-        } else {
-            out.push(line);
-        }
-    }
-    while out.last().is_some_and(|l| l.trim().is_empty()) {
-        out.pop();
-    }
-    out.join("\n")
+// ---------------------------------------------------------------------------
+// MWB-Rich-Text-Import: XHTML → ProseMirror-Dokument-JSON (Formatierung
+// bleibt erhalten: Überschriften, Absätze, Listen, stark/kursiv/unterstrichen)
+// ---------------------------------------------------------------------------
+
+/// Ein Stück Inline-Text mit seinen Marks (strong/em/underline).
+struct InlineRun {
+    text: String,
+    marks: Vec<serde_json::Value>,
 }
 
-fn collect_body_lines(node: roxmltree::Node, out: &mut Vec<String>) {
+/// Überspring-Entscheidung für den MWB-Rich-Text-Import: wie `is_skipped`,
+/// aber `noteref`-Anker (Bibelstellen wie „Hes 35:12, 13“) bleiben als
+/// Klartext erhalten — die Referenz-Engine im Editor erkennt sie und
+/// macht sie anklickbar. Zusätzlich fallen Bild-Platzhalter (`figure`),
+/// Antwort-Felder (`gen-field`, `label`/`textarea`), Kopf/Fuß/Aside und
+/// Formular-/Medien-Elemente weg.
+fn is_skipped_mwb(node: roxmltree::Node) -> bool {
+    if !node.is_element() {
+        return false;
+    }
+    let name = node.tag_name().name();
+    if SKIP_TAGS.contains(&name) {
+        return true;
+    }
+    if matches!(
+        name,
+        "header" | "footer" | "aside" | "figure" | "label" | "textarea" | "input" | "select"
+            | "button" | "form" | "video" | "iframe"
+    ) {
+        return true;
+    }
+    if let Some(t) = node.attribute("epub:type") {
+        if matches!(t, "footnote" | "reftext" | "pagination") {
+            return true;
+        }
+    }
+    for attr in ["class", "id", "role"] {
+        if let Some(v) = node.attribute(attr) {
+            for token in v.split_whitespace() {
+                let t = token.to_ascii_lowercase();
+                if t == "gen-field"
+                    || t.contains("footnote")
+                    || t.contains("fussnote")
+                    || t.contains("pagenum")
+                    || t == "page-number"
+                    || t.contains("pagebreak")
+                    || t == "nav"
+                    || t == "navigation"
+                    || t == "toc"
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whitespace-Läufe auf ein einzelnes Leerzeichen zusammenfassen. Führende
+/// Whitespace entfällt (Blockränder glättet `merge_inline_runs` anyway);
+/// abschließende und innere Whitespace bleibt als ein Leerzeichen erhalten,
+/// damit Ränder zwischen unterschiedlichen Marks nicht verschmelzen.
+fn collapse_ws(raw: &str) -> String {
+    let mut out = String::new();
+    let mut pending_ws = false;
+    for c in raw.chars() {
+        if c.is_whitespace() {
+            pending_ws = true;
+        } else {
+            if pending_ws && !out.is_empty() {
+                out.push(' ');
+            }
+            out.push(c);
+            pending_ws = false;
+        }
+    }
+    if pending_ws && !out.is_empty() {
+        out.push(' ');
+    }
+    out
+}
+
+/// Inline-Inhalt eines Elements sammeln (Text mit Marks), Whitespace
+/// zusammenfassen. Whitespace zwischen zwei Runs bleibt als Leerzeichen
+/// erhalten; Blockränder glättet `merge_inline_runs`.
+fn collect_inline(
+    node: roxmltree::Node,
+    marks: &mut Vec<serde_json::Value>,
+    out: &mut Vec<InlineRun>,
+) {
     if node.is_text() {
         if let Some(raw) = node.text() {
-            let t = raw.trim();
-            if !t.is_empty() {
-                out.push(t.to_string());
+            let collapsed = collapse_ws(raw);
+            if !collapsed.is_empty() {
+                out.push(InlineRun {
+                    text: collapsed,
+                    marks: marks.clone(),
+                });
+            } else if !out.is_empty() {
+                // Whitespace-Zwischenraum (z. B. zwischen zwei Marks) als
+                // Leerzeichen-Run erhalten.
+                out.push(InlineRun {
+                    text: " ".to_string(),
+                    marks: marks.clone(),
+                });
             }
         }
         return;
     }
-    if !node.is_element() || is_skipped(node) {
+    if !node.is_element() || is_skipped_mwb(node) {
         return;
     }
-    let name = node.tag_name().name();
-    if matches!(name, "header" | "footer" | "aside") {
-        return;
-    }
-    if BLOCK_TAGS.contains(&name) {
-        let mut sub: Vec<String> = Vec::new();
+    let mark = match node.tag_name().name() {
+        "strong" | "b" => Some(serde_json::json!({ "type": "strong" })),
+        "em" | "i" => Some(serde_json::json!({ "type": "em" })),
+        "u" => Some(serde_json::json!({ "type": "underline" })),
+        _ => None,
+    };
+    if let Some(m) = mark {
+        marks.push(m);
         for child in node.children() {
-            collect_body_lines(child, &mut sub);
+            collect_inline(child, marks, out);
         }
-        let joined = sub.join(" ").trim().to_string();
-        if !joined.is_empty() {
-            out.push(joined);
+        marks.pop();
+    } else {
+        for child in node.children() {
+            collect_inline(child, marks, out);
         }
-        return;
     }
+}
+
+/// Benachbarte Runs mit gleichen Marks mergen; Ränder glätten; leere Runts
+/// verwerfen.
+fn merge_inline_runs(runs: Vec<InlineRun>) -> Vec<InlineRun> {
+    let mut out: Vec<InlineRun> = Vec::new();
+    for run in runs {
+        match out.last_mut() {
+            Some(last) if last.marks == run.marks => last.text.push_str(&run.text),
+            _ => out.push(run),
+        }
+    }
+    if let Some(first) = out.first_mut() {
+        first.text = first.text.trim_start().to_string();
+    }
+    if let Some(last) = out.last_mut() {
+        last.text = last.text.trim_end().to_string();
+    }
+    out.retain(|r| !r.text.is_empty());
+    out
+}
+
+fn inline_runs_to_json(runs: Vec<InlineRun>) -> Vec<serde_json::Value> {
+    runs.into_iter()
+        .map(|r| {
+            let mut node = serde_json::json!({ "type": "text", "text": r.text });
+            if !r.marks.is_empty() {
+                node["marks"] = serde_json::Value::Array(r.marks);
+            }
+            node
+        })
+        .collect()
+}
+
+fn paragraph_node(runs: Vec<InlineRun>) -> serde_json::Value {
+    let content = inline_runs_to_json(runs);
+    if content.is_empty() {
+        serde_json::json!({ "type": "paragraph" })
+    } else {
+        serde_json::json!({ "type": "paragraph", "content": content })
+    }
+}
+
+fn heading_node(level: u16, runs: Vec<InlineRun>) -> serde_json::Value {
+    serde_json::json!({
+        "type": "heading",
+        "attrs": { "level": level },
+        "content": inline_runs_to_json(runs),
+    })
+}
+
+/// Heading-Level aus dem Tag-Namen (0 = kein Heading).
+fn heading_level(name: &str) -> u16 {
+    match name {
+        "h1" => 1,
+        "h2" => 2,
+        "h3" => 3,
+        "h4" => 4,
+        "h5" => 5,
+        "h6" => 6,
+        _ => 0,
+    }
+}
+
+/// Text, der direkt in einem Block steht (ohne `<p>`), wird als eigener
+/// Absatz nachgeführt.
+fn flush_loose_paragraph(loose: &mut Vec<InlineRun>, out: &mut Vec<serde_json::Value>) {
+    let runs = merge_inline_runs(std::mem::take(loose));
+    if !runs.is_empty() {
+        out.push(paragraph_node(runs));
+    }
+}
+
+/// Block-Knoten aus den Kindern von `node` sammeln; transparente Container
+/// (`div`, `section`, `article`, …) werden durchgereicht.
+fn collect_body_blocks(node: roxmltree::Node, out: &mut Vec<serde_json::Value>) {
+    let mut loose: Vec<InlineRun> = Vec::new();
+    let mut loose_marks = Vec::new();
     for child in node.children() {
-        collect_body_lines(child, out);
+        if child.is_text() {
+            collect_inline(child, &mut loose_marks, &mut loose);
+            continue;
+        }
+        if !child.is_element() || is_skipped_mwb(child) {
+            continue;
+        }
+        let name = child.tag_name().name();
+        let level = heading_level(name);
+        if level > 0 {
+            flush_loose_paragraph(&mut loose, out);
+            let mut runs = Vec::new();
+            let mut marks = Vec::new();
+            collect_inline(child, &mut marks, &mut runs);
+            out.push(heading_node(level, merge_inline_runs(runs)));
+            continue;
+        }
+        match name {
+            "p" => {
+                flush_loose_paragraph(&mut loose, out);
+                let mut runs = Vec::new();
+                let mut marks = Vec::new();
+                collect_inline(child, &mut marks, &mut runs);
+                out.push(paragraph_node(merge_inline_runs(runs)));
+            }
+            "hr" => {
+                flush_loose_paragraph(&mut loose, out);
+                out.push(serde_json::json!({ "type": "horizontal_rule" }));
+            }
+            "blockquote" => {
+                flush_loose_paragraph(&mut loose, out);
+                let mut blocks = Vec::new();
+                collect_body_blocks(child, &mut blocks);
+                if !blocks.is_empty() {
+                    out.push(serde_json::json!({ "type": "blockquote", "content": blocks }));
+                }
+            }
+            "ul" | "ol" => {
+                flush_loose_paragraph(&mut loose, out);
+                if let Some(list) = list_node(child) {
+                    out.push(list);
+                }
+            }
+            "li" => {
+                // Fehlerhaft (Listeneintrag ohne Liste): als Absatz behandeln.
+                flush_loose_paragraph(&mut loose, out);
+                let mut runs = Vec::new();
+                let mut marks = Vec::new();
+                collect_inline(child, &mut marks, &mut runs);
+                out.push(paragraph_node(merge_inline_runs(runs)));
+            }
+            _ => {
+                // Transparenter Container: Kinder durchsuchen.
+                collect_body_blocks(child, out);
+            }
+        }
     }
+    flush_loose_paragraph(&mut loose, out);
+}
+
+/// `ul`/`ol` → Listen-Knoten; Listeneinträge mit Absatz-Inhalten
+/// (verschachtelte Listen werden zu weiteren Blöcken im Item).
+fn list_node(list: roxmltree::Node) -> Option<serde_json::Value> {
+    let list_type = if list.tag_name().name() == "ul" {
+        "bullet_list"
+    } else {
+        "ordered_list"
+    };
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    for child in list.children() {
+        if !child.is_element()
+            || child.tag_name().name() != "li"
+            || is_skipped_mwb(child)
+        {
+            continue;
+        }
+        let mut blocks: Vec<serde_json::Value> = Vec::new();
+        collect_li_blocks(child, &mut blocks);
+        if blocks.is_empty() {
+            blocks.push(serde_json::json!({ "type": "paragraph" }));
+        }
+        items.push(serde_json::json!({ "type": "list_item", "content": blocks }));
+    }
+    if items.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({ "type": list_type, "content": items }))
+}
+
+/// Block-Knoten innerhalb eines Listeneintrags: direkte Absätze und
+/// verschachtelte Listen; Inline-Inhalt außerhalb eines `<p>` wird zu einem
+/// Absatz. Wrapper ohne Block-Inhalte (span, strong, a …) bleiben inline.
+fn collect_li_blocks(li: roxmltree::Node, out: &mut Vec<serde_json::Value>) {
+    let mut loose: Vec<InlineRun> = Vec::new();
+    let mut loose_marks = Vec::new();
+    for child in li.children() {
+        if child.is_text() {
+            collect_inline(child, &mut loose_marks, &mut loose);
+            continue;
+        }
+        if !child.is_element() || is_skipped_mwb(child) {
+            continue;
+        }
+        let name = child.tag_name().name();
+        let level = heading_level(name);
+        if level > 0 {
+            flush_loose_paragraph(&mut loose, out);
+            let mut runs = Vec::new();
+            let mut marks = Vec::new();
+            collect_inline(child, &mut marks, &mut runs);
+            out.push(heading_node(level, merge_inline_runs(runs)));
+            continue;
+        }
+        match name {
+            "p" => {
+                flush_loose_paragraph(&mut loose, out);
+                let mut runs = Vec::new();
+                let mut marks = Vec::new();
+                collect_inline(child, &mut marks, &mut runs);
+                out.push(paragraph_node(merge_inline_runs(runs)));
+            }
+            "ul" | "ol" => {
+                flush_loose_paragraph(&mut loose, out);
+                if let Some(nested) = list_node(child) {
+                    out.push(nested);
+                }
+            }
+            "hr" => {
+                flush_loose_paragraph(&mut loose, out);
+                out.push(serde_json::json!({ "type": "horizontal_rule" }));
+            }
+            "blockquote" => {
+                flush_loose_paragraph(&mut loose, out);
+                let mut blocks = Vec::new();
+                collect_body_blocks(child, &mut blocks);
+                if !blocks.is_empty() {
+                    out.push(serde_json::json!({ "type": "blockquote", "content": blocks }));
+                }
+            }
+            _ => {
+                if contains_block_element(child) {
+                    flush_loose_paragraph(&mut loose, out);
+                    collect_body_blocks(child, out);
+                } else {
+                    collect_inline(child, &mut loose_marks, &mut loose);
+                }
+            }
+        }
+    }
+    flush_loose_paragraph(&mut loose, out);
+}
+
+/// Wahr, wenn unter `node` (ohne ihn selbst) ein Block-Element steckt.
+fn contains_block_element(node: roxmltree::Node) -> bool {
+    node.descendants().any(|d| {
+        d.is_element()
+            && !is_skipped_mwb(d)
+            && matches!(
+                d.tag_name().name(),
+                "p" | "div" | "ul" | "ol" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                    | "blockquote" | "hr" | "section" | "article"
+            )
+    })
+}
+
+/// MWB-Dokument → ProseMirror-Dokument-JSON: Überschriften, Absätze, Listen
+/// und Zitate mit stark/kursiv/unterstrichen-Marks. Bild-Platzhalter,
+/// Antwort-Felder und Fußnoten entfallen; Bibelstellen (`noteref`) bleiben
+/// als Klartext stehen, damit der Editor sie highlighten kann.
+fn document_body_json(doc: &Document) -> serde_json::Value {
+    let mut blocks: Vec<serde_json::Value> = Vec::new();
+    collect_body_blocks(doc.root_element(), &mut blocks);
+    if blocks.is_empty() {
+        blocks.push(serde_json::json!({ "type": "paragraph" }));
+    }
+    serde_json::json!({ "type": "doc", "content": blocks })
 }
 
 /// Erkennt die Wochen-Abschnitte eines Arbeitsheft-EPUBs. Bilder, CSS und
@@ -1086,11 +1419,11 @@ fn parse_mwb(structure: &EpubStructure) -> Result<Vec<StagedWeek>, AppError> {
                 (date_range_seq, title)
             }
         };
-        let body = document_body_text(&doc);
+        let body_json = document_body_json(&doc);
         weeks.push(StagedWeek {
             week_id,
             title,
-            body,
+            body_json,
         });
     }
     if weeks.is_empty() {
@@ -1149,25 +1482,6 @@ pub struct MwbCommitResult {
     pub note_count: usize,
 }
 
-/// Klartext → ProseMirror-Doc-JSON (eine Zeile = ein Absatz, wie
-/// `docJSONFromText` im Frontend).
-fn body_json_from_text(text: &str) -> serde_json::Value {
-    let paragraphs: Vec<serde_json::Value> = text
-        .split('\n')
-        .map(|line| {
-            if line.trim().is_empty() {
-                serde_json::json!({ "type": "paragraph" })
-            } else {
-                serde_json::json!({
-                    "type": "paragraph",
-                    "content": [{ "type": "text", "text": line }]
-                })
-            }
-        })
-        .collect();
-    serde_json::json!({ "type": "doc", "content": paragraphs })
-}
-
 /// Kern des MWB-Commits: eine Notiz je ausgewählter Woche, in EINER
 /// Transaktion (Rollback bei Fehlern).
 pub(crate) fn mwb_commit_core(
@@ -1200,7 +1514,7 @@ pub(crate) fn mwb_commit_core(
         }
         let input = NoteCreateInput {
             title: title.to_string(),
-            body_json: body_json_from_text(&w.body),
+            body_json: w.body_json.clone(),
             category: Category::Arbeitsheft,
             source_kind: Some("workbook".to_string()),
         };
@@ -1662,6 +1976,126 @@ mod tests {
         assert!(!is_date_range_week("Programm für eine Sonderveranstaltung 2027"));
         assert!(!is_date_range_week("Woche 3 — Gideon"));
         assert!(!is_date_range_week("Test"));
+    }
+
+    /// Synthetische Woche mit Rich-Formatierung: Überschriften, fett/kursiv/
+    /// unterstrichen, Listen (inkl. verschachtelt), Bibelstelle als
+    /// `noteref`-Anker, Antwort-Feld, Bild und Fußnote. Nur generische
+    /// Daten — keine Publikationsinhalte.
+    fn mwb_rich_week_xhtml() -> String {
+        // Eigenes Wrapper-Element: deklariert das `epub`-Namespace (wie echte
+        // Arbeitshefte), damit `epub:type`-Attribute gültiges XHTML sind.
+        format!(
+            r##"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Woche 4</title></head><body>{body}</body></html>"##,
+            body = r##"<h1>Woche 4 — Test</h1>
+<h2>Erster Abschnitt</h2>
+<p>Ein <strong>fetter</strong> und ein <em>kursiver</em> Text mit
+<u>Unterstrichenem</u>.</p>
+<p>Bibelstelle: <a epub:type="noteref" href="#citation1">Hes 35:12, 13</a> zum Nachlesen.</p>
+<ul class="du-listStyleType--none">
+  <li><p>Erster Punkt</p></li>
+  <li><p>Zweiter Punkt mit <strong>Markierung</strong></p>
+    <ul><li><p>verschachtelt</p></li></ul>
+  </li>
+</ul>
+<ol><li><p>Nummer eins</p></li></ol>
+<blockquote><p>Zitattext</p></blockquote>
+<div class="gen-field"><div class="label">Deine Antwort</div><div class="textarea">Antwortfreifeld, darf nicht importiert werden.</div></div>
+<figure><img src="bild.jpg"/><figcaption>Bildunterschrift</figcaption></figure>
+<aside epub:type="footnote">Fußnote mit Quellenangabe, entfällt.</aside>"##
+        )
+    }
+
+    fn mwb_rich_epub() -> Vec<u8> {
+        let week4 = mwb_rich_week_xhtml();
+        build_epub(&[
+            ("META-INF/container.xml", &container_xml("OEBPS/content.opf")),
+            (
+                "OEBPS/content.opf",
+                &opf_xml(&[("w4", "week4.xhtml", "application/xhtml+xml")]),
+            ),
+            ("OEBPS/week4.xhtml", &week4),
+        ])
+    }
+
+    #[test]
+    fn mwb_preserves_rich_formatting() {
+        let structure = epub_structure(&mwb_rich_epub()).unwrap();
+        let weeks = parse_mwb(&structure).unwrap();
+        assert_eq!(weeks.len(), 1);
+        let body = &weeks[0].body_json;
+        assert_eq!(body["type"], "doc");
+        let blocks = body["content"].as_array().unwrap();
+
+        // h1/h2 → heading-Knoten mit level.
+        assert_eq!(blocks[0]["type"], "heading");
+        assert_eq!(blocks[0]["attrs"]["level"], 1);
+        assert_eq!(blocks[1]["type"], "heading");
+        assert_eq!(blocks[1]["attrs"]["level"], 2);
+
+        // Absatz mit strong/em/underline-Marks; Whitespace zwischen den
+        // Runs bleibt erhalten (Ränder werden am Blockrand geglättet).
+        let para = &blocks[2];
+        assert_eq!(para["type"], "paragraph");
+        let runs = para["content"].as_array().unwrap();
+        assert_eq!(runs[0]["text"].as_str().unwrap().trim(), "Ein");
+        assert!(runs[0].get("marks").is_none());
+        assert_eq!(runs[1]["text"], "fetter");
+        assert_eq!(runs[1]["marks"][0]["type"], "strong");
+        assert!(runs.iter().any(|r| r["marks"][0]["type"] == "em"));
+        assert!(runs.iter().any(|r| r["marks"][0]["type"] == "underline"));
+        // Der Zeilenumbruch zwischen „mit" und „Unterstrichenem" wurde zu
+        // einem Leerzeichen.
+        assert!(runs[4]["text"].as_str().unwrap().contains("mit"));
+
+        // Bibelstelle (noteref-Anker) bleibt als Klartext erhalten.
+        let flat = serde_json::to_string(body).unwrap();
+        assert!(flat.contains("Hes 35:12, 13"));
+
+        // Aufzählungsliste mit verschachtelter Liste im zweiten Item.
+        let list_idx = blocks
+            .iter()
+            .position(|b| b["type"] == "bullet_list")
+            .unwrap();
+        let item = &blocks[list_idx]["content"][1];
+        assert_eq!(item["type"], "list_item");
+        assert_eq!(item["content"][0]["type"], "paragraph");
+        assert_eq!(item["content"][1]["type"], "bullet_list");
+        // Nummerierte Liste und Zitat sind enthalten.
+        assert!(blocks.iter().any(|b| b["type"] == "ordered_list"));
+        assert!(blocks.iter().any(|b| b["type"] == "blockquote"));
+
+        // Antwort-Feld, Bild/Fußzeile und Fußnote entfallen.
+        assert!(!flat.contains("Deine Antwort"));
+        assert!(!flat.contains("Antwortfreifeld"));
+        assert!(!flat.contains("Bildunterschrift"));
+        assert!(!flat.contains("Fußnote mit Quellenangabe"));
+        assert!(!flat.contains("bild.jpg"));
+    }
+
+    #[test]
+    fn mwb_rich_body_is_searchable() {
+        // Der Suchindex (extract_body_text) erfasst den Rich-Text: Marks
+        // und Listeninhalte fließen durch, Antwort-Felder nicht.
+        let mut conn = mem_conn();
+        let preview = mwb_preview_core(&mwb_rich_epub()).unwrap();
+        let weeks = vec![MwbWeekCommit {
+            week_id: 4,
+            title: "Woche 4 — Test".into(),
+        }];
+        mwb_commit_core(&mut conn, &preview.preview_id, &weeks).unwrap();
+        let body_text: String = conn
+            .prepare("SELECT body_text FROM notes")
+            .unwrap()
+            .query_row([], |r| r.get(0))
+            .unwrap();
+        assert!(body_text.contains("fetter"));
+        assert!(body_text.contains("Hes 35:12, 13"));
+        assert!(body_text.contains("Erster Punkt"));
+        assert!(body_text.contains("verschachtelt"));
+        assert!(!body_text.contains("Deine Antwort"));
+        assert!(!body_text.contains("Fußnote mit Quellenangabe"));
     }
 
     #[test]

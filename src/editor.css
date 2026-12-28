@@ -136,6 +136,28 @@
   content: none;
 }
 
+/* --- Bibelstellen-Hervorhebung (Task 7.6) ---------------------------------
+   Erkannte Bibelstellen im Fließtext (refPlugin-Decoration) sehen aus wie
+   Hyperlinks: Akzentfarbe, Unterstreichung, Zeiger-Cursor. Klick öffnet die
+   Bibelstellen-Suche (Handler in RichTextEditor.svelte). */
+.ProseMirror .bible-ref {
+  color: var(--accent-dark);
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+  border-radius: 3px;
+  transition: background-color 0.12s ease;
+}
+.ProseMirror .bible-ref:hover {
+  background: var(--accent-soft);
+}
+/* Aktive Trefferanzeige (Suche im Editor) etwas kräftiger. */
+.ProseMirror .bible-ref-active {
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent-soft-2);
+}
+
 /* --- Formatierungs-Werkzeugleiste (Task 6.1) ------------------------------
    Desktop/Medium (Mockup common.css `.toolbar`): eigenständige, abgerundete
    Leiste über dem Text. Phone (Mockup `.phone-toolbar`): volle Leiste unten

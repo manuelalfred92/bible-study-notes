@@ -314,12 +314,19 @@
     } catch {
       doc = noteSchema.nodeFromJSON(emptyDocJSON());
     }
+    // Inhaltlicher Vergleich über die kanonische Editor-Form, nicht über die
+    // rohe JSON-Reihenfolge: derselbe Inhalt mit anderen Schlüsselreihen-
+    // folge (z. B. Rückspiegelung nach dem Speichern) darf den Zustand
+    // NICHT neu bauen — ein neuer EditorState würde den Cursor mitten im
+    // Tippen an den Dokumentanfang springen lassen.
+    const canonical = JSON.stringify(doc.toJSON());
+    if (canonical === JSON.stringify(view.state.doc.toJSON())) return;
     view.updateState(
       EditorState.create({ doc, schema: noteSchema, plugins: editorPlugins }),
     );
     // Kanonisch: die vom Editor selbst serialisierte Form — so erkennt die
     // Dedup in emitChange spätere Meta-Trs als „unverändert".
-    lastEmitted = JSON.stringify(doc.toJSON());
+    lastEmitted = canonical;
     closePicker();
     suggestion = null;
     refreshActive();
