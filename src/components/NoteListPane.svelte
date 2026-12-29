@@ -409,7 +409,7 @@
           </button>
           <button
             type="button"
-            class={["note-more", platform() === "android" && "touch-always"]}
+            class={["note-more", platform() !== "desktop" && "touch-always"]}
             aria-label={`Aktionen für Notiz „${note.title}“`}
             data-testid={`note-more-${note.id}`}
             onclick={(e) => {

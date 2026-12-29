@@ -16,9 +16,9 @@ import { platform } from "./platform.svelte";
 
 export async function openImportLink(url: string): Promise<void> {
   try {
-    // Das zweite Argument darf nur unter Android gesetzt werden: auf dem
+    // Das zweite Argument darf nur auf Mobilgeräten gesetzt werden: auf dem
     // Desktop interpretiert plugin-opener jeden Wert als Programmname.
-    if (platform() === "android") {
+    if (platform() !== "desktop") {
       await openUrl(url, "inAppBrowser");
     } else {
       await openUrl(url);

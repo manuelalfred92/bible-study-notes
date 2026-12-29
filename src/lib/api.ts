@@ -163,7 +163,7 @@ export function settingsSet(
 }
 
 /** Plattform-Kennung aus dem Rust-Kern (add-android-build Task 2.2). */
-export type PlatformKind = "desktop" | "android";
+export type PlatformKind = "desktop" | "android" | "ios";
 
 export function platformKind(): Promise<PlatformKind> {
   return invoke("platform_kind");

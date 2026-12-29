@@ -32,15 +32,15 @@ export function layoutForWidth(width: number): Layout {
 // --- Mobile-Signal (D1) -----------------------------------------------------
 
 /**
- * `true` nur, wenn der Rust-Kern einen Android-Build meldet. Reaktiv über
+ * `true` nur, wenn der Rust-Kern einen Android- oder iOS-Build meldet. Reaktiv über
  * `platform()`; ein schmales Desktop-Fenster bleibt `false` — die
  * Mobil-Verzweigung hängt an der Plattform, nicht an der Breite.
  */
 export function isMobile(): boolean {
-  return platform() === "android";
+  return platform() !== "desktop";
 }
 
-/** Kürzere Displaykante, unter der ein Android-Gerät als Handy gilt (sw600dp). */
+/** Kürzere Displaykante, unter der ein Mobilgerät als Handy gilt (sw600dp). */
 const PHONE_SCREEN_MAX = 600;
 
 /**
@@ -54,7 +54,7 @@ function readPhoneScreen(): boolean {
 
 let phoneScreen = $state<boolean>(readPhoneScreen());
 
-/** `true` auf Android-Handys in beiden Ausrichtungen, nicht auf Tablets. */
+/** `true` auf Handys (Android, iPhone) in beiden Ausrichtungen, nicht auf Tablets. */
 export function isPhone(): boolean {
   return isMobile() && phoneScreen;
 }

@@ -1200,6 +1200,7 @@ pub async fn note_export(
         let note = load_note(&conn, &note_id)?;
         render_note(&note, format)?
     };
+    let path = crate::uri_bridge::strip_file_url(path);
     if crate::uri_bridge::is_content_uri(&path) {
         let tmp = crate::uri_bridge::cache_temp_path(&app, format.extension())?;
         std::fs::write(&tmp, &bytes).map_err(AppError::Io)?;

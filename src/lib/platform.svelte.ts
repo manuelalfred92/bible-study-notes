@@ -26,7 +26,7 @@ export function platform(): PlatformKind {
 export async function initPlatform(): Promise<void> {
   try {
     const next = await fetchPlatformKind();
-    kind = next === "android" ? "android" : "desktop";
+    kind = next === "android" || next === "ios" ? next : "desktop";
   } catch {
     kind = "desktop";
   }

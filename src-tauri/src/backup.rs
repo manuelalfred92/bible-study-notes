@@ -295,6 +295,7 @@ pub async fn backup_export(
     // den app-eigenen Cache schreiben, dann über die URI-Brücke auf das Ziel
     // übertragen; die Temp-Datei wird in jedem Fall entfernt. Desktop
     // schreibt direkt an den gewählten Pfad.
+    let path = crate::uri_bridge::strip_file_url(path);
     if crate::uri_bridge::is_content_uri(&path) {
         let tmp = crate::uri_bridge::cache_temp_path(&app, "bnotes")?;
         let result = backup_export_core(&conn, &tmp).and_then(|note_count| {

@@ -24,7 +24,7 @@ export type GroupId =
  * Update-Bereich existiert nur unter Desktop, weil updater/process-Plugin
  * dort nicht registriert sind. Spiegel der Rust-Kennung `platform_kind`.
  */
-export type SettingsPlatform = "desktop" | "android";
+export type SettingsPlatform = "desktop" | "android" | "ios";
 
 /** Abschnitts-Gruppierung der Seitennavigation (Mockup side-labels). */
 export type GroupSection = "Darstellung" | "Inhalte" | "App";

@@ -32,6 +32,11 @@ export function isEditing(): boolean {
  * Systemleisten und unter jeder Tastatur.
  */
 export function isKeyboardOpen(): boolean {
+  if (platform() === "ios") {
+    // iOS legt die Tastatur über die WebView; nur der sichtbare Ausschnitt schrumpft.
+    const visible = window.visualViewport?.height ?? window.innerHeight;
+    return visible < window.innerHeight - 120;
+  }
   return window.innerHeight < window.screen.height - 120;
 }
 

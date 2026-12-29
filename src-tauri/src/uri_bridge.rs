@@ -50,6 +50,17 @@ pub fn is_content_uri(s: &str) -> bool {
     s.starts_with("content://")
 }
 
+/// Wandelt eine `file://`-URL (iOS-Dateiauswahl) in einen Dateipfad um;
+/// alles andere bleibt unverändert.
+pub fn strip_file_url(s: String) -> String {
+    match s.strip_prefix("file://") {
+        Some(rest) => percent_encoding::percent_decode_str(rest)
+            .decode_utf8_lossy()
+            .into_owned(),
+        None => s,
+    }
+}
+
 /// Löst ein Picker-Ergebnis in einen lesbaren Dateipfad auf.
 ///
 /// Android: `content://`-URIs werden zuerst über die Brücke in den
@@ -60,7 +71,7 @@ pub fn resolve_input_path<R: tauri::Runtime>(
     picked: &str,
 ) -> Result<PathBuf, AppError> {
     if !is_content_uri(picked) {
-        return Ok(PathBuf::from(picked));
+        return Ok(PathBuf::from(strip_file_url(picked.to_string())));
     }
     #[cfg(target_os = "android")]
     {
@@ -227,6 +238,14 @@ mod tests {
             err.to_string().contains("konnte nicht gelesen werden"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn wandelt_file_urls_in_pfade() {
+        let pfad = |s: &str| strip_file_url(s.to_string());
+        assert_eq!(pfad("file:///tmp/Inbox/nwt%20D%C3%BC.epub"), "/tmp/Inbox/nwt Dü.epub");
+        assert_eq!(pfad("/tmp/100%25.epub"), "/tmp/100%25.epub");
+        assert_eq!(pfad("content://media/1"), "content://media/1");
     }
 
     #[test]

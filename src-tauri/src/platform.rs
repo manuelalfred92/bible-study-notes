@@ -7,10 +7,12 @@
 
 #[cfg(target_os = "android")]
 const KIND: &str = "android";
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "ios")]
+const KIND: &str = "ios";
+#[cfg(desktop)]
 const KIND: &str = "desktop";
 
-/// Liefert die Plattform-Kennung (`"desktop"` oder `"android"`).
+/// Liefert die Plattform-Kennung (`"desktop"`, `"android"` oder `"ios"`).
 #[tauri::command]
 pub fn platform_kind() -> &'static str {
     KIND

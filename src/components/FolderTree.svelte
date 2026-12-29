@@ -175,7 +175,7 @@
         </button>
         <button
           type="button"
-          class={["tree-more", platform() === "android" && "touch-always"]}
+          class={["tree-more", platform() !== "desktop" && "touch-always"]}
           aria-label={`Aktionen für Ordner „${folder.name}“`}
           data-testid={`folder-more-${folder.id}`}
           onclick={(e) => {

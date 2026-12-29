@@ -31,13 +31,17 @@ describe("platform.svelte", () => {
     expect(platform()).toBe("android");
   });
 
+  it("übernimmt ios aus dem Rust-Kern", async () => {
+    mocks.platformKind.mockResolvedValue("ios");
+    await initPlatform();
+    expect(platform()).toBe("ios");
+  });
+
   it("bildet „desktop“ und jeden unbekannten Wert auf „desktop“ ab", async () => {
     mocks.platformKind.mockResolvedValue("desktop");
     await initPlatform();
     expect(platform()).toBe("desktop");
-    // Spätere Plattformen (z. B. „ios") sind noch nicht implementiert und
-    // fallen bewusst auf den Desktop-Zweig zurück.
-    mocks.platformKind.mockResolvedValue("ios" as never);
+    mocks.platformKind.mockResolvedValue("toaster" as never);
     await initPlatform();
     expect(platform()).toBe("desktop");
   });
