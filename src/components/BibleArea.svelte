@@ -931,18 +931,26 @@
     opacity: 0.4;
     cursor: default;
   }
+  /* Kapitel-Raster kompakt (mobile-layout 5.1, Issue #27): feste 40-px-Spalten
+     statt dehnbare `minmax(48px, 1fr)` — die Buttons bleiben quadratisch und
+     werden auf breiten Screens nicht waagerecht gestreckt; `justify-content:
+     center` hält das Raster in der Mitte, weil feste Spalten sonst links
+     bündig laufen. `pointer: coarse` (Touch) erhält 44×44 px, unter 360 px
+     Breite greift der 36-px-Fallback (hinten, damit er gewinnt). */
   .chapter-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(48px, 1fr));
-    gap: 7px;
+    grid-template-columns: repeat(auto-fill, 40px);
+    justify-content: center;
+    gap: 6px;
   }
   .ch-btn {
-    min-height: 44px;
+    width: 40px;
+    height: 40px;
     border-radius: 11px;
     border: 1px solid var(--line);
     background: var(--panel-2);
     font: inherit;
-    font-size: 0.8125rem;
+    font-size: 0.75rem;
     font-weight: 650;
     color: var(--text);
     cursor: pointer;
@@ -950,6 +958,24 @@
   .ch-btn:hover {
     border-color: var(--accent);
     color: var(--accent);
+  }
+  @media (pointer: coarse) {
+    .chapter-grid {
+      grid-template-columns: repeat(auto-fill, 44px);
+    }
+    .ch-btn {
+      width: 44px;
+      height: 44px;
+    }
+  }
+  @media (max-width: 359px) {
+    .chapter-grid {
+      grid-template-columns: repeat(auto-fill, 36px);
+    }
+    .ch-btn {
+      width: 36px;
+      height: 36px;
+    }
   }
 
   /* --- Kapitel-Leser --------------------------------------------------------- */

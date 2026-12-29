@@ -12,13 +12,21 @@
     setActiveTag,
     setTagManagerOpen,
     setSearchQuery,
+    toggleNotesCollapsed,
     type Tag,
   } from "../lib/state.svelte";
   import FolderTree from "./FolderTree.svelte";
   import NoteContextMenu from "./NoteContextMenu.svelte";
   import FolderPickerDialog from "./FolderPickerDialog.svelte";
   import { platform } from "../lib/platform.svelte";
+  import { currentLayout, isMobile } from "../lib/layout.svelte";
   import type { NoteSummary } from "../lib/api";
+
+  // Einklapp-Toggle nur im Desktop-expanded-Layout (mobile-layout D4); in
+  // medium/compact/mobil verborgen — dort ist die Liste immer sichtbar.
+  const showCollapseToggle = $derived(
+    !isMobile() && currentLayout() === "expanded",
+  );
 
   // --- Kategorie-Filter (einziger Klassen-Filter) ---------------------------
   // Tags sind in der App als „Kategorien" bezeichnet (Spec: unify-
@@ -224,15 +232,32 @@
 <section class="note-list-pane" aria-label="Notizliste" data-testid="note-list">
   <header class="list-head">
     <h2 class="list-title">Notizen</h2>
-    <button
-      type="button"
-      class="icon-btn new-note"
-      aria-label="Neue Notiz"
-      data-testid="new-note"
-      onclick={() => requestNewNote()}
-    >
-      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
-    </button>
+    <div class="list-head-actions">
+      {#if showCollapseToggle}
+        <button
+          type="button"
+          class="icon-btn collapse-notes"
+          aria-label="Notizspalte einklappen"
+          title="Notizspalte einklappen"
+          data-testid="collapse-notes"
+          onclick={() => toggleNotesCollapsed()}
+        >
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <polyline points="14 9 11 12 14 15" />
+          </svg>
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="icon-btn new-note"
+        aria-label="Neue Notiz"
+        data-testid="new-note"
+        onclick={() => requestNewNote()}
+      >
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
+      </button>
+    </div>
   </header>
 
   <!-- Ordner-Baum über Suche + Kategorie-Filter (Spec: note-folders). -->
@@ -446,6 +471,20 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+  }
+  .list-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  /* Ghost-Knopf zum Einklappen der Spalte (mobile-layout D4); zurückhaltend
+     gegenüber dem Akzent-Knopf „Neue Notiz". */
+  .collapse-notes {
+    color: var(--muted);
+  }
+  .collapse-notes:hover {
+    color: var(--text);
+    background: var(--panel-2);
   }
   .list-title {
     font-size: 1.25rem;

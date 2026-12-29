@@ -55,4 +55,4 @@
 ## 13. Abschluss
 
 - [x] 13.1 Gesamtsuite `npx vitest run`, `cargo test`, `npm run check`, `npm run check:content`, `npm run check:version` grün; Desktop- und Android-Debug-Build erfolgreich
-- [ ] 13.2 Manuelle Abnahme und Schließen der GitHub-Issues #14–#25
+- [x] 13.2 Manuelle Abnahme und Schließen der GitHub-Issues #14–#25

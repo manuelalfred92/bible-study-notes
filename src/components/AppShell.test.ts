@@ -9,20 +9,26 @@ import noteEditorSrc from "./NoteEditorPane.svelte?raw";
 import noteListSrc from "./NoteListPane.svelte?raw";
 import sidebarNavSrc from "./SidebarNav.svelte?raw";
 import tabStripSrc from "./TabStrip.svelte?raw";
+import { platformKind } from "../lib/api";
+import { initPlatform } from "../lib/platform.svelte";
 import {
   backend,
   cancelAutosave,
   clearTagsState,
   closeCompactEditor,
   drafts,
+  initNotesCollapsed,
   notes,
   refreshNotes,
   refreshTags,
+  resetNotesCollapsed,
   selectNote,
   setActiveArea,
   setSearchQuery,
   tagsState,
+  toggleNotesCollapsed,
   ui,
+  unloadNotesCollapsed,
 } from "../lib/state.svelte";
 import {
   initSettings,
@@ -43,6 +49,16 @@ import {
   LIST_WIDTH_MIN,
   LIST_WIDTH_MAX,
 } from "../lib/panes.svelte";
+
+// Plattform-Befehl mocken, damit die Mobil-Navigations-Tests „android“
+// deterministisch setzen können (Muster: NoteListPane.test.ts); alle
+// übrigen api-Funktionen bleiben Original.
+vi.mock("../lib/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/api")>();
+  return { ...actual, platformKind: vi.fn() };
+});
+
+const platformKindMock = vi.mocked(platformKind);
 
 /** Setzt die Viewport-Breite und stößt ein Resize-Anlassung aus. */
 function setViewport(width: number): void {
@@ -121,6 +137,8 @@ beforeEach(async () => {
   await initSettings();
   // Panenbreiten frisch (Default), Storage ist gerade geleert.
   resetPanes();
+  // Notizspalten-Einklappung frisch (Default); Storage ist gerade geleert.
+  resetNotesCollapsed();
   // Lesefläche geschlossen zurücksetzen (modulglobaler Zustand).
   closeReader();
   reading.reference = null;
@@ -274,6 +292,240 @@ describe("AppShell Layouts (Tasks 3.1–3.3)", () => {
       loaded: true,
     });
     expect(drafts["neu"]).toBeUndefined();
+  });
+});
+
+describe("Mobile Navigation (mobile-layout Task 2.1, Issues #27/#28)", () => {
+  beforeEach(async () => {
+    platformKindMock.mockReset();
+    platformKindMock.mockResolvedValue("desktop");
+    await initPlatform();
+  });
+
+  afterEach(async () => {
+    // Plattform zurücksetzen: der Modul-State überlebt das File hinweg,
+    // nachfolgende Tests erwarten „desktop“.
+    platformKindMock.mockResolvedValue("desktop");
+    await initPlatform();
+  });
+
+  it("zeigt auf Android im Hochformat (390px) die untere Leiste", async () => {
+    platformKindMock.mockResolvedValue("android");
+    await initPlatform();
+    setViewport(390);
+    render(AppShell);
+    const shell = document.querySelector(".app-shell")!;
+    expect(shell.classList.contains("mobile")).toBe(true);
+    expect(screen.getByTestId("bottom-nav")).toBeTruthy();
+    expect(screen.queryByTestId("sidebar-nav")).toBeNull();
+    expect(screen.queryByTestId("tab-nav")).toBeNull();
+  });
+
+  it("zeigt auf Android im Querformat (768px, medium) die untere Leiste statt der oberen", async () => {
+    platformKindMock.mockResolvedValue("android");
+    await initPlatform();
+    setViewport(768);
+    render(AppShell);
+    const shell = document.querySelector(".app-shell")!;
+    expect(shell.classList.contains("mobile")).toBe(true);
+    expect(screen.getByTestId("bottom-nav")).toBeTruthy();
+    expect(screen.queryByTestId("tab-nav")).toBeNull();
+    expect(screen.queryByTestId("sidebar-nav")).toBeNull();
+  });
+
+  it("zeigt auf Android im Tablet-Querformat (1440px, expanded) die untere Leiste", async () => {
+    platformKindMock.mockResolvedValue("android");
+    await initPlatform();
+    setViewport(1440);
+    render(AppShell);
+    expect(screen.getByTestId("bottom-nav")).toBeTruthy();
+    expect(screen.queryByTestId("sidebar-nav")).toBeNull();
+    expect(screen.queryByTestId("tab-nav")).toBeNull();
+  });
+
+  it("lässt Desktop unverändert: 768px obere Leiste, 1440px Sidebar", () => {
+    setViewport(768);
+    render(AppShell);
+    expect(screen.getByTestId("tab-nav")).toBeTruthy();
+    expect(screen.queryByTestId("bottom-nav")).toBeNull();
+    cleanup();
+    setViewport(1440);
+    render(AppShell);
+    expect(screen.getByTestId("sidebar-nav")).toBeTruthy();
+    expect(screen.queryByTestId("bottom-nav")).toBeNull();
+  });
+
+  it("setzt die Mobil-Gitter-CSS die Leiste unten an (beide Ausrichtungen)", () => {
+    // jsdom kann keine Platzierung prüfen; die Deklarationsblöcke werden
+    // Quelle-nah geprüft (Muster der CSS-Tests oben in diesem File).
+    // Notizen: eine inhaltliche Spalte (Liste ODER Editor, s. data-compact-
+    // view) über der Leiste — keine Pane-Spalten auf Mobil (D3).
+    expectDeclarations(
+      appShellSrc,
+      '.mobile.layout-medium[data-area="notizen"]',
+      ["grid-template-columns: 1fr", "grid-template-rows: 1fr auto", '"list"', '"nav"'],
+    );
+    expectDeclarations(
+      appShellSrc,
+      '.mobile.layout-expanded[data-area="notizen"]',
+      ["grid-template-columns: 1fr", "grid-template-rows: 1fr auto", '"list"', '"nav"'],
+    );
+    // Ausgewählte Notiz: Editor-Gebiet statt Listen-Gebiet (D3).
+    expectDeclarations(
+      appShellSrc,
+      '.mobile.layout-medium[data-area="notizen"][data-compact-view="editor"]',
+      ['"editor"'],
+    );
+    // Bereiche ohne Notiz-Pane: vollbreit über der Leiste.
+    expectDeclarations(
+      appShellSrc,
+      '.mobile.layout-medium[data-area]:not([data-area="notizen"])',
+      ['"main"', '"nav"'],
+    );
+    // Leseflächen-Seitenleiste: Pane-Spalte folgt data-compact-view,
+    // Leiste bleibt unten.
+    expectDeclarations(
+      appShellSrc,
+      '.mobile.layout-medium.reader-right[data-area="notizen"][data-compact-view="editor"]',
+      ['"editor reader"', '"nav nav"'],
+    );
+  });
+
+  it("blendet auf Android (768px) mit gewählter Notiz die Liste aus und zeigt den Editor vollbreit", async () => {
+    platformKindMock.mockResolvedValue("android");
+    await initPlatform();
+    setViewport(768); // Tablet-Querformat: Desktop-Layout „medium"
+    const id = await seedNote("Breite", "x");
+    render(AppShell);
+    const shell = () => document.querySelector(".app-shell")!;
+    // Ohne Auswahl: Liste vollbreit, kein Editor-Pane.
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="note-list"]')).not.toBeNull(),
+    );
+    expect(document.querySelector('[data-testid="note-editor"]')).toBeNull();
+    // Notiz wählen: Liste verschwindet, Editor vollbreit mit Zurück-Button.
+    selectNote(id);
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="note-list"]')).toBeNull();
+      expect(document.querySelector('[data-testid="note-editor"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="editor-back"]')).not.toBeNull();
+    });
+    expect(shell().getAttribute("data-compact-view")).toBe("editor");
+    // Zurück: Liste wieder vollbreit, Editor fort.
+    await fireEvent.click(screen.getByTestId("editor-back"));
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="note-list"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="note-editor"]')).toBeNull();
+    });
+    expect(shell().getAttribute("data-compact-view")).toBe("list");
+  });
+});
+
+describe("Desktop-Toggle für die Notizspalte (mobile-layout 4.1, D4)", () => {
+  it("klappt die Spalte im Header-Toggle ein und zeigt die Rail", async () => {
+    setViewport(1440); // expanded (Desktop)
+    render(AppShell);
+    const shell = () => document.querySelector(".app-shell")!;
+    // Ausgang: Liste sichtbar, Toggle im Header, keine Rail, Trenner da.
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="note-list"]')).not.toBeNull(),
+    );
+    expect(document.querySelector('[data-testid="collapse-notes"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="notes-rail-open"]')).toBeNull();
+    expect(document.querySelector('[data-testid="pane-divider-list"]')).not.toBeNull();
+    // Einklappen: Liste fort, Rail da, Klasse gesetzt, Editor bleibt,
+    // Listen-Trenner entfällt.
+    await fireEvent.click(screen.getByTestId("collapse-notes"));
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="note-list"]')).toBeNull();
+      expect(document.querySelector('[data-testid="notes-rail-open"]')).not.toBeNull();
+    });
+    expect(shell().classList.contains("notes-collapsed")).toBe(true);
+    expect(document.querySelector('[data-testid="note-editor"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="pane-divider-list"]')).toBeNull();
+  });
+
+  it("öffnet die Spalte über die Rail wieder", async () => {
+    setViewport(1440);
+    render(AppShell);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="note-list"]')).not.toBeNull(),
+    );
+    await fireEvent.click(screen.getByTestId("collapse-notes"));
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="notes-rail-open"]')).not.toBeNull(),
+    );
+    // Wieder-Öffnen über die Rail.
+    await fireEvent.click(screen.getByTestId("notes-rail-open"));
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="note-list"]')).not.toBeNull();
+      expect(document.querySelector('[data-testid="notes-rail-open"]')).toBeNull();
+    });
+    expect(
+      document.querySelector(".app-shell")!.classList.contains("notes-collapsed"),
+    ).toBe(false);
+  });
+
+  it("speichert den Zustand und überlebt den Neustart (localStorage)", () => {
+    resetNotesCollapsed();
+    initNotesCollapsed();
+    expect(ui.notesCollapsed).toBe(false);
+    toggleNotesCollapsed(); // → true
+    expect(ui.notesCollapsed).toBe(true);
+    expect(localStorage.getItem("bnotes.notes.collapsed.v1")).toBe("1");
+    // Neustart: In-Memory-Zustand verwerfen, Storage bleibt.
+    unloadNotesCollapsed();
+    initNotesCollapsed();
+    expect(ui.notesCollapsed).toBe(true);
+  });
+
+  it("liest den gespeicherten Zustand beim Start", async () => {
+    // Als aus einer früheren Session: Storage gesetzt, In-Memory zurück.
+    localStorage.setItem("bnotes.notes.collapsed.v1", "1");
+    unloadNotesCollapsed();
+    setViewport(1440);
+    render(AppShell); // onMount → initNotesCollapsed liest „1" → eingeklappt
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="notes-rail-open"]')).not.toBeNull(),
+    );
+    expect(document.querySelector('[data-testid="note-list"]')).toBeNull();
+  });
+
+  it("zeigt den Toggle nur im expanded; in medium/compact unsichtbar", async () => {
+    // medium (800px): kein Toggle.
+    setViewport(800);
+    render(AppShell);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="note-list"]')).not.toBeNull(),
+    );
+    expect(document.querySelector('[data-testid="collapse-notes"]')).toBeNull();
+    cleanup();
+    // compact (390px): kein Toggle.
+    setViewport(390);
+    render(AppShell);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="note-list"]')).not.toBeNull(),
+    );
+    expect(document.querySelector('[data-testid="collapse-notes"]')).toBeNull();
+    cleanup();
+    // expanded (1440px): Toggle sichtbar.
+    setViewport(1440);
+    render(AppShell);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="collapse-notes"]')).not.toBeNull(),
+    );
+  });
+
+  it("ignoriert den gespeicherten Einklapp-Zustand in medium", async () => {
+    ui.notesCollapsed = true; // persistiert, aber medium blendet ihn aus
+    setViewport(800);
+    render(AppShell);
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="note-list"]')).not.toBeNull(),
+    );
+    // Zwei Pane wie gewohnt, keine Rail.
+    expect(document.querySelector('[data-testid="note-editor"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="notes-rail-open"]')).toBeNull();
   });
 });
 

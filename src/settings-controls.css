@@ -902,10 +902,17 @@ select.mini-select {
     padding: 14px 14px 12px;
   }
   /* Mobile-first: Zeilen brechen um, wenn das Steuerelement nicht daneben
-     passt (Mockup settings-phone). Kurze Zeilen (Titel + Toggle) bleiben
-     einzeilig; Segment- und Slider-Steuerelemente nehmen die Breite darunter
-     ein. Segment-Labels dürfen schrumpfen (min-width:0), damit „Popup“ &
-     Co. nicht über die Karte laufen; 11 px wie im Mockup. */
+     passt (Mockup settings-phone): Mini-Auswahl („Eigene Farbe"), Segmentierte
+     („Vorschläge ab") und der Slider („Breite der Seitenleiste") rutschen als
+     volle Zeile unter Titel + Beschreibung; Toggle-Zeilen bleiben einzeilig
+     (Toggle `flex: none`, wie in der Basisregel hier explizit festgehalten).
+     Selecte in `.select-wrap` umbrechen von selbst, wenn sie nicht neben den
+     Text passen; die Version-Badges (`span.mini-select`) bleiben mit der
+     Basis-`flex: none` einzeilig. Segment-Labels dürfen schrumpfen
+     (min-width:0), damit „Popup" & Co. nicht über die Karte laufen;
+     11 px wie im Mockup.
+     Lokal gegen das globale `body { overflow-wrap: anywhere }` (app.css):
+     `.slider-value` und Segment-Labels brechen nicht zeichenweise um. */
   .set-row {
     flex-wrap: wrap;
     gap: 10px;
@@ -914,8 +921,11 @@ select.mini-select {
     flex: 1 1 auto;
     min-width: 0;
   }
+  .set-row > button.mini-select {
+    flex: 1 0 100%;
+  }
   .segmented {
-    width: 100%;
+    flex: 1 0 100%;
     margin-top: 4px;
   }
   .seg {
@@ -923,15 +933,26 @@ select.mini-select {
     min-width: 0;
     justify-content: center;
     font-size: 0.6875rem;
+    overflow-wrap: normal;
+    white-space: nowrap;
   }
+  .toggle {
+    flex: none;
+  }
+  /* Slider + Wert bilden eine gemeinsame Vollbreite-Zeile unter dem Titel
+     (Spec mobile-layout/settings): die Basis lässt Wert + Abstand frei
+     (calc statt 100 %), damit beide zusammen umbrechen; die Dehnung füllt
+     die Zeile danach wieder. */
   .set-row .slider-input {
-    flex: 1 1 auto;
+    flex: 1 0 calc(100% - 4.5em);
     width: auto;
     min-width: 0;
   }
   .set-row .slider-value {
+    flex: none;
     width: auto;
     min-width: 2.5em;
+    overflow-wrap: normal;
     white-space: nowrap;
   }
 }

@@ -1,7 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ui, requestCloseCompactEditor } from "../lib/state.svelte";
-  import { currentLayout, watchLayout } from "../lib/layout.svelte";
+  import {
+    ui,
+    requestCloseCompactEditor,
+    initNotesCollapsed,
+    toggleNotesCollapsed,
+  } from "../lib/state.svelte";
+  import { currentLayout, isMobile, watchLayout } from "../lib/layout.svelte";
   import { initSidebar, sidebarCollapsed } from "../lib/sidebar.svelte";
   import {
     initPanes,
@@ -38,11 +43,28 @@
   onMount(() => {
     initSidebar();
     initPanes();
+    initNotesCollapsed();
     return watchLayout();
   });
 
   const layout = $derived(currentLayout());
-  const collapsed = $derived(layout === "expanded" && sidebarCollapsed());
+  // Mobil (mobile-layout D1/D2): die Plattform entscheidet, nicht die Breite —
+  // auf Android sitzt die Navigation in beiden Ausrichtungen unten, die
+  // Seiten-Leiste/Einklappung gibt es dort nicht.
+  const mobile = $derived(isMobile());
+  // Kompakt-Verzweigung (mobile-layout D3): im compact-Layout immer, auf
+  // Android (isMobile) in beiden Ausrichtungen — Liste ODER Editor, nie
+  // beide Pane. Auf Desktop bleibt sie dem compact-Layout vorbehalten.
+  const compactBranch = $derived(layout === "compact" || mobile);
+  const collapsed = $derived(
+    !mobile && layout === "expanded" && sidebarCollapsed(),
+  );
+  // Notizspalte eingeklappt (mobile-layout D4): nur im Desktop-expanded-
+  // Layout. In medium/compact wird die Liste immer angezeigt — dort greift
+  // der Kompakt-Mechanismus bzw. das Zwei-Pane-Raster.
+  const notesCollapsedActive = $derived(
+    !mobile && layout === "expanded" && ui.notesCollapsed,
+  );
 
   // Lesefläche (Task 8.7): Sidebar-Modus braucht eine zusätzliche
   // Raster-Spalte; die Breite hängt von der Viewport-Begrenzung ab und
@@ -143,16 +165,21 @@
 </script>
 
 <!--
-  Adaptive Hülle (OpenSpec tasks 3.1–3.3):
+  Adaptive Hülle (OpenSpec tasks 3.1–3.3, mobile-layout 2.1/3.1):
   - compact  (<600px):   Einzelpane (Liste ODER Editor) + untere Leiste
   - medium   (600–1023): Liste + Editor, obere Navigationsleiste
   - expanded (>=1024px): Navigation + Liste + Editor (drei Pane)
+  Mobil (Android, beide Ausrichtungen): Navigationsleiste immer unten (D2)
+  und der Kompakt-Mechanismus gilt ebenfalls (D3 — Liste ODER Editor, nie
+  beide); die Breiten-Klassen bringen auf Mobil keine Pane-Spalten mehr mit.
 -->
 <div
   class={[
     "app-shell",
     `layout-${layout}`,
+    mobile && "mobile",
     collapsed && "nav-collapsed",
+    notesCollapsedActive && "notes-collapsed",
     surface === "sidebar"
       ? settings.readerSidebarSide === "left"
         ? "reader-left"
@@ -162,23 +189,41 @@
   style={shellStyle}
   data-layout={layout}
   data-area={ui.activeArea}
-  data-compact-view={layout === "compact" && ui.activeArea === "notizen" && ui.compactEditorOpen ? "editor" : "list"}
+  data-compact-view={compactBranch && ui.activeArea === "notizen" && ui.compactEditorOpen ? "editor" : "list"}
 >
-  {#if layout === "expanded"}
-    <SidebarNav />
-  {:else if layout === "medium"}
-    <TabStrip />
-  {:else}
+  {#if mobile || layout === "compact"}
     <BottomNav />
+  {:else if layout === "expanded"}
+    <SidebarNav />
+  {:else}
+    <TabStrip />
   {/if}
 
   {#if ui.activeArea === "notizen"}
-    {#if layout === "compact"}
+    {#if compactBranch}
       {#if ui.compactEditorOpen}
         <NoteEditorPane compact={true} onBack={requestCloseCompactEditor} />
       {:else}
         <NoteListPane />
       {/if}
+    {:else if notesCollapsedActive}
+      <!-- Notizspalte eingeklappt (mobile-layout D4): schmale Rail zum
+           Wieder-Öffnen; Editor und Lesefläche nutzen die gewonnene Breite.
+           Der Listen-Trenner wird nicht gerendert (siehe unten). -->
+      <button
+        type="button"
+        class="notes-rail"
+        aria-label="Notizspalte einblenden"
+        title="Notizspalte einblenden"
+        data-testid="notes-rail-open"
+        onclick={() => toggleNotesCollapsed()}
+      >
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <polyline points="10 9 13 12 10 15" />
+        </svg>
+      </button>
+      <NoteEditorPane />
     {:else}
       <NoteListPane />
       <NoteEditorPane />
@@ -193,17 +238,21 @@
 
   <!-- Resize-Trenner (Task 8.1, Issue #10): nur im Desktop-Layout mit
        Notizen. Der linke trennt Liste und Editor, der rechte (nur wenn die
-       Lesefläche als Seitenleiste steht) Editor und Seitenleiste. -->
-  {#if layout === "expanded" && ui.activeArea === "notizen"}
-    <PaneDivider
-      area="div"
-      label="Breite der Notizliste ändern"
-      testId="pane-divider-list"
-      onGrab={listGrab}
-      onMove={listMove}
-      onRelease={listRelease}
-      onKey={listKey}
-    />
+       Lesefläche als Seitenleiste steht) Editor und Seitenleiste. Auf Mobil
+       gibt es keine Zwei-Pane-Struktur (D3), deshalb keine Trenner. Ist die
+       Notizspalte eingeklappt (D4), entfällt der linke Trenner mit. -->
+  {#if layout === "expanded" && ui.activeArea === "notizen" && !mobile}
+    {#if !notesCollapsedActive}
+      <PaneDivider
+        area="div"
+        label="Breite der Notizliste ändern"
+        testId="pane-divider-list"
+        onGrab={listGrab}
+        onMove={listMove}
+        onRelease={listRelease}
+        onKey={listKey}
+      />
+    {/if}
     {#if surface === "sidebar"}
       <PaneDivider
         area="div2"
@@ -325,5 +374,111 @@
     grid-template-areas:
       "nav nav"
       "reader list editor";
+  }
+
+  /* Notizspalte eingeklappt (mobile-layout D4, nur Desktop-expanded): eine
+     schmale Rail (44 px) ersetzt die Listen-Spalte, Editor/Lesefläche nutzen
+     die gewonnene Breite; der Listen-Trenner („div") wird nicht gerendert.
+     Höhere Specificity als die drei-Pane-Regeln oben, deshalb kein Umbau. */
+  .layout-expanded.notes-collapsed {
+    grid-template-columns: var(--nav-w) 44px 1fr;
+    grid-template-areas: "nav rail editor";
+  }
+  .layout-expanded.notes-collapsed.reader-right {
+    grid-template-columns: var(--nav-w) 44px 1fr 8px var(--reader-w);
+    grid-template-areas: "nav rail editor div2 reader";
+  }
+  .layout-expanded.notes-collapsed.reader-left {
+    grid-template-columns: var(--reader-w) 8px var(--nav-w) 44px 1fr;
+    grid-template-areas: "reader div2 nav rail editor";
+  }
+  .notes-rail {
+    grid-area: rail;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 0;
+    border-right: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--muted);
+  }
+  .notes-rail:hover {
+    color: var(--text);
+    background: var(--panel-2);
+  }
+  .notes-rail .ico {
+    width: 20px;
+    height: 20px;
+  }
+
+  /* --- Mobil (mobile-layout D2/D3) ----------------------------------------
+     Auf Android (Klasse `mobile`) sitzt die Navigationsleiste in beiden
+     Ausrichtungen unten (D2). Der Kompakt-Mechanismus (D3) gilt ebenfalls
+     in beiden Ausrichtungen: im Notizen-Bereich wird Liste ODER Editor
+     gerendert (nie beide), vollbreit über der Leiste — das Raster-Gebiet
+     des Panes wechselt per `data-compact-view` (wie im compact-Layout).
+     Die Breiten-Klassen bringen auf Mobil keine Pane-Spalten mehr mit; die
+     Regeln stehen am Ende, bei gleicher Specificity gewinnt die spätere. */
+
+  /* Bereiche ohne Notiz-Pane (Bibel, Import, Einstellungen): vollbreit
+     über die Leiste (Spec: Bible uses full width on mobile). */
+  .mobile.layout-medium[data-area]:not([data-area="notizen"]),
+  .mobile.layout-expanded[data-area]:not([data-area="notizen"]) {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr auto;
+    grid-template-areas:
+      "main"
+      "nav";
+  }
+
+  /* Notizen ohne Lesefläche: eine inhaltliche Spalte (Liste oder Editor)
+     über der Leiste. */
+  .mobile.layout-medium[data-area="notizen"],
+  .mobile.layout-expanded[data-area="notizen"] {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr auto;
+    grid-template-areas:
+      "list"
+      "nav";
+  }
+  .mobile.layout-medium[data-area="notizen"][data-compact-view="editor"],
+  .mobile.layout-expanded[data-area="notizen"][data-compact-view="editor"] {
+    grid-template-areas:
+      "editor"
+      "nav";
+  }
+
+  /* Notizen + Lesefläche als Seitenleiste (Tablet-Querformat; Tablet-Check
+     offen, add-android-build 7.3): Pane-Spalte + Leseflächen-Spalte, Leiste
+     unten. Ohne Trenner (auf Mobil wird die Breite nicht per Trenner
+     gezogen). Das Pane-Gebiet folgt `data-compact-view`. */
+  .mobile.layout-medium.reader-right[data-area="notizen"],
+  .mobile.layout-expanded.reader-right[data-area="notizen"] {
+    grid-template-columns: 1fr var(--reader-w);
+    grid-template-rows: 1fr auto;
+    grid-template-areas:
+      "list reader"
+      "nav nav";
+  }
+  .mobile.layout-medium.reader-right[data-area="notizen"][data-compact-view="editor"],
+  .mobile.layout-expanded.reader-right[data-area="notizen"][data-compact-view="editor"] {
+    grid-template-areas:
+      "editor reader"
+      "nav nav";
+  }
+  .mobile.layout-medium.reader-left[data-area="notizen"],
+  .mobile.layout-expanded.reader-left[data-area="notizen"] {
+    grid-template-columns: var(--reader-w) 1fr;
+    grid-template-rows: 1fr auto;
+    grid-template-areas:
+      "reader list"
+      "nav nav";
+  }
+  .mobile.layout-medium.reader-left[data-area="notizen"][data-compact-view="editor"],
+  .mobile.layout-expanded.reader-left[data-area="notizen"][data-compact-view="editor"] {
+    grid-template-areas:
+      "reader editor"
+      "nav nav";
   }
 </style>

@@ -772,7 +772,13 @@
     .font-preview {
       display: none;
     }
-    .slider-input {
+    /* Der Slider der Schriftgröße-Zeile bleibt fest auf 130px: die globale
+       Stapel-Regel (.set-row .slider-input in settings-controls.css) hätte
+       mit gleicher Specificity den großen Basiswert erben lassen; über den
+       Komponenten-Selektor (höhere Specificity, unabhängig von der
+       Reihenfolge) bleibt die Zeile „− Slider + Wert“ einzeilig (Issue #25). */
+    .set-row-fontsize .slider-input {
+      flex: none;
       width: 130px;
     }
     /* Titel + Beschreibung bekommen am Phone ihre eigene Zeile, sonst

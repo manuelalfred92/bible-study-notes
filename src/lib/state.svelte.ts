@@ -164,6 +164,9 @@ export const ui = $state({
   /** Ordner-ID, deren Löschung gerade bestätigt werden soll (add-note-folders
    *  Task 6.1); Muster: `deleteConfirmId`. */
   folderDeleteId: null as string | null,
+  /** Notizspalte eingeklappt — wirkt nur im expanded-Layout (Desktop);
+   *  mobile-layout D4. Persistiert via localStorage (siehe unten). */
+  notesCollapsed: false,
 });
 
 export const notes = $state<NoteSummary[]>([]);
@@ -194,6 +197,55 @@ export let backend: Backend = memoryBackend();
 
 export function setBackend(b: Backend): void {
   backend = b;
+}
+
+// --- Notizspalten-Einklappung (mobile-layout D4) -----------------------------
+// Wirkt nur im expanded-Layout (Desktop); der Zustand liegt lokal im Browser
+// (Muster: panes.svelte.ts / sidebar.svelte.ts) — er gehört nicht zu den
+// backend-validierten Einstellungen.
+
+const NOTES_COLLAPSED_KEY = "bnotes.notes.collapsed.v1";
+let notesCollapsedLoaded = false;
+
+/** Einmalig aus localStorage lesen; im Browser/SSR/Tests sicher. */
+export function initNotesCollapsed(): void {
+  if (notesCollapsedLoaded || typeof localStorage === "undefined") return;
+  notesCollapsedLoaded = true;
+  try {
+    ui.notesCollapsed = localStorage.getItem(NOTES_COLLAPSED_KEY) === "1";
+  } catch {
+    ui.notesCollapsed = false;
+  }
+}
+
+/** Klappt die Notizspalte ein/aus und speichert den Zustand sofort. */
+export function toggleNotesCollapsed(): void {
+  ui.notesCollapsed = !ui.notesCollapsed;
+  try {
+    localStorage.setItem(NOTES_COLLAPSED_KEY, ui.notesCollapsed ? "1" : "0");
+  } catch {
+    // Speicher blockiert (z. B. privater Modus): Zustand gilt trotzdem.
+  }
+}
+
+/** Zurück auf den Default und Storage leeren (auch für Tests). */
+export function resetNotesCollapsed(): void {
+  ui.notesCollapsed = false;
+  notesCollapsedLoaded = false;
+  try {
+    localStorage.removeItem(NOTES_COLLAPSED_KEY);
+  } catch {
+    // Ohne localStorage (SSR/Tests) ist das Entfernen kein Fehler.
+  }
+}
+
+/**
+ * Verwirft nur den In-Memory-Zustand, der Storage bleibt — Tests nutzen
+ * das, um einen „Neustart" zu simulieren (Storage lesen, neu init).
+ */
+export function unloadNotesCollapsed(): void {
+  ui.notesCollapsed = false;
+  notesCollapsedLoaded = false;
 }
 
 // --- Aktionen --------------------------------------------------------------
