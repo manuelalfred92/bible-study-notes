@@ -179,6 +179,11 @@ a light system), the thin strip under the bars keeps the system color.
 Accepted: the default theme mode is `system`, and the strip is only a
 few dp tall.
 
+Implementation note: AAPT rejects `--` inside XML comments (build error
+`Zeichenfolge "--" ist in Kommentaren nicht zulässig`), so the comments
+in `values*/themes.xml` and `values*/colors.xml` must not quote the CSS
+variable name `--panel` verbatim; they say "the panel color" instead.
+
 ## Risks / Trade-offs
 
 - [Bundled `rusqlite` must cross-compile for aarch64] → The `cc`-based
