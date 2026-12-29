@@ -198,17 +198,17 @@ mod tests {
         assert!(is_content_uri("content://media/external/file/1"));
         assert!(is_content_uri("content://com.google.android.apps.nbu.files/.provider/document/x"));
         // Alles andere ist ein normaler Dateipfad:
-        assert!(!is_content_uri("/home/nutzer/Dokumente/band.epub"));
-        assert!(!is_content_uri("file:///home/nutzer/band.epub"));
-        assert!(!is_content_uri("C:\\Nutzer\\band.epub"));
+        assert!(!is_content_uri("/home/nutzer/Dokumente/band.dat"));
+        assert!(!is_content_uri("file:///home/nutzer/band.dat"));
+        assert!(!is_content_uri("C:\\Nutzer\\band.dat"));
         assert!(!is_content_uri(""));
     }
 
     #[test]
     fn reicht_dateipfade_unveraendert_durch() {
         let app = tauri::test::mock_app();
-        let path = resolve_input_path(app.handle(), "/home/nutzer/Dokumente/band.epub").unwrap();
-        assert_eq!(path, PathBuf::from("/home/nutzer/Dokumente/band.epub"));
+        let path = resolve_input_path(app.handle(), "/home/nutzer/Dokumente/band.dat").unwrap();
+        assert_eq!(path, PathBuf::from("/home/nutzer/Dokumente/band.dat"));
     }
 
     #[test]
@@ -236,7 +236,7 @@ mod tests {
         let exports = dir.join("exports");
         std::fs::create_dir_all(&imports).unwrap();
         std::fs::create_dir_all(&exports).unwrap();
-        std::fs::write(imports.join("kopie1.epub"), b"x").unwrap();
+        std::fs::write(imports.join("kopie1.dat"), b"x").unwrap();
         std::fs::write(imports.join("kopie2.bnotes"), b"y").unwrap();
         std::fs::write(exports.join("export.bnotes"), b"z").unwrap();
         // Außerhalb der Copy-Ordner bleibt alles stehen:
@@ -244,7 +244,7 @@ mod tests {
 
         clean_cache_copies(&dir);
 
-        assert!(!imports.join("kopie1.epub").exists());
+        assert!(!imports.join("kopie1.dat").exists());
         assert!(!imports.join("kopie2.bnotes").exists());
         assert!(!exports.join("export.bnotes").exists());
         assert!(dir.join("wichtig.txt").exists());
