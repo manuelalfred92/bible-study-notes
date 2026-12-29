@@ -17,7 +17,10 @@
     align-items: stretch;
     justify-content: space-around;
     gap: 6px;
-    padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
+    /* Kein env(safe-area-inset-bottom): unter Android paddet die Native-
+       Seite (MainActivity) die Systemleiste als WebView-Padding an; das
+       Viewport-Meta trägt kein viewport-fit=cover, env() wäre hier 0. */
+    padding: 6px 4px;
     flex: none;
   }
   :global(.nav-item) {

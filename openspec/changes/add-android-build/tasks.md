@@ -32,3 +32,9 @@
 
 - [ ] 6.1 `docs/RELEASE.md` um den Android-Weg ergänzen (Toolchain, `tauri android init/build`, Signierungs-Variablen, `adb install`), Hinweis auf `gen/android` und die URI-Brücke in `AGENTS.md`; verify: Doku ohne Geheimnisse, Schrittfolge auf einem frischen Klon nachstellbar
 - [ ] 6.2 Vollständige Prüfung und Commit: vitest, `cargo test`, svelte-check, `npm run check:content` grün; Commit-Nachricht auf Deutsch über `/tmp/opencode/commit-msg.txt`; Version bleibt 0.2.0 (Release 1.0.0 folgt später); verify: alle Prüfungen bestanden, Working Tree sauber
+
+## 7. Geräte-Bedienung: Zurück-Taste und Systemleisten (Nutzer-Feedback)
+
+- [ ] 7.1 Native Insets: `MainActivity.onWebViewCreate` wendet Systemleisten- + Cutout-Insets als WebView-Padding an, WebView-Hintergrund transparent, Fensterhintergrund in `themes.xml` (values/values-night) an `--panel` angeglichen; `BottomNav` nutzt kein `env(safe-area-inset-bottom)` mehr; verify: Debug-APK auf dem Pixel 4a — Inhalte nicht mehr unter der Statusleiste, Editor-Zurück-Button sichtbar, im Querformat auf dem Tablet auch links/rechts frei
+- [ ] 7.2 Zurück-Kette: `src/lib/androidBack.svelte.ts` mit Stufenpriorität (komponenteneigene Handler → globale Dialoge → Lesefläche → Kompakt-Editor → Bereich → Beenden), Registrierung von `window.__androidBackPressed` in `App.svelte`, Zurück-Callback mit JS-Handshake in `MainActivity`, Inline-Bestätigungen der `DataSettings` registriert; vitest deckt Reihenfolge und Guard-Schleife ab; verify: vitest und svelte-check grün
+- [ ] 7.3 Gerätetest auf Pixel 4a und Tablet (Querformat): Zurück schließt Dialoge/Lesefläche/Editor stufenweise und beendet die App erst, wenn nichts mehr zurückzuholen ist; keine Inhalte unter den Systemleisten in beiden Ausrichtungen; verify: Nutzer bestätigt die Bedienung auf beiden Geräten

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import {
     backend,
     clearAllDrafts,
@@ -26,6 +27,7 @@
     resetBackupFlow,
     formatCount,
   } from "../lib/backupFlow.svelte";
+  import { registerBackHandler } from "../lib/androidBack.svelte";
 
   /**
    * Gruppe „Daten & Datenschutz“ (Task 5.5/11, OpenSpec data-transfer):
@@ -64,6 +66,34 @@
   // geändert haben; ein Abruffehler behält den letzten bekannten Stand).
   $effect(() => {
     void refreshAppStatus();
+  });
+
+  // Android-Zurück-Taste: die Inline-Bestätigungen und die Backup-
+  // Rückfragen schließen sich zuerst (add-android-build, Nutzer-
+  // Feedback). Während ein Commit läuft, sind die Abbrechen-Funktionen
+  // No-ops — der Tritt bleibt in dem Fall trotzdem „verbraucht", statt
+  // mitten in einem Import/Commit aus der Gruppe herauszuwandern.
+  onMount(() => {
+    if (platform() !== "android") return;
+    return registerBackHandler(() => {
+      if (confirming) {
+        cancelDeleteAll();
+        return true;
+      }
+      if (tagDeleteConfirming) {
+        tagDeleteConfirming = false;
+        return true;
+      }
+      if (backupFlow.stage === "replace-confirm") {
+        cancelReplaceBackup();
+        return true;
+      }
+      if (backupFlow.stage === "summary") {
+        cancelBackupImport();
+        return true;
+      }
+      return false;
+    });
   });
 
   /** Datum der Sicherung/ des Exports in deutscher Form (oder „—“). */

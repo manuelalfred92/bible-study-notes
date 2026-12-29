@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dunkelvariante (add-android-build): angleichen an die dunkle
+         Panel-Farbe aus src/app.css (dunkles Theme, .dark). -->
+    <color name="window_background">#181d19</color>
+</resources>

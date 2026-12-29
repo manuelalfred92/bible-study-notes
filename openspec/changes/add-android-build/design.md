@@ -40,8 +40,7 @@ See proposal.md — Why. Current state that shapes the approach:
 
 - No Google Play / AAB distribution, no CI APK builds (local builds for
   personal use; a CI release asset can come later — see Open Questions).
-- No iOS/Mac work (separate changes), no back-button navigation
-  interception (default Android behavior stays), no folder picker.
+- No iOS/Mac work (separate changes), no folder picker.
 - No changes to the desktop update flow, data format, or release pipeline.
 
 ## Decisions
@@ -129,12 +128,56 @@ unlock PIN known to the user only — never committed). Same key for dev-
 and release-adjacent installs is NOT required; the *release* key is
 stable across releases so updates install over each other.
 
-### 7. Back button: default behavior
+### 7. Back button: in-app back chain (user feedback)
 
-Android back exits the app (Tauri default). Notes are autosaved, so no
-data is at risk; open dialogs are not tied to back. Intercepting back
-would need custom Kotlin in the activity — out of scope for v1, listed
-as a known limitation.
+Originally back was left at the Android default (exit the app) as a
+known limitation. User feedback changed that: back must first close
+what is open and only exit when nothing is left to go back to.
+
+The generated `TauriActivity` sets `handleBackNavigation = false`, so
+`WryActivity` registers no back callback and a press finishes the
+activity. The non-generated `MainActivity` now registers its own
+`OnBackPressedCallback`: every press runs `evaluateJavascript` against
+a synchronous JS entry (`window.__androidBackPressed`, registered in
+`App.svelte` when `platform_kind()` is `android`) and calls `finish()`
+only when it answers `"exit"`. The chain
+(`src/lib/androidBack.svelte.ts`) walks the visible layers top-down:
+component back handlers (inline confirmations in settings, backup
+summary/replace), global dialogs (save guard with "cancel" semantics,
+delete confirmation, tag manager, import dialog — no-op while a commit
+runs), reading surface (only when visible in the notes area), compact
+editor (guarded: unsaved changes open the save guard instead of being
+lost), other areas → back to notes. Each press advances exactly one
+layer; every step is a synchronous state read, so a double press never
+skips a layer. Unit tests cover the order and the guard loop.
+
+*Alternative:* WebView history back (`canGoBack`) — rejected: the app
+is a single-page UI without meaningful history entries, and the Tauri
+template already disables it.
+
+### 8. System bars: native insets as WebView padding (user feedback)
+
+`enableEdgeToEdge()` (already in the generated `MainActivity`) extends
+the window under status and navigation bars, but nothing reclaimed that
+space: the WebView filled the whole window and content drew under the
+bars — the editor's "back to list" button hid behind the status bar
+(Pixel 4a screenshot). CSS `env(safe-area-inset-*)` is not an option
+here: the viewport meta has no `viewport-fit=cover`, so the WebView
+viewport never extends into the safe area and `env()` reports 0.
+
+`MainActivity.onWebViewCreate` now applies `systemBars()` +
+`displayCutout()` insets as WebView padding and makes the WebView
+background transparent; the freed strip shows the theme window
+background, pinned to the app's `--panel` colors in `themes.xml`
+(light/dark via `values`/`values-night`). Left/right insets also cover
+cutouts and gesture navigation in landscape (tablet). `BottomNav`'s
+`env(safe-area-inset-bottom)` was removed to avoid double padding.
+
+Trade-off: the window background follows the *system* day/night mode.
+If the app theme is set manually against the system (e.g. dark app on
+a light system), the thin strip under the bars keeps the system color.
+Accepted: the default theme mode is `system`, and the strip is only a
+few dp tall.
 
 ## Risks / Trade-offs
 
@@ -153,7 +196,10 @@ as a known limitation.
   `JAVA_HOME`; Tauri 2 requires 17+.
 - [Soft keyboard could cover the editor] → Tauri's activity uses
   `adjustResize`; verify in the device acceptance pass (spec scenario).
-- [Back button exits the app] → accepted for v1 (autosave); documented.
+- [Window background vs. manually overridden app theme] → the thin
+  strip under the system bars follows the system day/night mode; the
+  default theme mode is `system`, so a mismatch needs a manual override
+  (section 8).
 
 ## Migration Plan
 

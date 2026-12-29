@@ -75,3 +75,29 @@ unusable.
 #### Scenario: Writing with the soft keyboard
 - **WHEN** the user writes a note while the soft keyboard is open
 - **THEN** the editor stays reachable and the current text position remains visible
+
+### Requirement: Back navigation stays in the app
+On Android the back button/gesture SHALL navigate within the app: it
+closes the topmost open layer (inline confirmations, dialogs, reading
+surface, compact editor) or returns to the notes area, and SHALL exit
+the app only when no layer remains to go back to.
+
+#### Scenario: Back closes an open dialog
+- **WHEN** a dialog (for example the save guard) is open and the user presses back
+- **THEN** the dialog closes with "cancel" semantics and the app stays open
+
+#### Scenario: Back exits only when nothing is open
+- **WHEN** no dialog, reading surface, or compact editor is open, the notes area is active, and the user presses back
+- **THEN** the app exits
+
+### Requirement: Content stays clear of the system bars
+On Android the app content SHALL NOT draw under the status bar, the
+navigation bar, or a display cutout, in any orientation.
+
+#### Scenario: Editor controls are reachable
+- **WHEN** the compact note editor is open on the Pixel 4a
+- **THEN** its "back to list" control is fully visible below the status bar
+
+#### Scenario: Landscape tablet
+- **WHEN** the app runs in landscape on the tablet
+- **THEN** content stays clear of the navigation bar and of any cutout on the left or right edge

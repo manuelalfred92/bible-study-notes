@@ -7,6 +7,7 @@
   import { refreshNotes } from "./lib/state.svelte";
   import { runAutoUpdateCheck } from "./lib/updateFlow.svelte";
   import { platform } from "./lib/platform.svelte";
+  import { registerAndroidBackHandler } from "./lib/androidBack.svelte";
   import { bootstrapTauri } from "./lib/tauriBootstrap";
   import AppShell from "./components/AppShell.svelte";
 
@@ -31,6 +32,12 @@
     // Update-Bereich.
     if (platform() === "desktop") {
       void runAutoUpdateCheck();
+    }
+    // Android-Zurück-Taste/Geste: die Native-Seite fragt bei jedem Tritt
+    // hier die Kette ab (add-android-build, Nutzer-Feedback). Desktop und
+    // Browser behalten das plattformeigene Verhalten.
+    if (platform() === "android") {
+      registerAndroidBackHandler();
     }
   });
 </script>

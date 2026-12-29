@@ -1,6 +1,10 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
     <style name="Theme.bible_study_notes" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+        <!-- Fensterhintergrund hinter den transparenten Systemleisten
+             (add-android-build): an die Panel-Farbe aus src/app.css
+             angeglichen, damit der Padding-Streifen der WebView
+             themenkonform ist. -->
+        <item name="android:windowBackground">@color/window_background</item>
     </style>
 </resources>
