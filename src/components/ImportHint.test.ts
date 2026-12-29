@@ -1,6 +1,7 @@
 /**
  * Hinweise bei leerem Import (Issue #22): jw.org-Links und Download-Hinweis
- * für NWT und Arbeitsheft, Öffnen über den Systembrowser.
+ * für NWT und Arbeitsheft. Desktop öffnet den Systembrowser, Android den
+ * Geräte-Browser als Custom Tabs (`inAppBrowser`).
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
@@ -10,15 +11,23 @@ import {
   WORKBOOK_DOWNLOAD_URL,
 } from "../lib/importLinks";
 
-const mocks = vi.hoisted(() => ({ openUrl: vi.fn(async () => {}) }));
+const mocks = vi.hoisted(() => ({
+  openUrl: vi.fn(async () => {}),
+  platformKind: { value: "desktop" as "desktop" | "android" },
+}));
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: mocks.openUrl,
 }));
 
+vi.mock("../lib/platform.svelte", () => ({
+  platform: () => mocks.platformKind.value,
+}));
+
 afterEach(() => {
   cleanup();
   mocks.openUrl.mockReset();
+  mocks.platformKind.value = "desktop";
 });
 
 describe("ImportHint (#22)", () => {
@@ -38,5 +47,12 @@ describe("ImportHint (#22)", () => {
     );
     await fireEvent.click(link);
     expect(mocks.openUrl).toHaveBeenCalledWith(WORKBOOK_DOWNLOAD_URL);
+  });
+
+  it("öffnet unter Android den Geräte-Browser als Custom Tab", async () => {
+    mocks.platformKind.value = "android";
+    render(ImportHint, { props: { kind: "bible" } });
+    await fireEvent.click(screen.getByTestId("import-link-bible"));
+    expect(mocks.openUrl).toHaveBeenCalledWith(NWT_DOWNLOAD_URL, "inAppBrowser");
   });
 });
