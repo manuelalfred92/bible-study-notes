@@ -1463,6 +1463,22 @@
     /* Anker für die Style-/Link-Popover (Task 4.2). */
     position: relative;
   }
+  /* Vollhöhe im Phone-Layout: der Root wächst in den freien Pane-Rest,
+     die Editierfläche füllt den Root — so sitzt die Sticky-Werkzeug-
+     leiste unten am Pane statt direkt unter dem Text (Toolbarhub ~55 %
+     im Pane, Nutzer-Screenshot Dez 2026), und Tippen unterhalb des
+     Textes setzt den Cursor ans Ende statt ins Leere. */
+  .editor-root.toolbar-bottom {
+    flex-grow: 1;
+  }
+  .editor-root.toolbar-bottom .editor-mount {
+    flex-grow: 1;
+    display: flex;
+    flex-direction: column;
+  }
+  .editor-root.toolbar-bottom .editor-mount :global(.ProseMirror) {
+    flex-grow: 1;
+  }
   /* Fehlerbanner der externen Suche (Task 9.5): fester Hinweis, wenn der
      Browser nicht geöffnet werden konnte — Notiz und Auswahl bleiben. */
   .ext-search-banner {

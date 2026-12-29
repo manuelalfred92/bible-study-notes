@@ -9,6 +9,8 @@ src-tauri/target/
 # Tauri Regeneriert daraus tauri.settings.gradle, das die eigene
 # .gitignore aussortiert.
 src-tauri/gen/schemas/
+# Kotlin-Compiler-Sessions des Gradle-Builds, nicht Quellcode
+src-tauri/gen/android/.kotlin/
 
 # Machine-local build toolchain config (see scripts/setup-linux-deps.sh)
 src-tauri/.cargo/config.toml

@@ -183,3 +183,34 @@ synthetische Fixture-Tests abgedeckt:
 
 Tests: `cargo test` 107 bestanden (darunter neue Range-/Alias-Tests),
 Frontend unverändert (372), `npm run check:content` bestanden.
+
+## Nachtrag 2026-12-29: Mobiles Editor-Layout auf echtem Gerät
+
+Der Kompakt-Editor auf Phones nutzte nur rund die halbe Pane-Höhe: die
+Sticky-Werkzeugleiste klemmte am Boden des Inhalts statt am Pane-Boden,
+darunter blieb Totspace (Nutzer-Screenshot, Dez 2026). Ursache:
+`.editor-root` wurde in der Flex-Spalte `.editor-inner` nicht gestreckt,
+`position: sticky; bottom: 0` klebte daher an der Inhaltshöhe. Fix per
+CSS: `.editor-root.toolbar-bottom` und dessen `.editor-mount` wachsen in
+den freien Pane-Rest; das Desktop-Layout (`toolbarPlacement="top"`) ist
+unberührt.
+
+Zudem schrumpfte die App beim Öffnen der Softtastatur nicht: ab
+targetSdk 35 erzwingt Edge-to-Edge, dass `adjustResize` das Fenster nicht
+mehr verkleinert; die Tastatur kommt nur als IME-Inset an und verdeckte
+den Editor-Unterbau. `MainActivity` setzt den unteren Margin der WebView
+(das Content-View der Activity, wry: `setContentView(webView)`) auf die
+Tastaturhöhe, mit Animations-Callback, damit die App der Tastatur-
+Animation folgt statt zu springen. Padding geht nicht (die WebView
+ignoriert Padding für Web-Inhalt, dokumentiert in der Klassenkommentar-
+Historie). Der Web-Inhalt läuft um: Viewport schrumpft, Werkzeugleiste
+und Bottom-Nav bleiben über der Tastatur.
+
+Geräte-Verifikation auf einem Xiaomi 2405CRPFDG („dizi", Android 16 /
+API 36), release-signierter APK (per `adb install -r` über v0.3.0
+installiert, Daten erhalten): Editor öffnet in voller Pane-Höhe mit
+Toolbar unten am Pane; Tastatur schrumpft die App, Eingabezeile und
+Toolbar komplett sichtbar; nach dem Zuschlagen der Tastatur volle Höhe
+zurück. Suite 590/590, `svelte-check` 0 Fehler, Kotlin-Compile
+(`compileUniversalDebugKotlin`) sauber. Die Test-Notiz wurde auf dem
+Gerät danach wieder gelöscht.

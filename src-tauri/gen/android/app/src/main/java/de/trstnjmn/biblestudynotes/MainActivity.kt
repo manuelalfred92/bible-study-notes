@@ -3,17 +3,21 @@ package de.trstnjmn.biblestudynotes
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
 /**
  * Nicht-generierter Einstiegspunkt (add-android-build).
  *
- * Zwei Geräte-Verhalten, die die Tauri-Vorgabe so nicht mitbringt:
+ * Drei Geräte-Verhalten, die die Tauri-Vorgabe so nicht mitbringt:
  *
  * 1. **Immersive Systemleisten** — Nutzer-Wunsch (Dez 2026): Die App
  *    nutzt den ganzen Bildschirm. Status- und Navigationsleiste sind
@@ -35,6 +39,15 @@ import androidx.core.view.WindowInsetsControllerCompat
  *    Editor schließen bzw. zurück in den Notizen-Bereich. Erst wenn
  *    nichts mehr zurückzuholen ist, antwortet das JS mit `"exit"` und
  *    die Activity wird beendet.
+ *
+ * 3. **Tastatur schrumpft die App** — ab Android 15 (targetSdk 35+)
+ *    erzwingt Edge-to-Edge, dass `adjustResize` das Fenster nicht mehr
+ *    verkleinert; die Tastatur kommt nur als IME-Inset an und würde
+ *    den Editor-Unterbau (Werkzeugleiste, Eingabezeile) verdecken. Die
+ *    WebView ist das Content-View der Activity (wry:
+ *    `setContentView(webView)`); ein unterer Margin zieht sie über die
+ *    Tastatur hinaus, der Web-Inhalt läuft um (Viewport schrumpft, das
+ *    App-Grid nutzt `height: 100 %`). Padding geht wie unter 1. nicht.
  */
 class MainActivity : TauriActivity() {
   private var webView: WebView? = null
@@ -81,6 +94,49 @@ class MainActivity : TauriActivity() {
     // der Fensterhintergrund des Themes nur in der Ladephase, da die
     // Immersion den ganzen Bildschirm nutzt.
     webView.setBackgroundColor(Color.TRANSPARENT)
+    applyImeResize(webView)
+  }
+
+  /**
+   * Hält die WebView über der Tastatur (Klassenkommentar, Punkt 3).
+   *
+   * Der IME-Inset-Listener setzt den unteren Margin der WebView auf
+   * die Tastaturhöhe — beim Zuschlagen der Tastatur auf 0 zurück. Der
+   * Animations-Callback begleitet die Tastatur-Animation, damit nicht
+   * einmal gesprungen, sondern mitgezogen wird (`DISPATCH_MODE_STOP`:
+   * die WebView ist ein Blatt, die Insets müssen nicht weiter).
+   */
+  private fun applyImeResize(webView: WebView) {
+    ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
+      applyImeBottomMargin(view, insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+      insets
+    }
+    ViewCompat.setWindowInsetsAnimationCallback(
+      webView,
+      object :
+        WindowInsetsAnimationCompat.Callback(
+          WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_STOP,
+        )
+      {
+        override fun onProgress(
+          insets: WindowInsetsCompat,
+          runningAnimations: List<WindowInsetsAnimationCompat>,
+        ): WindowInsetsCompat {
+          applyImeBottomMargin(webView, insets.getInsets(WindowInsetsCompat.Type.ime()).bottom)
+          return insets
+        }
+      },
+    )
+  }
+
+  /** Unteren Margin der WebView setzen; Layout-Params sind die der
+   *  ContentFrameLayouts (`FrameLayout.LayoutParams`, erbt von
+   *  `MarginLayoutParams`). */
+  private fun applyImeBottomMargin(view: View, imeBottomPx: Int) {
+    val params = view.layoutParams as? ViewGroup.MarginLayoutParams ?: return
+    if (params.bottomMargin == imeBottomPx) return
+    params.bottomMargin = imeBottomPx
+    view.layoutParams = params
   }
 
   /** Blendet Status- und Navigationsleiste aus; Wischen holt sie transient zurück. */
