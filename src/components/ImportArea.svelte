@@ -15,6 +15,7 @@
     dismissImportMessages,
   } from "../lib/importFlow.svelte";
   import { appStatus } from "../lib/status.svelte";
+  import ImportHint from "./ImportHint.svelte";
   import NwtImportDialog from "./NwtImportDialog.svelte";
   import MwbImportDialog from "./MwbImportDialog.svelte";
   import GenericImportDialog from "./GenericImportDialog.svelte";
@@ -74,6 +75,7 @@
             auf diesem Gerät gespeichert.
           {:else}
             Noch nicht importiert.
+            <ImportHint kind="bible" compact />
           {/if}
         </div>
       </div>
@@ -86,6 +88,7 @@
             Zuletzt importiert am {formatDate(appStatus.lastWorkbookImportAt)}.
           {:else}
             Noch kein Arbeitsheft importiert.
+            <ImportHint kind="workbook" compact />
           {/if}
         </div>
       </div>
@@ -124,12 +127,12 @@
   </div>
 
   <div class="action-card" data-testid="import-card-generic">
-    <div class="action-head">Eigene EPUB-Datei</div>
+    <div class="action-head">Eigene EPUB- oder RTF-Datei</div>
     <p class="action-desc">
-      Wähle ein beliebiges EPUB. Die App wandelt jedes Inhaltsdokument in eine
-      bearbeitbare Notiz um — Überschriften, Listen, fett/kursiv und Zitate
-      bleiben erhalten. In der Vorschau bestimmst du die Dokumente und kannst
-      eine Kategorie zuweisen.
+      Wähle ein beliebiges EPUB oder eine RTF-Datei. Die App wandelt jedes
+      Inhaltsdokument (bei RTF: die Datei) in eine bearbeitbare Notiz um —
+      Überschriften, Listen, fett/kursiv und Zitate bleiben erhalten. In der
+      Vorschau bestimmst du die Dokumente und kannst eine Kategorie zuweisen.
     </p>
     <button
       type="button"
@@ -172,13 +175,13 @@
   }
   .import-title {
     margin: 0;
-    font-size: 22px;
+    font-size: 1.375rem;
     font-weight: 800;
     letter-spacing: -0.02em;
   }
   .import-sub {
     margin: 0;
-    font-size: 13px;
+    font-size: 0.8125rem;
     color: var(--muted);
   }
   .banner {
@@ -187,7 +190,7 @@
     gap: 10px;
     padding: 10px 12px;
     border-radius: 12px;
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 600;
   }
   .banner span {
@@ -210,7 +213,7 @@
     border-radius: 8px;
     background: transparent;
     color: inherit;
-    font-size: 16px;
+    font-size: 1rem;
     line-height: 1;
     cursor: pointer;
   }
@@ -232,13 +235,13 @@
   }
   .status-label {
     flex: none;
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 750;
     color: var(--muted);
     width: 150px;
   }
   .status-desc {
-    font-size: 13px;
+    font-size: 0.8125rem;
     color: var(--text);
   }
   .action-card {
@@ -251,13 +254,13 @@
     box-shadow: var(--shadow-soft);
   }
   .action-head {
-    font-size: 15px;
+    font-size: 0.9375rem;
     font-weight: 800;
     letter-spacing: -0.01em;
   }
   .action-desc {
     margin: 0;
-    font-size: 13px;
+    font-size: 0.8125rem;
     color: var(--muted);
     line-height: 1.5;
   }

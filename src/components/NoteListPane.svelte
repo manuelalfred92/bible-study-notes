@@ -14,6 +14,11 @@
     setSearchQuery,
     type Tag,
   } from "../lib/state.svelte";
+  import FolderTree from "./FolderTree.svelte";
+  import NoteContextMenu from "./NoteContextMenu.svelte";
+  import FolderPickerDialog from "./FolderPickerDialog.svelte";
+  import { platform } from "../lib/platform.svelte";
+  import type { NoteSummary } from "../lib/api";
 
   // --- Kategorie-Filter (einziger Klassen-Filter) ---------------------------
   // Tags sind in der App als „Kategorien" bezeichnet (Spec: unify-
@@ -120,6 +125,79 @@
     };
   });
 
+  // --- Kontextmenü + Ordner-Picker (add-note-folders Task 4.1/4.2) ---------
+  // Auslöser: Rechtsklick (contextmenu), langer Druck (~500 ms, Touch) und
+  // der ⋯-Button (auf Android sichtbar, Desktop per Hover). Beide Aktionen
+  // öffnen denselben Ordner-Picker, vorbelegt mit dem aktuellen Ordner.
+  let menuNote = $state<{
+    id: string;
+    title: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  let pickerReq = $state<{
+    id: string;
+    title: string;
+    mode: "move" | "copy";
+    folderId: string | null;
+  } | null>(null);
+  let pickerSel = $state<string | null>(null);
+
+  function openNoteMenu(note: NoteSummary, x: number, y: number): void {
+    // Android: langer Druck UND nativer contextmenu feuern nacheinander —
+    // das Menü darf nicht doppert/umspringen.
+    if (menuNote?.id === note.id) return;
+    menuNote = { id: note.id, title: note.title, x, y };
+  }
+
+  function startPicker(note: NoteSummary, mode: "move" | "copy"): void {
+    menuNote = null;
+    pickerSel = note.folderId;
+    pickerReq = { id: note.id, title: note.title, mode, folderId: note.folderId };
+  }
+
+  // Langer Druck: Timer auf touchstart; Bewegung oder frühes Loslassen
+  // bricht ab. Nach dem Auslösen unterdrückt touchend den synthetischen
+  // Klick (Textauswahl/Navigation stört das Menü nicht).
+  const LONG_PRESS_MS = 500;
+  let pressTimer: ReturnType<typeof setTimeout> | undefined;
+  let pressFired = false;
+  let suppressClick = false;
+
+  function pressStart(note: NoteSummary, e: TouchEvent): void {
+    const t = e.touches?.[0];
+    const x = t?.clientX ?? 0;
+    const y = t?.clientY ?? 0;
+    pressFired = false;
+    pressTimer = setTimeout(() => {
+      pressFired = true;
+      openNoteMenu(note, x, y);
+    }, LONG_PRESS_MS);
+  }
+
+  function pressCancel(): void {
+    if (pressTimer !== undefined) clearTimeout(pressTimer);
+    pressTimer = undefined;
+  }
+
+  function pressEnd(e: TouchEvent): void {
+    pressCancel();
+    if (pressFired) {
+      // Verhindert den synthetischen Klick + die Textauswahl-Geste.
+      e.preventDefault();
+      suppressClick = true;
+      pressFired = false;
+    }
+  }
+
+  function cardClick(note: NoteSummary): void {
+    if (suppressClick) {
+      suppressClick = false;
+      return;
+    }
+    requestSelectNote(note.id);
+  }
+
   // Tags beim Mount laden (Liste + Zähler).
   $effect(() => {
     refreshTags();
@@ -156,6 +234,9 @@
       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
     </button>
   </header>
+
+  <!-- Ordner-Baum über Suche + Kategorie-Filter (Spec: note-folders). -->
+  <FolderTree />
 
   <div class="search-box">
     <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></svg>
@@ -250,7 +331,11 @@
     {#if !ui.notesLoaded}
       <p class="empty">Lokaler Speicher wird vorbereitet …</p>
     {:else if notes.length === 0}
-      {#if ui.activeTagId}
+      {#if ui.activeFolderId}
+        <p class="empty" data-testid="list-empty-folder">
+          Keine Notizen in diesem Ordner.
+        </p>
+      {:else if ui.activeTagId}
         <p class="empty" data-testid="list-empty-tag">
           Keine Notizen mit dieser Kategorie.
         </p>
@@ -259,12 +344,22 @@
       {/if}
     {:else}
       {#each notes as note (note.id)}
-        <article class={["note-card", ui.selectedNoteId === note.id && "active"]}>
+        <article
+          class={["note-card", ui.selectedNoteId === note.id && "active"]}
+          oncontextmenu={(e) => {
+            e.preventDefault();
+            openNoteMenu(note, e.clientX, e.clientY);
+          }}
+        >
           <button
             type="button"
             class="note-card-hit"
             data-testid={`note-card-${note.id}`}
-            onclick={() => requestSelectNote(note.id)}
+            onclick={() => cardClick(note)}
+            ontouchstart={(e) => pressStart(note, e)}
+            ontouchmove={pressCancel}
+            ontouchend={(e) => pressEnd(e)}
+            ontouchcancel={pressCancel}
           >
             <span class="note-card-title">{note.title}</span>
             <span class="note-card-snippet">{note.snippet}</span>
@@ -287,10 +382,53 @@
           >
             <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13" /><path d="M10 11v6M14 11v6" /></svg>
           </button>
+          <button
+            type="button"
+            class={["note-more", platform() === "android" && "touch-always"]}
+            aria-label={`Aktionen für Notiz „${note.title}“`}
+            data-testid={`note-more-${note.id}`}
+            onclick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              openNoteMenu(note, r.left, r.bottom);
+            }}
+          >
+            <svg class="ico ico-sm" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none" />
+              <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+              <circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none" />
+            </svg>
+          </button>
         </article>
       {/each}
     {/if}
   </div>
+
+  {#if menuNote}
+    <NoteContextMenu
+      x={menuNote.x}
+      y={menuNote.y}
+      noteTitle={menuNote.title}
+      onMove={() => {
+        const note = notes.find((n) => n.id === menuNote?.id);
+        if (note) startPicker(note, "move");
+      }}
+      onCopy={() => {
+        const note = notes.find((n) => n.id === menuNote?.id);
+        if (note) startPicker(note, "copy");
+      }}
+      onClose={() => (menuNote = null)}
+    />
+  {/if}
+
+  {#if pickerReq}
+    <FolderPickerDialog
+      bind:selected={pickerSel}
+      noteId={pickerReq.id}
+      noteTitle={pickerReq.title}
+      mode={pickerReq.mode}
+      onDone={() => (pickerReq = null)}
+    />
+  {/if}
 </section>
 
 <style>
@@ -310,7 +448,7 @@
     justify-content: space-between;
   }
   .list-title {
-    font-size: 20px;
+    font-size: 1.25rem;
     font-weight: 800;
     letter-spacing: -0.03em;
     margin: 0;
@@ -337,7 +475,7 @@
   }
   .search-box {
     margin: 4px 14px 10px;
-    height: 44px;
+    min-height: 44px;
     border-radius: 12px;
     background: var(--panel-2);
     display: flex;
@@ -360,14 +498,14 @@
      überlagert die Liste mit denselben Flächen/Linien/Tokens. */
   .cat-trigger {
     width: 100%;
-    height: 44px;
+    min-height: 44px;
     padding: 0 12px;
     border: 1px solid transparent;
     border-radius: 10px;
     background: var(--panel-3);
     color: var(--muted);
     font-family: inherit;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 650;
     display: flex;
     align-items: center;
@@ -413,14 +551,14 @@
   }
   .cat-option {
     width: 100%;
-    height: 44px;
+    min-height: 44px;
     padding: 0 10px;
     border: 1px solid transparent;
     border-radius: 8px;
     background: transparent;
     color: var(--muted);
     font-family: inherit;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 650;
     display: flex;
     align-items: center;
@@ -444,7 +582,7 @@
   }
   .cat-count {
     margin-left: auto;
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 650;
     color: var(--faint);
   }
@@ -480,7 +618,7 @@
        Suchfeld) — der schmale 30-px-Icon-Button wirkte neben dem
        Dropdown wie ein Fehlbetrag; auf Touch-Layouts gilt ohnehin 44 px. */
     width: 44px;
-    height: 44px;
+    min-height: 44px;
     border-radius: 10px;
     border: 1px solid var(--line-strong);
     background: var(--panel-3);
@@ -513,7 +651,7 @@
     color: var(--faint);
     text-align: center;
     padding: 32px 16px;
-    font-size: 13.5px;
+    font-size: 0.84375rem;
   }
   .note-card {
     position: relative;
@@ -539,11 +677,17 @@
     width: 100%;
     text-align: left;
     padding: 11px 12px;
-    padding-right: 48px;
+    /* Platz für die beiden Karten-Buttons (Löschen + ⋯). */
+    padding-right: 76px;
     display: flex;
     flex-direction: column;
     gap: 5px;
     border-radius: 14px;
+    /* Langer Druck soll keine Textauswahl-Geste auslösen (die stört das
+       Kontextmenü); die Karte ist ohnehin eine Schaltfläche. */
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
   .note-delete {
     position: absolute;
@@ -568,9 +712,39 @@
     color: var(--danger);
     background: var(--panel-3);
   }
+  /* ⋯-Button (Kontextmenü): wie der Lösch-Button per Hover erreichbar,
+     auf Android (platform_kind) immer sichtbar. */
+  .note-more {
+    position: absolute;
+    top: 4px;
+    right: 38px;
+    width: 30px;
+    height: 30px;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    color: var(--faint);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .note-card:hover .note-more,
+  .note-card:focus-within .note-more,
+  .note-more:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .note-more.touch-always {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .note-more:hover {
+    color: var(--text);
+    background: var(--panel-3);
+  }
   /* Auf Touch-Geräten ohne Hover ist der Button immer erreichbar. */
   @media (hover: none) {
-    .note-delete {
+    .note-delete,
+    .note-more {
       opacity: 1;
       pointer-events: auto;
     }
@@ -581,14 +755,24 @@
       height: 44px;
       border-radius: 10px;
     }
+    /* 44×44-Buttons nebeneinander: ⋯ hinter dem Löschen. */
+    .note-more {
+      width: 44px;
+      height: 44px;
+      border-radius: 10px;
+      right: 52px;
+    }
+    .note-card-hit {
+      padding-right: 100px;
+    }
   }
   .note-card-title {
-    font-size: 13.5px;
+    font-size: 0.84375rem;
     font-weight: 700;
     line-height: 1.3;
   }
   .note-card-snippet {
-    font-size: 12px;
+    font-size: 0.75rem;
     line-height: 1.45;
     color: var(--muted);
     display: -webkit-box;
@@ -612,7 +796,7 @@
     min-width: 0;
   }
   .tag-chip {
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     font-weight: 650;
     color: var(--muted);
     background: var(--panel-3);

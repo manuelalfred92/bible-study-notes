@@ -5,6 +5,8 @@ import appearanceSrc from "./AppearanceSection.svelte?raw";
 import {
   appearance,
   initTheme,
+  FONT_SIZE_MIN,
+  FONT_SIZE_MAX,
   type AppearanceAdapter,
   type AppearanceState,
 } from "../lib/theme.svelte";
@@ -146,15 +148,57 @@ describe("AppearanceSection", () => {
     expect(adapter.store.customAccent).toBe("#9a3f3f");
   });
 
-  it("Schriftgröße-Slider wirkt sofort auf den Content-Token", async () => {
+  it("Schriftgröße-Slider wirkt sofort auf Content- und App-Token (Issue #25)", async () => {
     render(AppearanceSection);
     const slider = screen.getByTestId("font-size") as HTMLInputElement;
     await fireEvent.input(slider, { target: { value: "22" } });
     expect(appearance.fontSize).toBe(22);
     expect(screen.getByTestId("font-size-value").textContent).toBe("22");
     expect(root.style.getPropertyValue("--content-font-size")).toBe("22px");
+    // App-weite Skalierung: Root-Token folgt dem Slider; `:root` in
+    // app.css setzt `font-size: var(--font-size)` daraus.
+    expect(root.style.getPropertyValue("--font-size")).toBe("22px");
     await flush();
     expect(adapter.store.fontSize).toBe(22);
+  });
+
+  it("Minus/Plus-Buttons ändern die Schriftgröße stufenweise (Issue #25)", async () => {
+    render(AppearanceSection);
+    const minus = screen.getByTestId("font-size-minus") as HTMLButtonElement;
+    const plus = screen.getByTestId("font-size-plus") as HTMLButtonElement;
+    const start = appearance.fontSize; // Default 16.
+
+    await fireEvent.click(plus);
+    expect(appearance.fontSize).toBe(start + 1);
+    expect(screen.getByTestId("font-size-value").textContent).toBe(
+      String(start + 1),
+    );
+    expect(root.style.getPropertyValue("--font-size")).toBe(`${start + 1}px`);
+
+    await fireEvent.click(minus);
+    await fireEvent.click(minus);
+    expect(appearance.fontSize).toBe(start - 1);
+    // Der Slider spiegelt den neuen Wert.
+    expect(
+      (screen.getByTestId("font-size") as HTMLInputElement).value,
+    ).toBe(String(start - 1));
+    await flush();
+    expect(adapter.store.fontSize).toBe(start - 1);
+  });
+
+  it("Schrittbuttons sind an den Grenzen deaktiviert", async () => {
+    render(AppearanceSection);
+    const slider = screen.getByTestId("font-size") as HTMLInputElement;
+    const minus = screen.getByTestId("font-size-minus") as HTMLButtonElement;
+    const plus = screen.getByTestId("font-size-plus") as HTMLButtonElement;
+
+    await fireEvent.input(slider, { target: { value: String(FONT_SIZE_MIN) } });
+    expect(minus.disabled).toBe(true);
+    expect(plus.disabled).toBe(false);
+
+    await fireEvent.input(slider, { target: { value: String(FONT_SIZE_MAX) } });
+    expect(plus.disabled).toBe(true);
+    expect(minus.disabled).toBe(false);
   });
 
   it("Schriftart und Zeilenabstand werden über Auswahlfelder gesetzt", async () => {
@@ -208,5 +252,19 @@ describe("AppearanceSection CSS-Quelle", () => {
   it("Schemaraster ist am Phone 2-spaltig und ab 1024px 3-spaltig", () => {
     expect(src).toContain("grid-template-columns: repeat(2, 1fr)");
     expect(src).toMatch(/min-width:\s*1024px[\s\S]*repeat\(3,\s*1fr\)/);
+  });
+
+  it("Schrittbuttons der Schriftgröße haben am Phone 44px-Ziele", () => {
+    // Desktop: 32px-Fläche in der Slider-Zeile; im Phone-Media-Query
+    // volle 44px-Touch-Ziele (Issue #25).
+    const start = src.indexOf(".font-step {");
+    expect(start).toBeGreaterThan(-1);
+    const desktop = src.slice(start, src.indexOf("}", start));
+    expect(desktop).toContain("width: 32px");
+    expect(desktop).toContain("height: 32px");
+    const mq = src.indexOf("@media (max-width: 699px)");
+    expect(mq).toBeGreaterThan(-1);
+    const mobile = src.slice(mq);
+    expect(mobile).toMatch(/\.font-step\s*\{[^}]*width:\s*44px[^}]*height:\s*44px/);
   });
 });

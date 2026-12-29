@@ -1,20 +1,22 @@
 <script lang="ts">
   /**
-   * Generischer EPUB-Import-Dialog (Task 6.2/6.3, OpenSpec content-import):
-   * listet die erkannten Inhaltsdokumente mit Kontrollfeld (alle
-   * vorausgewählt), editierbarem Notiztitel und einer Tag-Auswahl, die auf
-   * alle erzeugten Notizen angewendet wird. „Importieren" legt je
-   * ausgewähltem Dokument eine Notiz an (ein Transakt, Formatierung bleibt
-   * erhalten). Bei deaktivierter Vorschau-Einstellung zeigt derselbe Dialog
-   * die Kompakt-Bestätigung mit der Dokumentanzahl. Abbrechen legt keine
-   * Notiz an.
+   * Generischer Datei-Import-Dialog (Task 6.2/6.3 + Issue #15, OpenSpec
+   * content-import): listet die erkannten Inhaltsdokumente mit
+   * Kontrollfeld (alle vorausgewählt), editierbarem Notiztitel und einer
+   * Tag-Auswahl, die auf alle erzeugten Notizen angewendet wird. „Importieren"
+   * legt je ausgewähltem Dokument eine Notiz an (ein Transakt, Formatierung
+   * bleibt erhalten); eine RTF-Datei erscheint als ein Dokument. Bei
+   * deaktivierter Vorschau-Einstellung zeigt derselbe Dialog die
+   * Kompakt-Bestätigung mit der Dokumentanzahl. Abbrechen legt keine Notiz an.
    */
   import {
     importFlow,
     closeImportDialog,
     confirmGenericImport,
+    setSingleNote,
   } from "../lib/importFlow.svelte";
   import { tagsState } from "../lib/state.svelte";
+  import FolderPickerDialog from "./FolderPickerDialog.svelte";
 
   let primaryBtn = $state<HTMLButtonElement>();
 
@@ -74,7 +76,7 @@
           </svg>
         </div>
         <div>
-          <div class="modal-title" id="generic-dialog-title">EPUB-Import</div>
+          <div class="modal-title" id="generic-dialog-title">Datei-Import</div>
           <div class="modal-sub">
             {#if compact}
               Bitte bestätigen, bevor die Notizen angelegt werden.
@@ -90,7 +92,7 @@
         {#if compact}
           <!-- Kompakt-Bestätigung (Vorschau aus): Dateityp + Anzahl. -->
           <p class="compact-summary" data-testid="generic-compact-summary">
-            EPUB · {totalDocs} {docWord}
+            Datei · {totalDocs} {docWord}
           </p>
         {:else}
           <div class="doc-list" data-testid="generic-doc-list">
@@ -108,18 +110,29 @@
                       (e.currentTarget as HTMLInputElement).checked,
                     )}
                 />
-                <input
-                  type="text"
-                  class="doc-title"
-                  data-testid={`generic-doc-title-${doc.docId}`}
-                  value={doc.title}
-                  aria-label={`Notiztitel für Dokument ${doc.docId}`}
-                  oninput={(e) =>
-                    setDocTitle(
-                      doc.docId,
-                      (e.currentTarget as HTMLInputElement).value,
-                    )}
-                />
+                {#if importFlow.singleNote}
+                  <!-- Gesamtnotiz-Modus (Issue #17): je Dokument nur die
+                       Erkennung als Hinweis, ein Titel zählt (unten). -->
+                  <span
+                    class="doc-title-static"
+                    data-testid={`generic-doc-label-${doc.docId}`}
+                  >
+                    {doc.title}
+                  </span>
+                {:else}
+                  <input
+                    type="text"
+                    class="doc-title"
+                    data-testid={`generic-doc-title-${doc.docId}`}
+                    value={doc.title}
+                    aria-label={`Notiztitel für Dokument ${doc.docId}`}
+                    oninput={(e) =>
+                      setDocTitle(
+                        doc.docId,
+                        (e.currentTarget as HTMLInputElement).value,
+                      )}
+                  />
+                {/if}
               </div>
             {/each}
           </div>
@@ -151,6 +164,39 @@
             {/if}
           </div>
         {/if}
+
+        <!-- Zielordner (Spec: note-folders Task 5.1): chargenweite Auswahl,
+             gilt für alle aus diesem Import erzeugten Notizen. -->
+        <FolderPickerDialog section bind:selected={importFlow.importFolderId} />
+
+        <!-- Gesamtnotiz-Option (Issue #17): alle ausgewählten Dokumente zu
+             einer Notiz zusammenführen; ein gemeinsamer Titel. -->
+        <div class="single-row">
+          <label class="single-label">
+            <input
+              type="checkbox"
+              data-testid="generic-single-note"
+              checked={importFlow.singleNote}
+              onchange={(e) =>
+                setSingleNote(
+                  (e.currentTarget as HTMLInputElement).checked,
+                )}
+            />
+            Als eine gesamte Notiz hinzufügen
+          </label>
+          {#if importFlow.singleNote}
+            <input
+              type="text"
+              class="single-title"
+              data-testid="generic-single-title"
+              value={importFlow.singleNoteTitle}
+              aria-label="Titel der gesamten Notiz"
+              oninput={(e) =>
+                importFlow.singleNoteTitle =
+                  (e.currentTarget as HTMLInputElement).value}
+            />
+          {/if}
+        </div>
 
         {#if importFlow.error}
           <p class="error" data-testid="dialog-error" role="alert">
@@ -240,12 +286,12 @@
     stroke-linejoin: round;
   }
   .modal-title {
-    font-size: 18px;
+    font-size: 1.125rem;
     font-weight: 800;
     letter-spacing: -0.02em;
   }
   .modal-sub {
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
     margin-top: 3px;
   }
@@ -286,7 +332,7 @@
     background: var(--panel);
     color: var(--text);
     font-family: inherit;
-    font-size: 13.5px;
+    font-size: 0.84375rem;
   }
   .doc-title:focus-visible {
     outline: 2px solid var(--accent);
@@ -294,16 +340,61 @@
   }
   .selected-count {
     margin: 0;
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
     text-align: center;
+  }
+  .single-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel-3);
+  }
+  .single-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.8125rem;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .single-label input {
+    flex: none;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .single-title {
+    min-height: 36px;
+    padding: 6px 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    background: var(--panel);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.84375rem;
+  }
+  .single-title:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .doc-title-static {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: 0.84375rem;
   }
   .tag-section {
     display: grid;
     gap: 8px;
   }
   .tag-headline {
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 700;
     color: var(--text);
   }
@@ -313,7 +404,7 @@
   }
   .tag-empty {
     margin: 0;
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
   }
   .tag-picker {
@@ -328,7 +419,7 @@
     border-radius: 999px;
     padding: 6px 14px;
     font: inherit;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 650;
     cursor: pointer;
   }
@@ -347,7 +438,7 @@
     border-radius: 12px;
     background: var(--accent-soft);
     color: var(--accent-dark);
-    font-size: 14px;
+    font-size: 0.875rem;
     font-weight: 750;
     text-align: center;
   }
@@ -357,7 +448,7 @@
     border-radius: 12px;
     background: color-mix(in srgb, var(--danger) 12%, var(--panel));
     color: var(--danger);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
     overflow-wrap: anywhere;
   }
@@ -385,7 +476,7 @@
   }
   .busy-text {
     margin: 0;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     color: var(--muted);
     text-align: center;
   }
@@ -422,7 +513,7 @@
       min-height: 44px;
       padding: 0 14px;
       border-radius: 10px;
-      font-size: 13px;
+      font-size: 0.8125rem;
     }
   }
 </style>

@@ -8,6 +8,8 @@
    * dann deaktiviert.
    */
   import { importFlow, closeImportDialog, createPastedNote } from "../lib/importFlow.svelte";
+  import { tagsState } from "../lib/state.svelte";
+  import FolderPickerDialog from "./FolderPickerDialog.svelte";
 
   let text = $state("");
   let confirmBtn = $state<HTMLButtonElement>();
@@ -48,8 +50,15 @@
     if (e.key === "Escape") closeImportDialog();
   }
 
+  function toggleTag(tagId: string): void {
+    const current = importFlow.pasteTagIds;
+    const idx = current.indexOf(tagId);
+    if (idx >= 0) current.splice(idx, 1);
+    else current.push(tagId);
+  }
+
   async function onCreate(): Promise<void> {
-    const ok = await createPastedNote(text);
+    const ok = await createPastedNote(text, [...importFlow.pasteTagIds]);
     if (!ok) return; // Fehler bleiben im Dialog (Banner), erneuter Versuch möglich.
     text = "";
   }
@@ -93,6 +102,33 @@
             text = (e.currentTarget as HTMLTextAreaElement).value;
           }}
         ></textarea>
+
+        <div class="tag-section" data-testid="paste-tag-section">
+          <div class="tag-headline">
+            Kategorie zuweisen <span class="tag-hint">(optional)</span>
+          </div>
+          {#if tagsState.list.length === 0}
+            <p class="tag-empty">Noch keine Kategorien vorhanden.</p>
+          {:else}
+            <div class="tag-picker" data-testid="paste-tag-picker">
+              {#each tagsState.list as tag (tag.id)}
+                <button
+                  type="button"
+                  class={["tag-pick", importFlow.pasteTagIds.includes(tag.id) && "on"]}
+                  aria-pressed={importFlow.pasteTagIds.includes(tag.id)}
+                  data-testid={`paste-tag-${tag.id}`}
+                  onclick={() => toggleTag(tag.id)}
+                >
+                  {tag.name}
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+
+        <!-- Zielordner (Spec: note-folders Task 5.1): Die Notiz landet im
+             gewählten Ordner; „Ohne Ordner“ ist vorausgewählt. -->
+        <FolderPickerDialog section bind:selected={importFlow.importFolderId} />
 
         <p class="hint" data-testid="paste-hint">
           {#if text.trim()}
@@ -186,12 +222,12 @@
     stroke-linejoin: round;
   }
   .modal-title {
-    font-size: 18px;
+    font-size: 1.125rem;
     font-weight: 800;
     letter-spacing: -0.02em;
   }
   .modal-sub {
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
     margin-top: 3px;
   }
@@ -201,7 +237,7 @@
     gap: 8px;
   }
   .field-label {
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 700;
     color: var(--muted);
   }
@@ -213,7 +249,7 @@
     background: var(--panel-2);
     color: var(--text);
     font-family: inherit;
-    font-size: 14px;
+    font-size: 0.875rem;
     line-height: 1.5;
     resize: vertical;
   }
@@ -221,9 +257,54 @@
     outline: 2px solid var(--accent);
     outline-offset: 1px;
   }
+  .tag-section {
+    display: grid;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .tag-headline {
+    font-size: 0.8125rem;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .tag-hint {
+    font-weight: 500;
+    color: var(--muted);
+  }
+  .tag-empty {
+    margin: 0;
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .tag-picker {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .tag-pick {
+    min-height: 36px;
+    border: 1px solid var(--line-strong);
+    background: var(--panel);
+    color: var(--muted);
+    border-radius: 999px;
+    padding: 6px 14px;
+    font: inherit;
+    font-size: 0.78125rem;
+    font-weight: 650;
+    cursor: pointer;
+  }
+  .tag-pick:hover {
+    background: var(--panel-3);
+    color: var(--text);
+  }
+  .tag-pick.on {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-dark);
+  }
   .hint {
     margin: 4px 0 0;
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
   }
   .error {
@@ -232,13 +313,13 @@
     border-radius: 12px;
     background: color-mix(in srgb, var(--danger) 12%, var(--panel));
     color: var(--danger);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
     overflow-wrap: anywhere;
   }
   .busy-text {
     margin: 0;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     color: var(--muted);
     text-align: center;
   }
@@ -275,7 +356,7 @@
       min-height: 44px;
       padding: 0 14px;
       border-radius: 10px;
-      font-size: 13px;
+      font-size: 0.8125rem;
     }
   }
 </style>

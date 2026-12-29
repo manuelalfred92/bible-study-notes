@@ -78,12 +78,12 @@
   }
   .brand-name {
     font-weight: 800;
-    font-size: 15px;
+    font-size: 0.9375rem;
     letter-spacing: -0.02em;
     white-space: nowrap;
   }
   .brand-sub {
-    font-size: 11px;
+    font-size: 0.6875rem;
     color: var(--muted);
     margin-top: 1px;
     white-space: nowrap;
@@ -94,7 +94,7 @@
     gap: 7px;
   }
   :global(.nav-item) {
-    height: 44px;
+    min-height: 44px;
     border: 1px solid transparent;
     border-radius: 10px;
     padding: 0 12px;
@@ -103,7 +103,7 @@
     gap: 10px;
     background: transparent;
     color: var(--muted);
-    font-size: 13.5px;
+    font-size: 0.84375rem;
     font-weight: 600;
     width: 100%;
     text-align: left;
@@ -142,7 +142,7 @@
     background: transparent;
     color: var(--muted);
     font-family: inherit;
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 600;
     text-align: left;
     cursor: pointer;

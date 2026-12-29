@@ -12,8 +12,10 @@
     importFlow,
     closeImportDialog,
     confirmMwbImport,
+    setSingleNote,
     type MwbWeekRow,
   } from "../lib/importFlow.svelte";
+  import FolderPickerDialog from "./FolderPickerDialog.svelte";
 
   let primaryBtn = $state<HTMLButtonElement>();
 
@@ -146,18 +148,29 @@
                       (e.currentTarget as HTMLInputElement).checked,
                     )}
                 />
-                <input
-                  type="text"
-                  class="week-title"
-                  data-testid={`mwb-week-title-${week.weekId}`}
-                  value={week.title}
-                  aria-label={`Notiztitel für Woche ${week.weekId}`}
-                  oninput={(e) =>
-                    setWeekTitle(
-                      week.weekId,
-                      (e.currentTarget as HTMLInputElement).value,
-                    )}
-                />
+                {#if importFlow.singleNote}
+                  <!-- Gesamtnotiz-Modus (Issue #17): je Woche nur die
+                       Erkennung als Hinweis, ein Titel zählt (unten). -->
+                  <span
+                    class="week-title-static"
+                    data-testid={`mwb-week-label-${week.weekId}`}
+                  >
+                    {week.title}
+                  </span>
+                {:else}
+                  <input
+                    type="text"
+                    class="week-title"
+                    data-testid={`mwb-week-title-${week.weekId}`}
+                    value={week.title}
+                    aria-label={`Notiztitel für Woche ${week.weekId}`}
+                    oninput={(e) =>
+                      setWeekTitle(
+                        week.weekId,
+                        (e.currentTarget as HTMLInputElement).value,
+                      )}
+                  />
+                {/if}
                 {#if isExisting(week)}
                   <!-- Issue #13: Hinweis am jeweiligen Datum. -->
                   <span
@@ -174,6 +187,39 @@
             {selectedCount} von {totalWeeks} {weekWord} ausgewählt
           </p>
         {/if}
+
+        <!-- Zielordner (Spec: note-folders Task 5.1): chargenweite Auswahl,
+             gilt für alle aus diesem Import erzeugten Notizen. -->
+        <FolderPickerDialog section bind:selected={importFlow.importFolderId} />
+
+        <!-- Gesamtnotiz-Option (Issue #17): alle ausgewählten Wochen zu
+             einer Notiz zusammenführen; ein gemeinsamer Titel. -->
+        <div class="single-row">
+          <label class="single-label">
+            <input
+              type="checkbox"
+              data-testid="mwb-single-note"
+              checked={importFlow.singleNote}
+              onchange={(e) =>
+                setSingleNote(
+                  (e.currentTarget as HTMLInputElement).checked,
+                )}
+            />
+            Als eine gesamte Notiz hinzufügen
+          </label>
+          {#if importFlow.singleNote}
+            <input
+              type="text"
+              class="single-title"
+              data-testid="mwb-single-title"
+              value={importFlow.singleNoteTitle}
+              aria-label="Titel der gesamten Notiz"
+              oninput={(e) =>
+                importFlow.singleNoteTitle =
+                  (e.currentTarget as HTMLInputElement).value}
+            />
+          {/if}
+        </div>
 
         {#if existingCount > 0}
           <!-- Issue #13: bereits importierte Wochen werden übersprungen. -->
@@ -270,12 +316,12 @@
     stroke-linejoin: round;
   }
   .modal-title {
-    font-size: 18px;
+    font-size: 1.125rem;
     font-weight: 800;
     letter-spacing: -0.02em;
   }
   .modal-sub {
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
     margin-top: 3px;
   }
@@ -295,7 +341,7 @@
     border-radius: 9px;
     padding: 5px 12px;
     font: inherit;
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 650;
     cursor: pointer;
   }
@@ -335,7 +381,7 @@
     background: var(--panel);
     color: var(--text);
     font-family: inherit;
-    font-size: 13.5px;
+    font-size: 0.84375rem;
   }
   .week-title:focus-visible {
     outline: 2px solid var(--accent);
@@ -347,7 +393,7 @@
     border-radius: 999px;
     background: var(--panel-3);
     color: var(--muted);
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 650;
     white-space: nowrap;
   }
@@ -357,15 +403,60 @@
     border-radius: 12px;
     background: var(--accent-soft);
     color: var(--accent-dark);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
     text-align: center;
   }
   .selected-count {
     margin: 0;
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
     text-align: center;
+  }
+  .single-row {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel-3);
+  }
+  .single-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.8125rem;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .single-label input {
+    flex: none;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .single-title {
+    min-height: 36px;
+    padding: 6px 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    background: var(--panel);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.84375rem;
+  }
+  .single-title:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+  .week-title-static {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted);
+    font-size: 0.84375rem;
   }
   .compact-summary {
     margin: 0;
@@ -373,7 +464,7 @@
     border-radius: 12px;
     background: var(--accent-soft);
     color: var(--accent-dark);
-    font-size: 14px;
+    font-size: 0.875rem;
     font-weight: 750;
     text-align: center;
   }
@@ -383,7 +474,7 @@
     border-radius: 12px;
     background: color-mix(in srgb, var(--danger) 12%, var(--panel));
     color: var(--danger);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
     overflow-wrap: anywhere;
   }
@@ -411,7 +502,7 @@
   }
   .busy-text {
     margin: 0;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     color: var(--muted);
     text-align: center;
   }
@@ -448,7 +539,7 @@
       min-height: 44px;
       padding: 0 14px;
       border-radius: 10px;
-      font-size: 13px;
+      font-size: 0.8125rem;
     }
   }
 </style>

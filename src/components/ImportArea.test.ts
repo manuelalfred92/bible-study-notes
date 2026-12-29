@@ -5,7 +5,9 @@
  * transaktionaler Commit (Erfolg/Fehler), MWB-Auswahl mit Kontrollfeldern
  * und editierbaren Titeln sowie der Paste-Fallback (leerer Inhalt legt keine
  * Notiz an, Absatzumbrüche bleiben erhalten, neue Notiz startet ohne
- * Kategorie, `sourceKind: paste`).
+ * Kategorie, `sourceKind: paste`). Zu jedem Import außer NWT fragt die
+ * Bestätigung den Zielordner (note-folders Task 5.1): chargenweite Auswahl,
+ * „Ohne Ordner“ vorausgewählt, neue Ordner direkt im Picker anlegbar.
  *
  * Alle Inhalte sind synthetisch (Content-Regel: keine echten Publications-
  * Texte im Test); Datei-Dialog und Import-Befehle sind gemockt. Die
@@ -17,14 +19,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import ImportArea from "./ImportArea.svelte";
 import { open } from "@tauri-apps/plugin-dialog";
-import { backend, notes, refreshNotes, refreshTags } from "../lib/state.svelte";
+import { backend, foldersState, notes, refreshFolders, refreshNotes, refreshTags } from "../lib/state.svelte";
 import { resetSettings, setBool } from "../lib/settings.svelte";
 import { resetAppStatus } from "../lib/status.svelte";
 import { importFlow, resetImportFlow } from "../lib/importFlow.svelte";
 import {
+  detectImportKind,
   genericImportCommit,
+  genericImportCommitSingle,
   genericImportPreview,
   mwbImportCommit,
+  mwbImportCommitSingle,
   mwbImportPreview,
   nwtImportCommit,
   nwtImportPreview,
@@ -43,20 +48,26 @@ vi.mock("../lib/api", async (importOriginal) => {
     ...actual,
     nwtImportPreview: vi.fn(),
     nwtImportCommit: vi.fn(),
+    detectImportKind: vi.fn(),
     mwbImportPreview: vi.fn(),
     mwbImportCommit: vi.fn(),
+    mwbImportCommitSingle: vi.fn(),
     genericImportPreview: vi.fn(),
     genericImportCommit: vi.fn(),
+    genericImportCommitSingle: vi.fn(),
   };
 });
 
 const mockedOpen = vi.mocked(open);
 const nwtPreviewMock = vi.mocked(nwtImportPreview);
 const nwtCommitMock = vi.mocked(nwtImportCommit);
+const detectKindMock = vi.mocked(detectImportKind);
 const mwbPreviewMock = vi.mocked(mwbImportPreview);
 const mwbCommitMock = vi.mocked(mwbImportCommit);
+const mwbCommitSingleMock = vi.mocked(mwbImportCommitSingle);
 const genericPreviewMock = vi.mocked(genericImportPreview);
 const genericCommitMock = vi.mocked(genericImportCommit);
+const genericCommitSingleMock = vi.mocked(genericImportCommitSingle);
 
 /** Synthetische NWT-Vorschau (keine echten Publications-Metadaten). */
 const NWT_PREVIEW: NwtPreview = {
@@ -129,6 +140,8 @@ beforeEach(async () => {
   await backend.resetAll();
   // Notizliste an den leeren Stand angleichen (resetAll leert nur den Speicher).
   await refreshNotes();
+  // Auch der Ordner-Baum: sonst trägt ein Test alte Knoten in den nächsten.
+  await refreshFolders();
   // Zwischenablage-Mock der vorherigen Tests zurücknehmen.
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
@@ -138,10 +151,15 @@ beforeEach(async () => {
   mockedOpen.mockResolvedValue(null);
   nwtPreviewMock.mockReset();
   nwtCommitMock.mockReset();
+  detectKindMock.mockReset();
+  // Standard: Datei ist kein Arbeitsheft → generischer Pfad (Issue #17).
+  detectKindMock.mockResolvedValue("generic");
   mwbPreviewMock.mockReset();
   mwbCommitMock.mockReset();
+  mwbCommitSingleMock.mockReset();
   genericPreviewMock.mockReset();
   genericCommitMock.mockReset();
+  genericCommitSingleMock.mockReset();
 });
 
 afterEach(() => {
@@ -332,7 +350,7 @@ describe("MWB-Import (10.4)", () => {
     expect(mwbCommitMock).toHaveBeenCalledWith("prev-mwb-test", [
       { weekId: 1, title: "Mein Wochen-Titel" },
       { weekId: 3, title: "Dritter Beitrag (synthetisch)" },
-    ]);
+    ], null);
     await vi.waitFor(() =>
       expect(screen.queryByTestId("mwb-dialog")).toBeNull(),
     );
@@ -375,7 +393,7 @@ describe("MWB-Import (10.4)", () => {
     await fireEvent.click(screen.getByTestId("mwb-import-confirm"));
     expect(mwbCommitMock).toHaveBeenCalledWith("prev-mwb-test", [
       { weekId: 2, title: "Zweiter Beitrag (synthetisch)" },
-    ]);
+    ], null);
   });
 
   it("leerer editierter Titel fällt auf den erkannten Wochen-Titel zurück", async () => {
@@ -396,7 +414,7 @@ describe("MWB-Import (10.4)", () => {
     await fireEvent.click(screen.getByTestId("mwb-import-confirm"));
     expect(mwbCommitMock).toHaveBeenCalledWith("prev-mwb-test", [
       { weekId: 1, title: "Erster Beitrag (synthetisch)" },
-    ]);
+    ], null);
   });
 
   it("ohne Auswahl bleibt „Importieren“ deaktiviert", async () => {
@@ -437,7 +455,7 @@ describe("MWB-Import (10.4)", () => {
       { weekId: 1, title: "Erster Beitrag (synthetisch)" },
       { weekId: 2, title: "Zweiter Beitrag (synthetisch)" },
       { weekId: 3, title: "Dritter Beitrag (synthetisch)" },
-    ]);
+    ], null);
   });
 
   it("bereits importierte Wochen: Hinweis, abgewählt und deaktiviert (13)", async () => {
@@ -493,7 +511,7 @@ describe("MWB-Import (10.4)", () => {
       { weekId: 1, title: "Erster Beitrag (synthetisch)" },
       { weekId: 2, title: "Zweiter Beitrag (überarbeitet)" },
       { weekId: 3, title: "Dritter Beitrag (synthetisch)" },
-    ]);
+    ], null);
   });
 
   it("Kompakt-Bestätigung zählt bereits importierte Wochen ab (13)", async () => {
@@ -516,7 +534,7 @@ describe("MWB-Import (10.4)", () => {
     expect(mwbCommitMock).toHaveBeenCalledWith("prev-mwb-test", [
       { weekId: 1, title: "Erster Beitrag (synthetisch)" },
       { weekId: 3, title: "Dritter Beitrag (synthetisch)" },
-    ]);
+    ], null);
   });
 
   it("ungültige Datei zeigt den Fehler ohne Dialog", async () => {
@@ -535,6 +553,22 @@ describe("MWB-Import (10.4)", () => {
 });
 
 describe("Generischer EPUB-Import (6.2/6.3)", () => {
+  it("Dateiauswahl lässt EPUB und RTF zu (Issue #15)", async () => {
+    chooseFile("/tmp/eigene-epub");
+    genericPreviewMock.mockResolvedValue(GENERIC_PREVIEW);
+    genericCommitMock.mockResolvedValue({ noteCount: 1 });
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-generic-btn"));
+    await screen.findByTestId("generic-dialog");
+
+    expect(mockedOpen).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filters: [expect.objectContaining({ extensions: ["epub", "rtf"] })],
+      }),
+    );
+  });
+
   it("zeigt alle Dokumente vorausgewählt und editiert Titel", async () => {
     chooseFile("/tmp/eigene-epub");
     genericPreviewMock.mockResolvedValue(GENERIC_PREVIEW);
@@ -562,7 +596,7 @@ describe("Generischer EPUB-Import (6.2/6.3)", () => {
     await fireEvent.click(screen.getByTestId("generic-import-confirm"));
     expect(genericCommitMock).toHaveBeenCalledWith("prev-generic-test", [
       { docId: 1, title: "Mein Kapitel" },
-    ], []);
+    ], [], null);
     await vi.waitFor(() =>
       expect(screen.queryByTestId("generic-dialog")).toBeNull(),
     );
@@ -601,7 +635,7 @@ describe("Generischer EPUB-Import (6.2/6.3)", () => {
     expect(genericCommitMock).toHaveBeenCalledWith("prev-generic-test", [
       { docId: 1, title: "Einleitung (synthetisch)" },
       { docId: 2, title: "Hauptteil (synthetisch)" },
-    ], [tag.id]);
+    ], [tag.id], null);
     await vi.waitFor(() =>
       expect(screen.queryByTestId("generic-dialog")).toBeNull(),
     );
@@ -649,7 +683,137 @@ describe("Generischer EPUB-Import (6.2/6.3)", () => {
     await fireEvent.click(screen.getByTestId("generic-import-confirm"));
     expect(genericCommitMock).toHaveBeenCalledWith("prev-generic-test", [
       { docId: 1, title: "Einleitung (synthetisch)" },
-    ], []);
+    ], [], null);
+  });
+});
+
+describe("Formaterkennung + Gesamtnotiz (Issue #17)", () => {
+  it("Datei-Import prüft zuerst und lädt ein Arbeitsheft in den Wochen-Dialog", async () => {
+    chooseFile("/tmp/eigene-datei");
+    detectKindMock.mockResolvedValue("mwb");
+    mwbPreviewMock.mockResolvedValue(MWB_PREVIEW);
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-generic-btn"));
+    // Erkennung läuft vor dem Dialog und bekommt den gewählten Pfad.
+    expect(detectKindMock).toHaveBeenCalledWith("/tmp/eigene-datei");
+    // Passendes Dialog: Wochen-Auswahl statt Dokument-Auswahl.
+    await screen.findByTestId("mwb-dialog");
+    expect(screen.queryByTestId("generic-dialog")).toBeNull();
+    expect(genericPreviewMock).not.toHaveBeenCalled();
+  });
+
+  it("lädt eine Datei ohne Wochen-Struktur in den Dokument-Dialog", async () => {
+    chooseFile("/tmp/eigene-datei");
+    detectKindMock.mockResolvedValue("generic");
+    genericPreviewMock.mockResolvedValue(GENERIC_PREVIEW);
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-generic-btn"));
+    expect(detectKindMock).toHaveBeenCalledWith("/tmp/eigene-datei");
+    await screen.findByTestId("generic-dialog");
+    expect(mwbPreviewMock).not.toHaveBeenCalled();
+  });
+
+  it("fällt bei Erkennungsfehler auf den generischen Pfad zurück", async () => {
+    chooseFile("/tmp/eigene-datei");
+    detectKindMock.mockRejectedValue(new Error("Erkennung fehlgeschlagen"));
+    genericPreviewMock.mockResolvedValue(GENERIC_PREVIEW);
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-generic-btn"));
+    // Der generische Pfad zeigt die konkrete Meldung der Datei.
+    await screen.findByTestId("generic-dialog");
+  });
+
+  it("MWB: „Als eine gesamte Notiz hinzufügen“ führt alle Wochen zusammen", async () => {
+    chooseFile("/tmp/arbeitsheft");
+    mwbPreviewMock.mockResolvedValue(MWB_PREVIEW);
+    mwbCommitSingleMock.mockResolvedValue({ noteCount: 1 });
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-mwb-btn"));
+    await screen.findByTestId("mwb-dialog");
+
+    const toggle = screen.getByTestId("mwb-single-note") as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    await fireEvent.click(toggle);
+
+    // Ein Titel-Feld erscheint, mit dem Titel der ersten Woche vorbelegt.
+    const title = screen.getByTestId("mwb-single-title") as HTMLInputElement;
+    expect(title.value).toBe("Erster Beitrag (synthetisch)");
+    // Einzeltitel werden durch statische Hinweise ersetzt.
+    expect(screen.queryByTestId("mwb-week-title-1")).toBeNull();
+    expect(screen.getByTestId("mwb-week-label-1").textContent).toContain(
+      "Erster Beitrag",
+    );
+
+    await typeInto(title, "Mein Gesamt-Heft");
+    await fireEvent.click(screen.getByTestId("mwb-import-confirm"));
+
+    expect(mwbCommitSingleMock).toHaveBeenCalledWith(
+      "prev-mwb-test",
+      "Mein Gesamt-Heft",
+      [1, 2, 3],
+      null,
+    );
+    expect(mwbCommitMock).not.toHaveBeenCalled();
+  });
+
+  it("Datei-Import: „Als eine gesamte Notiz hinzufügen“ führt alle Dokumente zusammen", async () => {
+    const tag = await backend.createTag("Bibliothek");
+    await refreshTags();
+    chooseFile("/tmp/eigene-epub");
+    genericPreviewMock.mockResolvedValue(GENERIC_PREVIEW);
+    genericCommitSingleMock.mockResolvedValue({ noteCount: 1 });
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-generic-btn"));
+    await screen.findByTestId("generic-dialog");
+
+    await fireEvent.click(
+      screen.getByTestId("generic-single-note") as HTMLInputElement,
+    );
+    const title = screen.getByTestId("generic-single-title") as HTMLInputElement;
+    expect(title.value).toBe("Einleitung (synthetisch)");
+    expect(screen.queryByTestId("generic-doc-title-1")).toBeNull();
+    expect(screen.getByTestId("generic-doc-label-1").textContent).toContain(
+      "Einleitung",
+    );
+
+    // Kategorie bleibt wählbar und kommt auf die Gesamtnotiz.
+    await fireEvent.click(screen.getByTestId(`generic-tag-${tag.id}`));
+    await typeInto(title, "Sammel-Notiz");
+
+    await fireEvent.click(screen.getByTestId("generic-import-confirm"));
+    expect(genericCommitSingleMock).toHaveBeenCalledWith(
+      "prev-generic-test",
+      "Sammel-Notiz",
+      [1, 2],
+      [tag.id],
+      null,
+    );
+    expect(genericCommitMock).not.toHaveBeenCalled();
+  });
+
+  it("Gesamtnotiz wieder abwählen stellt die Einzeltitel zurück", async () => {
+    chooseFile("/tmp/arbeitsheft");
+    mwbPreviewMock.mockResolvedValue(MWB_PREVIEW);
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-mwb-btn"));
+    await screen.findByTestId("mwb-dialog");
+
+    await fireEvent.click(
+      screen.getByTestId("mwb-single-note") as HTMLInputElement,
+    );
+    expect(screen.getByTestId("mwb-single-title")).toBeTruthy();
+    // Wieder abwählen: Einzeltitel-Felder sind zurück, Titel verworfen.
+    await fireEvent.click(
+      screen.getByTestId("mwb-single-note") as HTMLInputElement,
+    );
+    expect(screen.queryByTestId("mwb-single-title")).toBeNull();
+    expect(screen.getByTestId("mwb-week-title-1")).toBeTruthy();
   });
 });
 
@@ -686,7 +850,7 @@ describe("Text einfügen (10.7)", () => {
     expect(createSpy).toHaveBeenCalledTimes(1);
     const input = createSpy.mock.calls[0][0];
     expect(input.title).toBe("Gedanke zum Studienabend");
-    expect(input.tagIds).toBeUndefined();
+    expect(input.tagIds).toEqual([]);
     expect(input.sourceKind).toBe("paste");
 
     // Die Notiz ist im Bereich sichtbar (bearbeitbare Notiz), ohne Kategorien.
@@ -696,6 +860,30 @@ describe("Text einfügen (10.7)", () => {
     expect(screen.getByTestId("import-success").textContent).toContain(
       "angelegt",
     );
+  });
+
+  it("übernimmt die gewählte Kategorie (Issue #16)", async () => {
+    const tag = await backend.createTag("Studium");
+    await refreshTags();
+    const createSpy = vi.spyOn(backend, "createNote");
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-paste-btn"));
+    await screen.findByTestId("paste-dialog");
+    const tagBtn = screen.getByTestId(`paste-tag-${tag.id}`);
+    expect(tagBtn.getAttribute("aria-pressed")).toBe("false");
+    await fireEvent.click(tagBtn);
+    expect(tagBtn.getAttribute("aria-pressed")).toBe("true");
+
+    await typeInto(screen.getByTestId("paste-textarea") as HTMLTextAreaElement, "Notiz mit Kategorie");
+    await fireEvent.click(screen.getByTestId("paste-confirm"));
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("paste-dialog")).toBeNull(),
+    );
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    expect(createSpy.mock.calls[0][0].tagIds).toEqual([tag.id]);
+    expect(notes[0].tags).toEqual([tag]);
   });
 
   it("Absatzumbrüche bleiben als Absätze erhalten", async () => {
@@ -759,5 +947,169 @@ describe("Text einfügen (10.7)", () => {
     expect(
       (screen.getByTestId("paste-confirm") as HTMLButtonElement).disabled,
     ).toBe(true);
+  });
+});
+
+describe("Zielordner beim Import (5.1)", () => {
+  it("MWB-Dialog fragt den Zielordner ab; „Ohne Ordner“ ist vorausgewählt", async () => {
+    chooseFile("/tmp/arbeitsheft");
+    mwbPreviewMock.mockResolvedValue(MWB_PREVIEW);
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-mwb-btn"));
+    await screen.findByTestId("mwb-dialog");
+    expect(screen.getByTestId("folder-picker-section")).toBeTruthy();
+    // Standard ist die Wurzel; der Commit trägt bis zur Wahl `null`.
+    expect(screen.getByTestId("picker-root").getAttribute("aria-selected")).toBe(
+      "true",
+    );
+  });
+
+  it("MWB: der gewählte Ordner gilt chargenweit für den Commit", async () => {
+    const folder = await backend.folders.create("Studienordner");
+    await refreshFolders();
+    chooseFile("/tmp/arbeitsheft");
+    mwbPreviewMock.mockResolvedValue(MWB_PREVIEW);
+    mwbCommitMock.mockResolvedValue({ noteCount: 3 });
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-mwb-btn"));
+    await screen.findByTestId("mwb-dialog");
+    const row = screen.getByTestId(`picker-${folder.id}`);
+    expect(row.getAttribute("aria-selected")).toBe("false");
+    await fireEvent.click(row);
+    expect(row.getAttribute("aria-selected")).toBe("true");
+
+    await fireEvent.click(screen.getByTestId("mwb-import-confirm"));
+    // Alle Wochen desselben Imports landen im gewählten Ordner.
+    expect(mwbCommitMock).toHaveBeenCalledWith(
+      "prev-mwb-test",
+      [
+        { weekId: 1, title: "Erster Beitrag (synthetisch)" },
+        { weekId: 2, title: "Zweiter Beitrag (synthetisch)" },
+        { weekId: 3, title: "Dritter Beitrag (synthetisch)" },
+      ],
+      folder.id,
+    );
+  });
+
+  it("MWB: „Neuer Ordner …“ legt den Ordner an und wählt ihn", async () => {
+    chooseFile("/tmp/arbeitsheft");
+    mwbPreviewMock.mockResolvedValue(MWB_PREVIEW);
+    mwbCommitSingleMock.mockResolvedValue({ noteCount: 1 });
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-mwb-btn"));
+    await screen.findByTestId("mwb-dialog");
+    await fireEvent.click(screen.getByTestId("picker-new"));
+    await typeInto(screen.getByTestId("picker-new-name"), "Neue Studies");
+    await fireEvent.click(screen.getByTestId("picker-new-confirm"));
+
+    // Der Ordner existiert und ist als Auswahl gesetzt.
+    await vi.waitFor(() => expect(foldersState.list).toHaveLength(1));
+    const created = foldersState.list[0];
+    expect(created.name).toBe("Neue Studies");
+    await vi.waitFor(() =>
+      expect(
+        screen.getByTestId(`picker-${created.id}`).getAttribute("aria-selected"),
+      ).toBe("true"),
+    );
+
+    // Einzelnote-Commit trägt denselben Ordner.
+    await fireEvent.click(screen.getByTestId("mwb-single-note"));
+    await fireEvent.click(screen.getByTestId("mwb-import-confirm"));
+    expect(mwbCommitSingleMock).toHaveBeenCalledWith(
+      "prev-mwb-test",
+      expect.any(String),
+      [1, 2, 3],
+      created.id,
+    );
+  });
+
+  it("generischer Dialog fragt den Zielordner ab und reicht ihn an den Commit", async () => {
+    const folder = await backend.folders.create("Bücher");
+    await refreshFolders();
+    chooseFile("/tmp/eigene-epub");
+    genericPreviewMock.mockResolvedValue(GENERIC_PREVIEW);
+    genericCommitMock.mockResolvedValue({ noteCount: 2 });
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-generic-btn"));
+    await screen.findByTestId("generic-dialog");
+    expect(screen.getByTestId("folder-picker-section")).toBeTruthy();
+    await fireEvent.click(screen.getByTestId(`picker-${folder.id}`));
+
+    await fireEvent.click(screen.getByTestId("generic-import-confirm"));
+    expect(genericCommitMock).toHaveBeenCalledWith(
+      "prev-generic-test",
+      [
+        { docId: 1, title: "Einleitung (synthetisch)" },
+        { docId: 2, title: "Hauptteil (synthetisch)" },
+      ],
+      [],
+      folder.id,
+    );
+  });
+
+  it("Paste-Notiz landet im gewählten Ordner", async () => {
+    const folder = await backend.folders.create("Tagebuch");
+    await refreshFolders();
+    const createSpy = vi.spyOn(backend, "createNote");
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-paste-btn"));
+    await screen.findByTestId("paste-dialog");
+    expect(screen.getByTestId("folder-picker-section")).toBeTruthy();
+    await fireEvent.click(screen.getByTestId(`picker-${folder.id}`));
+
+    await typeInto(
+      screen.getByTestId("paste-textarea") as HTMLTextAreaElement,
+      "Gedanke im Ordner",
+    );
+    await fireEvent.click(screen.getByTestId("paste-confirm"));
+    await vi.waitFor(() =>
+      expect(screen.queryByTestId("paste-dialog")).toBeNull(),
+    );
+
+    expect(createSpy.mock.calls[0][0].folderId).toBe(folder.id);
+    // Die angelegte Notiz trägt den Ordner auch im gelisteten Zustand.
+    expect(notes).toHaveLength(1);
+    expect(notes[0].folderId).toBe(folder.id);
+  });
+
+  it("NWT-Dialog stellt keine Ordnerfrage (Bibel-Daten)", async () => {
+    chooseFile("/tmp/synthetisch");
+    nwtPreviewMock.mockResolvedValue(NWT_PREVIEW);
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-nwt-btn"));
+    await screen.findByTestId("nwt-dialog");
+    expect(screen.queryByTestId("folder-picker-section")).toBeNull();
+    expect(screen.queryByTestId("folder-picker")).toBeNull();
+  });
+
+  it("Abbrechen verwirft die Ordnerauswahl — der nächste Öffnung startet frisch", async () => {
+    const folder = await backend.folders.create("Tempo");
+    await refreshFolders();
+    chooseFile("/tmp/arbeitsheft");
+    mwbPreviewMock.mockResolvedValue(MWB_PREVIEW);
+    await mountArea();
+
+    await fireEvent.click(screen.getByTestId("import-mwb-btn"));
+    await screen.findByTestId("mwb-dialog");
+    await fireEvent.click(screen.getByTestId(`picker-${folder.id}`));
+    expect(importFlow.importFolderId).toBe(folder.id);
+    await fireEvent.click(screen.getByTestId("mwb-cancel"));
+
+    // Erneutes Öffnen: „Ohne Ordner“ wieder vorausgewählt.
+    await fireEvent.click(screen.getByTestId("import-mwb-btn"));
+    await screen.findByTestId("mwb-dialog");
+    expect(importFlow.importFolderId).toBeNull();
+    expect(screen.getByTestId("picker-root").getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(
+      screen.getByTestId(`picker-${folder.id}`).getAttribute("aria-selected"),
+    ).toBe("false");
   });
 });

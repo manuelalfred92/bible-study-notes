@@ -43,7 +43,15 @@
     wrapIn,
     lift,
   } from "prosemirror-commands";
-  import { history, undo, redo, undoDepth, redoDepth } from "prosemirror-history";
+  import {
+    history,
+    undo,
+    redo,
+    undoNoScroll,
+    redoNoScroll,
+    undoDepth,
+    redoDepth,
+  } from "prosemirror-history";
   import {
     inputRules,
     wrappingInputRule,
@@ -76,6 +84,7 @@
   import { insertReference, type PickerSelection } from "../lib/insertion";
   import type { NoteEditorApi } from "../lib/noteEditor.svelte";
   import { settings, setBool } from "../lib/settings.svelte";
+  import { platform } from "../lib/platform.svelte";
   import { currentLayout } from "../lib/layout.svelte";
   import { setActiveArea } from "../lib/state.svelte";
   import { externalOpenSearch } from "../lib/api";
@@ -949,7 +958,19 @@
         ],
       }),
     ];
-    editorPlugins = [history(), keymap(baseKeymap), refPlugin, ...rules];
+    // Undo/Redo per Tastatur nur auf Desktop (#24); auf Mobile übernimmt
+    // das Betriebssystem die Tastenkürzel bzw. die Editor-Toolbar.
+    const plugins: Plugin[] = [history()];
+    if (platform() === "desktop") {
+      plugins.push(
+        keymap({
+          "Mod-z": undoNoScroll,
+          "Mod-Shift-z": redoNoScroll,
+          "Mod-y": redoNoScroll,
+        }),
+      );
+    }
+    editorPlugins = [...plugins, keymap(baseKeymap), refPlugin, ...rules];
     view = new EditorView(mountEl, {
       state: EditorState.create({
         doc,
@@ -1058,7 +1079,7 @@
       aria-pressed={active.h1}
       aria-label="Überschrift 1"
       data-testid="fmt-h1"
-      style="font-size:11px;font-weight:800"
+      style="font-size:0.6875rem;font-weight:800"
       onclick={() => toggleHeading(1)}
     >H1</button>
     <button
@@ -1067,7 +1088,7 @@
       aria-pressed={active.h2}
       aria-label="Überschrift 2"
       data-testid="fmt-h2"
-      style="font-size:12px;font-weight:700"
+      style="font-size:0.75rem;font-weight:700"
       onclick={() => toggleHeading(2)}
     >H2</button>
     <span class="tool-sep" aria-hidden="true"></span>
@@ -1087,7 +1108,7 @@
       aria-pressed={active.ol}
       aria-label="Nummerierte Liste"
       data-testid="fmt-ol"
-      style="font-size:11px"
+      style="font-size:0.6875rem"
       onclick={() => run(toggleListCommand("ordered_list"))}
     >1.</button>
     <button
@@ -1457,7 +1478,7 @@
     background: var(--panel);
     color: var(--danger);
     box-shadow: var(--shadow);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
     line-height: 1.45;
   }
@@ -1490,7 +1511,7 @@
     align-items: center;
     gap: 10px;
     padding: 8px 14px;
-    font-size: 14px;
+    font-size: 0.875rem;
     border-bottom: 1px solid var(--line);
     background: var(--accent-soft);
     color: var(--text);
@@ -1521,7 +1542,7 @@
     border: 0 !important;
     background: none !important;
     color: var(--muted) !important;
-    font-size: 14px;
+    font-size: 0.875rem;
   }
   /* Style-/Link-Popover (Task 4.2): unter der Werkzeugleiste verankert
      (Phone-Leiste unten: darüber). Klick außerhalb/Escape schließt. */
@@ -1548,7 +1569,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     color: var(--muted);
   }
   .rt-pop-clear {
@@ -1559,7 +1580,7 @@
     background: var(--panel);
     color: var(--text);
     font: inherit;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
     cursor: pointer;
   }
@@ -1605,7 +1626,7 @@
     background: var(--panel-2);
     color: var(--text);
     font: inherit;
-    font-size: 13px;
+    font-size: 0.8125rem;
   }
   .rt-link-row button {
     min-height: 32px;
@@ -1615,7 +1636,7 @@
     background: var(--panel);
     color: var(--text);
     font: inherit;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
     cursor: pointer;
   }
@@ -1626,7 +1647,7 @@
   }
   /* Glyphen der Farb-/Größen-Knöpfe (A mit Farbleiste bzw. zwei Größen). */
   .tool-color .tt-a {
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 700;
     line-height: 1;
   }
@@ -1644,7 +1665,7 @@
     background: color-mix(in srgb, var(--accent) 35%, transparent);
   }
   .tool-size .tt-a-small {
-    font-size: 9px;
+    font-size: 0.5625rem;
     font-weight: 700;
     line-height: 1;
   }

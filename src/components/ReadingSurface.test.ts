@@ -8,6 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { tick } from "svelte";
 import ReadingSurface from "./ReadingSurface.svelte";
 import { ui, setActiveArea, setSearchQuery } from "../lib/state.svelte";
 import { watchLayout } from "../lib/layout.svelte";
@@ -42,6 +43,14 @@ vi.mock("../lib/noteEditor.svelte", async (importOriginal) => {
     })),
   };
 });
+
+const platformState = vi.hoisted(() => ({
+  kind: "desktop" as "desktop" | "android",
+}));
+
+vi.mock("../lib/platform.svelte", () => ({
+  platform: () => platformState.kind,
+}));
 
 const verseTextMock = vi.mocked(bibleVerseText);
 const posSetMock = vi.mocked(readingStateSet);
@@ -83,6 +92,7 @@ function surfaceKind(): string | null {
 
 beforeEach(async () => {
   setActiveArea("notizen");
+  platformState.kind = "desktop";
   ui.activeTagId = null;
   setSearchQuery("");
   resetSettings();
@@ -168,6 +178,66 @@ describe("Placement-Matrix (readerOpenIn × Layout)", () => {
   });
 });
 
+describe("Desktop-Popup-Größe ändern (Issue #14)", () => {
+  function pointer(
+    el: HTMLElement,
+    type: string,
+    clientX: number,
+    clientY: number,
+  ): void {
+    const ev = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      clientX,
+      clientY,
+    });
+    Object.defineProperty(ev, "pointerId", { value: 1 });
+    fireEvent(el, ev);
+  }
+
+  it("zieht den Griff, begrenzt die Größe und persistiert sie", async () => {
+    setSetting("readerOpenIn", "popup");
+    render(ReadingSurface);
+    await openPsalm37();
+    const card = screen.getByTestId("reader-surface");
+    card.getBoundingClientRect = () =>
+      ({
+        left: 100,
+        top: 100,
+        right: 460,
+        bottom: 580,
+        width: 360,
+        height: 480,
+        x: 100,
+        y: 100,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const handle = screen.getByTestId("reader-resize-handle");
+
+    pointer(handle, "pointerdown", 460, 580);
+    pointer(handle, "pointermove", 540, 640);
+    pointer(handle, "pointerup", 540, 640);
+    await tick();
+
+    expect(card.style.width).toBe("440px");
+    expect(card.style.height).toBe("540px");
+    expect(JSON.parse(localStorage.getItem("bible-notes.readerPopupSize") ?? "{}")).toEqual({
+      width: 440,
+      height: 540,
+    });
+  });
+
+  it("auf Mobile gibt es keinen Größengriff", async () => {
+    platformState.kind = "android";
+    setViewport(390);
+    setSetting("readerOpenIn", "popup");
+    render(ReadingSurface);
+    await openPsalm37();
+    expect(screen.queryByTestId("reader-resize-handle")).toBeNull();
+  });
+});
+
 describe("Resize berechnet nur das Placement neu", () => {
   it("Layout-Wechsel bei offener Fläche verliert weder Zustand noch Referenz", async () => {
     render(ReadingSurface);
@@ -236,19 +306,6 @@ describe("Inhalt der Lesefläche", () => {
     });
     expect(screen.getByTestId("reader-ref").textContent).toBe("Ps 37:10");
     expect(screen.getByTestId("reader-surface").textContent).toContain("NWT");
-  });
-
-  it("der Kicker unterscheidet Notiz- und Bibel-Bereich-Quelle", async () => {
-    render(ReadingSurface);
-    openReference(
-      { book: 19, chapter: 37, from: 10, to: 10 },
-      { source: "area" },
-    );
-    await vi.waitFor(() => {
-      expect(screen.getByTestId("reader-surface").textContent).toContain(
-        "Aus dem Bibel-Bereich geöffnet",
-      );
-    });
   });
 
   it("die Position in der Notiz-Referenzliste erscheint („1 von 2“)", async () => {

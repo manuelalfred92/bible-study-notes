@@ -196,20 +196,20 @@
     min-width: 0;
   }
   .sheet-title {
-    font-size: 16px;
+    font-size: 1rem;
     font-weight: 800;
     letter-spacing: -0.02em;
     color: var(--text);
   }
   .sheet-sub {
-    font-size: 11px;
+    font-size: 0.6875rem;
     color: var(--muted);
     margin-top: 1px;
   }
   .sheet-close {
     flex: none;
     width: 30px;
-    height: 30px;
+    min-height: 30px;
     border-radius: 9px;
     border: 0;
     background: none;
@@ -261,7 +261,7 @@
   }
   .search-query-label {
     display: block;
-    font-size: 10px;
+    font-size: 0.625rem;
     font-weight: 700;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -269,7 +269,7 @@
   }
   .search-query-text {
     display: block;
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 650;
     color: var(--text);
     margin-top: 1px;
@@ -284,7 +284,7 @@
     color: var(--muted);
   }
   .search-note {
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     line-height: 1.5;
     color: var(--muted);
     margin-bottom: 11px;
@@ -341,13 +341,13 @@
   }
   .search-confirm-title {
     display: block;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 700;
     color: var(--text);
   }
   .search-confirm-sub {
     display: block;
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     color: var(--muted);
     margin-top: 1px;
   }
@@ -358,7 +358,7 @@
     border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--line));
     background: color-mix(in srgb, var(--danger) 10%, var(--panel));
     color: var(--danger);
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 600;
     line-height: 1.45;
   }
@@ -372,11 +372,11 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    height: 44px;
+    min-height: 44px;
     padding: 0 15px;
     border-radius: 13px;
     font-weight: 650;
-    font-size: 13px;
+    font-size: 0.8125rem;
     white-space: nowrap;
     border: 0;
     cursor: pointer;

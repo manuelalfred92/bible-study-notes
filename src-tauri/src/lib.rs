@@ -11,7 +11,9 @@ mod bible;
 mod data;
 mod db;
 mod epub;
+mod export;
 mod external;
+mod folders;
 mod model;
 mod notes;
 mod platform;
@@ -98,6 +100,12 @@ pub fn run() {
             notes::notes_get,
             notes::notes_update,
             notes::notes_delete,
+            notes::notes_set_folder,
+            notes::notes_duplicate,
+            folders::folder_create,
+            folders::folder_rename,
+            folders::folder_delete,
+            folders::folders_list,
             tags::tags_list,
             tags::tags_create,
             tags::tags_rename,
@@ -125,12 +133,17 @@ pub fn run() {
             epub::nwt_import_commit,
             epub::mwb_import_preview,
             epub::mwb_import_commit,
+            epub::mwb_import_commit_single,
             epub::generic_import_preview,
             epub::generic_import_commit,
+            epub::generic_import_commit_single,
+            epub::detect_import_kind,
             backup::backup_export,
             backup::backup_import_preview,
             backup::backup_import_commit,
             backup::markdown_export,
+            export::note_export,
+            platform::hide_mobile_keyboard,
         ])
         .run(tauri::generate_context!())
         .expect("Fehler beim Starten der App");

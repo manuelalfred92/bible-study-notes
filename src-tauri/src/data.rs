@@ -23,6 +23,20 @@ pub fn reset_all(
     // Tags inklusive Zuordnungen entfernen (note_tags cascaded über beide FK);
     // sonst tauchen Tags nach einem Neustart wieder auf.
     tx.execute("DELETE FROM tags", [])?;
+    // Ordner entfernen (Spec: settings — „Alle lokalen Daten löschen“).
+    // `parent_id … ON DELETE RESTRICT` lässt nur von unten nach oben löschen:
+    // Blätter (nicht als Parentreferenz vorkommend) zuerst, dann die nächste
+    // Ebene, bis die Tabelle leer ist. `NOT EXISTS` statt `NOT IN`, weil die
+    // Parent-Spalte NULL enthält und `NOT IN` damit nie wahr wäre.
+    loop {
+        let removed = tx.execute(
+            "DELETE FROM folders WHERE NOT EXISTS (SELECT 1 FROM folders AS c WHERE c.parent_id = folders.id)",
+            [],
+        )?;
+        if removed == 0 {
+            break;
+        }
+    }
     tx.execute("DELETE FROM settings", [])?;
     tx.execute("DELETE FROM reading_state", [])?;
     if include_bible {
@@ -82,6 +96,22 @@ mod tests {
             [],
         )
         .unwrap();
+        // Ordner mit Inhalt: reset muss auch die folders-Tabelle leeren.
+        conn.execute(
+            "INSERT INTO folders (id, name, name_fold, parent_id, created_at) VALUES ('f1', 'Studium', 'studium', NULL, 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO folders (id, name, name_fold, parent_id, created_at) VALUES ('f2', 'Briefe', 'briefe', 'f1', 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE notes SET folder_id = 'f1' WHERE id = 'n1'",
+            [],
+        )
+        .unwrap();
     }
 
     fn count(conn: &rusqlite::Connection, table: &str) -> i64 {
@@ -108,6 +138,7 @@ mod tests {
                 "settings",
                 "tags",
                 "note_tags",
+                "folders",
                 "bible_verses",
                 "bible_meta",
                 "reading_state",
@@ -132,8 +163,8 @@ mod tests {
         }
         {
             let conn = db.0.lock().unwrap();
-            // Notizen, Tags, Einstellungen und Lesestatus sind weg …
-            for table in ["notes", "settings", "tags", "note_tags", "reading_state"] {
+            // Notizen, Tags, Ordner, Einstellungen und Lesestatus sind weg …
+            for table in ["notes", "settings", "tags", "note_tags", "folders", "reading_state"] {
                 assert_eq!(count(&conn, table), 0, "{table} nicht geleert");
             }
             // … die Bibel bleibt erhalten (Spec: settings — Keep the Bible).

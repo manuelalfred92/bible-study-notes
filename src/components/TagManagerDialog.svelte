@@ -285,12 +285,12 @@
     border-bottom: 1px solid var(--line);
   }
   .modal-title {
-    font-size: 18px;
+    font-size: 1.125rem;
     font-weight: 800;
     letter-spacing: -0.02em;
   }
   .modal-sub {
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
     margin-top: 3px;
   }
@@ -320,14 +320,14 @@
   .rename-row input {
     flex: 1;
     min-width: 0;
-    height: 40px;
+    min-height: 40px;
     padding: 0 12px;
     border: 1px solid var(--line-strong);
     border-radius: 10px;
     background: var(--panel-2);
     color: var(--text);
     font: inherit;
-    font-size: 13px;
+    font-size: 0.8125rem;
   }
   .create-row input:focus,
   .rename-row input:focus {
@@ -335,19 +335,19 @@
     outline-offset: 1px;
   }
   .btn {
-    height: 40px;
+    min-height: 40px;
     padding: 0 14px;
     border: 1px solid transparent;
     border-radius: 10px;
     font-family: inherit;
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 650;
     cursor: pointer;
   }
   .btn-sm {
-    height: 32px;
+    min-height: 32px;
     padding: 0 10px;
-    font-size: 12px;
+    font-size: 0.75rem;
   }
   .btn:disabled {
     opacity: 0.55;
@@ -394,7 +394,7 @@
   }
   .confirm-box p {
     margin: 0;
-    font-size: 13px;
+    font-size: 0.8125rem;
     color: var(--text);
   }
   .confirm-actions {
@@ -404,12 +404,12 @@
   }
   .tag-error {
     margin: 0;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     color: var(--danger);
   }
   .tag-empty {
     margin: 0;
-    font-size: 13px;
+    font-size: 0.8125rem;
     color: var(--faint);
     text-align: center;
     padding: 18px 0;
@@ -432,13 +432,13 @@
     background: var(--panel);
   }
   .tag-name {
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 700;
     color: var(--text);
   }
   .tag-count {
     margin-left: auto;
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 650;
     color: var(--faint);
     white-space: nowrap;

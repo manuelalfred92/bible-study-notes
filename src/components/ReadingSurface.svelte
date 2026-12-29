@@ -28,6 +28,9 @@
   import { formatReference, type ReferenceBody } from "../lib/referenceEngine";
   import { bibleVerseText, readingStateSet } from "../lib/api";
   import { insertBibleReference } from "../lib/noteEditor.svelte";
+  import ImportHint from "./ImportHint.svelte";
+  import { dismissMobileKeyboard } from "../lib/mobileKeyboard";
+  import { platform } from "../lib/platform.svelte";
   import {
     reading,
     closeReader,
@@ -83,6 +86,9 @@
           document.activeElement instanceof HTMLElement
             ? document.activeElement
             : null;
+        // Auf Mobile die Soft-Tastatur schließen, damit das Popup frei
+        // sichtbar ist (#21); `restoreTo` bleibt fürs Schließen erhalten.
+        dismissMobileKeyboard();
       }
     } else if (wasOpen) {
       wasOpen = false;
@@ -185,11 +191,6 @@
     return `${n} ${n === 1 ? "Vers" : "Verse"}`;
   });
   const posLabel = $derived(noteRefPositionLabel());
-  const kicker = $derived(
-    reading.source === "note"
-      ? "Aus der Notiz geöffnet"
-      : "Aus dem Bibel-Bereich geöffnet",
-  );
 
   // --- Verschieben der Popup-Karte (Task 7.1, Issue #6) ----------------------
   // Die schwebende Karte (Desktop-Popup) lässt sich am Header ziehen. Die
@@ -263,6 +264,94 @@
   $effect(() => {
     if (!reading.open) dragPos = null;
   });
+
+  // --- Größe der Desktop-Popup-Karte ändern (Issue #14) ---------------------
+  // Alle Desktop-Plattformen (nicht Android/iOS); die Größe wird persistiert,
+  // die Position bleibt flüchtig.
+  const POPUP_SIZE_KEY = "bible-notes.readerPopupSize";
+  const MIN_W = 280;
+  const MIN_H = 220;
+  const MAX_W = 900;
+  const MAX_H = 900;
+
+  function clampSize(w: number, h: number): { width: number; height: number } {
+    return {
+      width: Math.min(Math.max(Math.round(w), MIN_W), MAX_W),
+      height: Math.min(Math.max(Math.round(h), MIN_H), MAX_H),
+    };
+  }
+
+  function loadPopupSize(): { width: number; height: number } | null {
+    try {
+      const raw = localStorage.getItem(POPUP_SIZE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { width?: unknown; height?: unknown };
+      if (typeof parsed.width !== "number" || typeof parsed.height !== "number") {
+        return null;
+      }
+      return clampSize(parsed.width, parsed.height);
+    } catch {
+      return null;
+    }
+  }
+
+  function savePopupSize(size: { width: number; height: number }): void {
+    try {
+      localStorage.setItem(POPUP_SIZE_KEY, JSON.stringify(size));
+    } catch {
+      // Speicher nicht verfügbar — Größe gilt nur für diese Sitzung.
+    }
+  }
+
+  let popupSize = $state<{ width: number; height: number } | null>(
+    loadPopupSize(),
+  );
+  let resizeGrab = $state<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startW: number;
+    startH: number;
+  } | null>(null);
+
+  function resizePointerDown(e: PointerEvent): void {
+    if (e.button !== 0 || platform() !== "desktop" || !dragCard) return;
+    const rect = dragCard.getBoundingClientRect();
+    resizeGrab = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startW: rect.width,
+      startH: rect.height,
+    };
+    const cap = e.currentTarget as
+      | (EventTarget & { setPointerCapture?: (id: number) => void })
+      | null;
+    cap?.setPointerCapture?.(e.pointerId);
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  function resizePointerMove(e: PointerEvent): void {
+    if (!resizeGrab || e.pointerId !== resizeGrab.pointerId) return;
+    const rect = dragCard?.getBoundingClientRect();
+    const left = rect?.left ?? 0;
+    const top = rect?.top ?? 0;
+    const maxW = Math.max(MIN_W, Math.min(MAX_W, window.innerWidth - left - 16));
+    const maxH = Math.max(MIN_H, Math.min(MAX_H, window.innerHeight - top - 16));
+    const next = clampSize(
+      Math.min(resizeGrab.startW + e.clientX - resizeGrab.startX, maxW),
+      Math.min(resizeGrab.startH + e.clientY - resizeGrab.startY, maxH),
+    );
+    popupSize = next;
+    savePopupSize(next);
+    if (dragPos) dragPos = clampDrag(dragPos.left, dragPos.top);
+  }
+
+  function resizePointerUp(e: PointerEvent): void {
+    if (!resizeGrab || e.pointerId !== resizeGrab.pointerId) return;
+    resizeGrab = null;
+  }
 </script>
 
 {#snippet content()}
@@ -309,7 +398,7 @@
   </header>
 
   <div class="rs-body">
-    <div class="rs-kicker">{kicker}</div>
+
     <div class="rs-ref" data-testid="reader-ref">{activeRefLabel()}</div>
     <div class="rs-tags">
       <span class="pill">NWT</span>
@@ -355,6 +444,7 @@
           <!-- NWT fehlt: Import-Aufforderung statt Vers-Text (Spec). -->
           <div class="rs-import" data-testid="reader-import-prompt">
             <p>Für den Vers-Text muss die NWT-Bibel importiert sein.</p>
+            <ImportHint kind="bible" compact />
             <button
               type="button"
               class="btn btn-primary"
@@ -394,10 +484,6 @@
           >
         {/each}
       </div>
-      <p class="rs-hinweis">
-        Die Referenz bleibt immer Teil deiner Notiz. Der Vers-Text wird nur
-        als Zitat eingefügt, wenn du es möchtest.
-      </p>
     {/if}
   </div>
 
@@ -408,7 +494,6 @@
       data-testid="reader-insert-quote"
       onclick={() => void insertQuote()}>Vers-Text als Zitat einfügen</button
     >
-    <div class="rs-foot-hint">In Einstellungen: Popup statt Seitenleiste</div>
   </footer>
 
   {#if quoteMessage}
@@ -496,11 +581,42 @@
       bind:this={dragCard}
       data-testid="reader-surface"
       data-surface="popup"
-      style={dragPos
-        ? `left: ${dragPos.left}px; top: ${dragPos.top}px; right: auto; bottom: auto;`
-        : undefined}
+      style={[
+        dragPos
+          ? `left: ${dragPos.left}px; top: ${dragPos.top}px; right: auto; bottom: auto;`
+          : "",
+        popupSize ? `width: ${popupSize.width}px; height: ${popupSize.height}px;` : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
     >
       {@render content()}
+      {#if platform() === "desktop"}
+        <div
+          class="rs-resize-handle"
+          role="slider"
+          tabindex="0"
+          aria-label="Größe der Bibelstellen-Karte ändern"
+          aria-valuemin={MIN_W}
+          aria-valuemax={MAX_W}
+          aria-valuenow={popupSize?.width ?? 360}
+          data-testid="reader-resize-handle"
+          onpointerdown={resizePointerDown}
+          onpointermove={resizePointerMove}
+          onpointerup={resizePointerUp}
+          onpointercancel={resizePointerUp}
+          onkeydown={(e) => {
+            if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+            e.preventDefault();
+            const cur = popupSize ?? { width: 360, height: 480 };
+            const dw = e.key === "ArrowRight" ? 20 : e.key === "ArrowLeft" ? -20 : 0;
+            const dh = e.key === "ArrowDown" ? 20 : e.key === "ArrowUp" ? -20 : 0;
+            popupSize = clampSize(cur.width + dw, cur.height + dh);
+            savePopupSize(popupSize);
+            if (dragPos) dragPos = clampDrag(dragPos.left, dragPos.top);
+          }}
+        ></div>
+      {/if}
     </div>
   {/if}
 {/if}
@@ -516,7 +632,7 @@
     color: var(--text);
   }
   .rs-head {
-    height: 56px;
+    min-height: 56px;
     border-bottom: 1px solid var(--line);
     padding: 0 12px;
     display: flex;
@@ -529,7 +645,7 @@
     flex: none;
   }
   .rs-head-title {
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 800;
     letter-spacing: -0.01em;
     flex: 1;
@@ -542,7 +658,7 @@
     border-radius: 8px;
     background: transparent;
     color: var(--muted);
-    font-size: 18px;
+    font-size: 1.125rem;
     display: grid;
     place-items: center;
     cursor: pointer;
@@ -558,15 +674,8 @@
     overflow-y: auto;
     padding: 18px 16px 12px;
   }
-  .rs-kicker {
-    font-size: 9.5px;
-    font-weight: 800;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--accent);
-  }
   .rs-ref {
-    font-size: 24px;
+    font-size: 1.5rem;
     line-height: 1.12;
     font-weight: 800;
     letter-spacing: -0.035em;
@@ -583,10 +692,10 @@
   .pill {
     display: inline-flex;
     align-items: center;
-    height: 22px;
+    min-height: 22px;
     padding: 0 8px;
     border-radius: 6px;
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     font-weight: 700;
     background: var(--accent);
     color: var(--on-accent);
@@ -618,7 +727,7 @@
     display: grid;
     place-items: center;
     color: var(--muted);
-    font-size: 15px;
+    font-size: 0.9375rem;
     cursor: pointer;
     flex: none;
   }
@@ -627,13 +736,13 @@
     cursor: default;
   }
   .nav-count {
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 700;
     color: var(--muted);
   }
   .nav-ref {
     margin-left: auto;
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     color: var(--faint);
   }
 
@@ -649,20 +758,20 @@
     overflow-wrap: break-word;
   }
   .rs-verse-text .verse-num {
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     font-weight: 800;
     color: var(--accent);
     vertical-align: 2px;
     margin-right: 4px;
   }
   .rs-hint {
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     color: var(--muted);
     line-height: 1.55;
     margin: 0;
   }
   .rs-import p {
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     color: var(--muted);
     line-height: 1.55;
     margin: 0 0 10px;
@@ -674,7 +783,7 @@
     margin: 14px 0 12px;
   }
   .rs-subhead {
-    font-size: 10px;
+    font-size: 0.625rem;
     font-weight: 800;
     letter-spacing: 0.09em;
     text-transform: uppercase;
@@ -690,13 +799,13 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 28px;
+    min-height: 28px;
     padding: 0 9px;
     border-radius: 8px;
     background: var(--panel-3);
     border: 1px solid transparent;
     font: inherit;
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 650;
     color: var(--muted);
     cursor: pointer;
@@ -711,13 +820,6 @@
     border-color: var(--accent);
     color: var(--accent-dark);
   }
-  .rs-hinweis {
-    font-size: 11px;
-    color: var(--faint);
-    line-height: 1.5;
-    margin: 12px 0 0;
-  }
-
   .rs-foot {
     border-top: 1px solid var(--line);
     padding: 12px 14px 14px;
@@ -726,19 +828,13 @@
   }
   .rs-foot .btn {
     width: 100%;
-    height: 42px;
+    min-height: 42px;
     border-radius: 11px;
-  }
-  .rs-foot-hint {
-    margin-top: 8px;
-    font-size: 10.5px;
-    color: var(--faint);
-    text-align: center;
   }
   .btn {
     border: 0;
     font: inherit;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 700;
     cursor: pointer;
   }
@@ -760,7 +856,7 @@
     transform: translateX(-50%);
     background: var(--text);
     color: var(--bg);
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 650;
     padding: 7px 13px;
     border-radius: 999px;
@@ -849,12 +945,12 @@
   }
   .rs-sheet-actions .btn {
     flex: 1;
-    height: 44px;
+    min-height: 44px;
     border-radius: 13px;
   }
   .rs-sheet-footnote {
     text-align: center;
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     color: var(--faint);
     margin: 9px 0 0;
     line-height: 1.4;
@@ -882,5 +978,29 @@
   }
   .rs-popup-card.dragging .rs-head {
     cursor: grabbing;
+  }
+  .rs-resize-handle {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 22px;
+    height: 22px;
+    cursor: nwse-resize;
+    touch-action: none;
+    background: linear-gradient(
+      135deg,
+      transparent 50%,
+      var(--line-strong) 50%,
+      var(--line-strong) 62%,
+      transparent 62%,
+      transparent 72%,
+      var(--line-strong) 72%,
+      var(--line-strong) 84%,
+      transparent 84%
+    );
+  }
+  .rs-resize-handle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 </style>

@@ -84,6 +84,13 @@ pub fn parse_references(text: &str) -> ParseResult {
     parse_with_bounds(text, &|_, _| None)
 }
 
+/// Ziffer akkumulieren; bricht bei Werten über `u16::MAX` ab, statt in
+/// `u32` zu überlaufen und bei langen Ziffernketten zu panicken (#23).
+fn push_u16_digit(acc: &mut u32, digit: u32) -> bool {
+    *acc = acc.saturating_mul(10).saturating_add(digit);
+    *acc <= u16::MAX as u32
+}
+
 /// Parst mit optionalen Vers-Grenzen (aus der importierten NWT).
 pub fn parse_with_bounds(text: &str, bounds: VerseBounds) -> ParseResult {
     let chars: Vec<char> = text.chars().collect();
@@ -226,13 +233,22 @@ pub fn parse_with_bounds(text: &str, bounds: VerseBounds) -> ParseResult {
 
         // --- Körper parsen: Kapitel [-Kapitel] [: Versliste | , Versliste]? ---
         let mut chapter = 0u32;
+        let mut chapter_ok = true;
         while p < n && chars[p].is_numeric() {
-            chapter = chapter * 10 + (chars[p].to_digit(10).unwrap()) as u32;
+            let d = chars[p].to_digit(10).unwrap_or(0);
+            if !push_u16_digit(&mut chapter, d) {
+                chapter_ok = false;
+                break;
+            }
             p += 1;
         }
-        if chapter == 0 || chapter > u16::MAX as u32 {
+        if !chapter_ok || chapter == 0 {
             i = end;
             continue;
+        }
+        // Restliche Ziffern der zu langen Zahl überspringen.
+        while p < n && chars[p].is_numeric() {
+            p += 1;
         }
         let mut chapter_end = chapter as u16;
         // Kapitel-Bereich: - / – / —
@@ -240,14 +256,22 @@ pub fn parse_with_bounds(text: &str, bounds: VerseBounds) -> ParseResult {
             let mut q = p + 1;
             let mut ce = 0u32;
             let mut any = false;
+            let mut ce_ok = true;
             while q < n && chars[q].is_numeric() {
-                ce = ce * 10 + (chars[q].to_digit(10).unwrap()) as u32;
+                let d = chars[q].to_digit(10).unwrap_or(0);
+                if !push_u16_digit(&mut ce, d) {
+                    ce_ok = false;
+                    break;
+                }
                 any = true;
                 q += 1;
             }
-            if any && ce >= chapter && ce <= u16::MAX as u32 {
+            if any && ce_ok && ce >= chapter {
                 chapter_end = ce as u16;
                 p = q;
+            }
+            while q < n && chars[q].is_numeric() {
+                q += 1;
             }
         }
 
@@ -269,12 +293,20 @@ pub fn parse_with_bounds(text: &str, bounds: VerseBounds) -> ParseResult {
             loop {
                 let mut v = 0u32;
                 let mut any = false;
+                let mut v_ok = true;
                 while p < n && chars[p].is_numeric() {
-                    v = v * 10 + (chars[p].to_digit(10).unwrap()) as u32;
+                    let d = chars[p].to_digit(10).unwrap_or(0);
+                    if !push_u16_digit(&mut v, d) {
+                        v_ok = false;
+                        break;
+                    }
                     any = true;
                     p += 1;
                 }
-                if !any || v == 0 || v > u16::MAX as u32 {
+                while p < n && chars[p].is_numeric() {
+                    p += 1;
+                }
+                if !v_ok || !any || v == 0 {
                     ok = false;
                     break;
                 }
@@ -284,14 +316,22 @@ pub fn parse_with_bounds(text: &str, bounds: VerseBounds) -> ParseResult {
                     let mut q = p + 1;
                     let mut bv = 0u32;
                     let mut have = false;
+                    let mut bv_ok = true;
                     while q < n && chars[q].is_numeric() {
-                        bv = bv * 10 + (chars[q].to_digit(10).unwrap()) as u32;
+                        let d = chars[q].to_digit(10).unwrap_or(0);
+                        if !push_u16_digit(&mut bv, d) {
+                            bv_ok = false;
+                            break;
+                        }
                         have = true;
                         q += 1;
                     }
-                    if have && bv >= a as u32 && bv <= u16::MAX as u32 {
+                    if bv_ok && have && bv >= a as u32 {
                         b = bv as u16;
                         p = q;
+                    }
+                    while q < n && chars[q].is_numeric() {
+                        q += 1;
                     }
                 }
                 segs.push((a, b));

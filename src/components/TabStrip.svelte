@@ -10,7 +10,7 @@
 <style>
   .tab-strip {
     grid-area: nav;
-    height: 56px;
+    min-height: 56px;
     background: var(--panel-2);
     border-bottom: 1px solid var(--line);
     display: flex;
@@ -21,7 +21,7 @@
     flex: none;
   }
   :global(.nav-item) {
-    height: 44px;
+    min-height: 44px;
     min-width: 44px;
     padding: 0 14px;
     border: 1px solid transparent;
@@ -31,7 +31,7 @@
     justify-content: center;
     gap: 8px;
     color: var(--muted);
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 600;
   }
   :global(.nav-item:hover) {

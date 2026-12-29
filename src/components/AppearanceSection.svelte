@@ -202,12 +202,25 @@
   <!-- Schrift --------------------------------------------------------------- -->
   <div class="set-group">
     <div class="set-group-head">Schrift</div>
-    <div class="set-row" data-testid="setting-row-fontSize">
+    <div class="set-row set-row-fontsize" data-testid="setting-row-fontSize">
       <div class="set-row-main">
         <div class="set-row-title">Schriftgröße</div>
-        <div class="set-row-desc">Gilt für Notizen und Bibeltext.</div>
+        <div class="set-row-desc">Gilt für die gesamte App sowie Notizen und Bibeltext.</div>
       </div>
       <span class="font-preview" aria-hidden="true">Aa</span>
+      <button
+        type="button"
+        class="font-step"
+        data-testid="font-size-minus"
+        aria-label="Schriftgröße verkleinern"
+        disabled={appearance.fontSize <= FONT_SIZE_MIN}
+        onclick={() => setFontSize(appearance.fontSize - 1)}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+          <path d="M5 12h14" />
+        </svg>
+      </button>
       <input
         type="range"
         class="slider-input"
@@ -220,6 +233,19 @@
         aria-label="Schriftgröße in Pixel"
         oninput={onFontInput}
       />
+      <button
+        type="button"
+        class="font-step"
+        data-testid="font-size-plus"
+        aria-label="Schriftgröße vergrößern"
+        disabled={appearance.fontSize >= FONT_SIZE_MAX}
+        onclick={() => setFontSize(appearance.fontSize + 1)}
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
+          <path d="M12 5v14M5 12h14" />
+        </svg>
+      </button>
       <span class="font-size-value" data-testid="font-size-value">{appearance.fontSize}</span>
     </div>
     <div class="set-row" data-testid="setting-row-fontFamily">
@@ -294,7 +320,7 @@
 
   .settings-title {
     margin: 0 0 4px;
-    font-size: 25px;
+    font-size: 1.5625rem;
     font-weight: 800;
     letter-spacing: -0.035em;
     color: var(--text);
@@ -302,7 +328,7 @@
 
   .settings-sub {
     margin: 0 0 20px;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     color: var(--muted);
   }
 
@@ -320,7 +346,7 @@
     align-items: center;
     gap: 7px;
     padding: 11px 16px 8px;
-    font-size: 10px;
+    font-size: 0.625rem;
     font-weight: 800;
     letter-spacing: 0.09em;
     text-transform: uppercase;
@@ -329,7 +355,7 @@
 
   .group-note {
     margin-left: auto;
-    font-size: 9.5px;
+    font-size: 0.59375rem;
     font-weight: 650;
     letter-spacing: 0;
     text-transform: none;
@@ -351,14 +377,14 @@
   }
 
   .set-row-title {
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 650;
     color: var(--text);
   }
 
   .set-row-desc {
     margin-top: 2px;
-    font-size: 11px;
+    font-size: 0.6875rem;
     line-height: 1.35;
     color: var(--muted);
   }
@@ -377,13 +403,13 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 28px;
+    min-height: 28px;
     padding: 0 11px;
     border: 0;
     border-radius: 7px;
     background: transparent;
     font-family: inherit;
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 650;
     color: var(--muted);
     white-space: nowrap;
@@ -512,7 +538,7 @@
   .scheme-name {
     flex: 1;
     min-width: 0;
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 750;
     line-height: 1.2;
     letter-spacing: -0.01em;
@@ -535,13 +561,13 @@
     display: inline-flex;
     align-items: center;
     gap: 7px;
-    height: 32px;
+    min-height: 32px;
     padding: 0 10px;
     border: 1px solid var(--line-strong);
     border-radius: 9px;
     background: var(--panel);
     font-family: inherit;
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 650;
     color: var(--text);
     flex: none;
@@ -591,15 +617,45 @@
     border-radius: 8px;
     background: var(--panel-3);
     color: var(--muted);
-    font-size: 11px;
+    font-size: 0.6875rem;
   }
 
   .font-size-value {
     width: 28px;
     text-align: right;
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 700;
     color: var(--muted);
+  }
+
+  /* Minus/Plus neben dem Slider (Issue #25): 32px-Fläche in der
+     44px-Höhe der Slider-Zeile; am Phone volle 44px-Touch-Ziele. */
+  .font-step {
+    display: inline-grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: 9px;
+    background: var(--panel);
+    color: var(--text);
+    flex: none;
+    cursor: pointer;
+  }
+
+  .font-step:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent-dark);
+  }
+
+  .font-step:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  :global(.dark) .font-step {
+    background: var(--panel-2);
   }
 
   /* Nativer Range-Input im Mockup-Look: 6px-Spur, 16px-Knopf,
@@ -670,7 +726,8 @@
   .seg:focus-visible,
   .scheme-card:focus-visible,
   .mini-select:focus-visible,
-  .slider-input:focus-visible {
+  .slider-input:focus-visible,
+  .font-step:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
@@ -681,7 +738,7 @@
       padding: 14px 14px 12px;
     }
     .settings-title {
-      font-size: 23px;
+      font-size: 1.4375rem;
     }
     .settings-sub {
       margin-bottom: 10px;
@@ -699,11 +756,29 @@
       gap: 10px;
     }
     .set-row-title {
-      font-size: 12.5px;
+      font-size: 0.78125rem;
     }
     .set-row-desc {
-      font-size: 10.5px;
+      font-size: 0.65625rem;
       margin-top: 1px;
+    }
+    /* Touch-Ziele der Schriftgröße-Schrittbuttons (Issue #25). Die
+       dekorative „Aa“-Vorschau entfällt am Phone; der Platz geht an den
+       Slider, damit Zeile (Buttons + Wert) in 287px Inhaltsbreite passt. */
+    .font-step {
+      width: 44px;
+      height: 44px;
+    }
+    .font-preview {
+      display: none;
+    }
+    .slider-input {
+      width: 130px;
+    }
+    /* Titel + Beschreibung bekommen am Phone ihre eigene Zeile, sonst
+       quetschen die Bedienelemente den Text auf eine Spalte. */
+    .set-row-fontsize .set-row-main {
+      flex-basis: 100%;
     }
     .scheme-pad {
       padding: 4px 12px 10px;

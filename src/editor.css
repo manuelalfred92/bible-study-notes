@@ -75,7 +75,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 750;
   color: var(--accent-dark);
   margin-bottom: 4px;
@@ -166,7 +166,7 @@
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 34px;
+  min-height: 34px;
   padding: 0 4px;
   background: var(--panel-2);
   border: 1px solid var(--line);
@@ -180,14 +180,14 @@
   display: none;
 }
 .editor-toolbar .tool-btn {
-  height: 28px;
+  min-height: 28px;
   min-width: 28px;
   padding: 0 7px;
   border-radius: 7px;
   display: grid;
   place-items: center;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.75rem;
   font-weight: 700;
   border: 0;
   background: none;
@@ -229,7 +229,7 @@
 }
 .editor-toolbar .tool-quote {
   font-family: Georgia, serif;
-  font-size: 14px;
+  font-size: 0.875rem;
 }
 /* „Bibelstelle einfügen“: Text wie im Mockup dezent rechts (Desktop),
    unten (Phone) als Haupt-Button mit Kurzlabel. */
@@ -240,14 +240,14 @@
   padding: 0 9px;
 }
 .editor-toolbar .insert-label-full {
-  font-size: 11px;
+  font-size: 0.6875rem;
   font-weight: 500;
   color: var(--faint);
   white-space: nowrap;
 }
 /* Phone-Variante (Mockup phone-editor.html `.phone-toolbar`). */
 .editor-root.toolbar-bottom .editor-toolbar {
-  height: 46px;
+  min-height: 46px;
   padding: 0 10px;
   background: var(--panel);
   border: 0;
@@ -257,17 +257,17 @@
 }
 .editor-root.toolbar-bottom .tool-btn {
   min-width: 34px;
-  height: 34px;
+  min-height: 34px;
   border-radius: 9px;
 }
 .editor-root.toolbar-bottom .insert-bible {
   background: var(--accent);
   color: var(--on-accent);
   border-radius: 10px;
-  height: 34px;
+  min-height: 34px;
   padding: 0 11px;
   box-shadow: var(--accent-shadow);
-  font-size: 12.5px;
+  font-size: 0.78125rem;
 }
 .editor-root.toolbar-bottom .insert-bible:hover {
   background: var(--accent-dark);
@@ -291,10 +291,10 @@
   box-shadow: var(--shadow);
 }
 .selection-toolbar button {
-  height: 32px;
+  min-height: 32px;
   padding: 0 10px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: 0.78125rem;
   font-weight: 650;
   color: var(--text);
   background: none;

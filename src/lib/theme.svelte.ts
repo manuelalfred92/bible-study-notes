@@ -256,6 +256,9 @@ export function applyTheme(): void {
   root.classList.toggle("dark", dark);
   // Typografie (Task 4.4): sofort auf Notiz- und Bibeltext.
   root.style.setProperty("--content-font-size", `${appearance.fontSize}px`);
+  // App-weite Schriftgröße (Issue #25): der Slider steuert die Root-Größe,
+  // an der alle `rem`-Werte der App-Oberfläche skalieren.
+  root.style.setProperty("--font-size", `${appearance.fontSize}px`);
   root.style.setProperty("--content-font-family", FONT_STACKS[appearance.fontFamily]);
   root.style.setProperty(
     "--content-line-height",

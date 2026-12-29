@@ -79,6 +79,9 @@ pub struct NoteSummary {
     pub title: String,
     pub snippet: String,
     pub tags: Vec<crate::tags::Tag>,
+    /// Ordner der Notiz (NULL = Wurzel „Alle Notizen“); Spec: note-folders.
+    #[serde(rename = "folderId")]
+    pub folder_id: Option<String>,
     #[serde(rename = "createdAt")]
     pub created_at: String,
     #[serde(rename = "updatedAt")]
@@ -96,6 +99,9 @@ pub struct Note {
     pub tags: Vec<crate::tags::Tag>,
     #[serde(rename = "sourceKind")]
     pub source_kind: String,
+    /// Ordner der Notiz (NULL = Wurzel „Alle Notizen“); Spec: note-folders.
+    #[serde(rename = "folderId")]
+    pub folder_id: Option<String>,
     #[serde(rename = "createdAt")]
     pub created_at: String,
     #[serde(rename = "updatedAt")]
@@ -113,6 +119,11 @@ pub struct NoteCreateInput {
     /// Optionale Tag-Zuordnung beim Anlegen (z. B. EPUB-Import, Spec:
     /// content-import). Unbekannte IDs sind ein Fehler.
     pub tags: Option<Vec<String>>,
+    /// Zielordner beim Anlegen (NULL = Wurzel, Spec: note-folders);
+    /// unbekannte IDs sind ein Fehler. Importe tragen die im Dialog
+    /// gewählte Auswahl hier ein.
+    #[serde(rename = "folderId")]
+    pub folder_id: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -174,6 +185,7 @@ fn row_to_summary(
         title: row.get("title")?,
         snippet: snippet_from(&row.get::<_, String>("body_text")?),
         tags: tags.get(&id).cloned().unwrap_or_default(),
+        folder_id: row.get("folder_id")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })
@@ -193,6 +205,7 @@ fn row_to_note(
         body_text: row.get("body_text")?,
         tags: tags.get(&id).cloned().unwrap_or_default(),
         source_kind: row.get("source_kind")?,
+        folder_id: row.get("folder_id")?,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
     })
@@ -225,9 +238,9 @@ pub(crate) fn all_note_tags(
     Ok(map)
 }
 
-const SUMMARY_COLS: &str = "id, title, body_text, created_at, updated_at";
+const SUMMARY_COLS: &str = "id, title, body_text, folder_id, created_at, updated_at";
 const NOTE_COLS: &str =
-    "id, title, body_json, body_text, source_kind, created_at, updated_at";
+    "id, title, body_json, body_text, source_kind, folder_id, created_at, updated_at";
 
 /// Legt eine Notiz an. Interne Funktion (testbar ohne tauri::State).
 /// Optionale Tags werden in derselben Transaktion zugeordnet.
@@ -255,11 +268,16 @@ pub fn create_note_in_tx(
     let body_text = extract_body_text(&input.body_json);
     let body_text_fold = fold_text(&body_text);
     let tag_ids = input.tags.unwrap_or_default();
+    // Zielordner prüfen (klare Meldung statt FK-Abbruch, Spec: note-folders).
+    let folder_id = input.folder_id.clone();
+    if let Some(fid) = folder_id.as_deref() {
+        crate::folders::ensure_parent_exists(conn, Some(fid))?;
+    }
     let id = Uuid::new_v4().to_string();
     let now = now_rfc3339();
     conn.execute(
-        "INSERT INTO notes (id, title, title_fold, body_json, body_text, body_text_fold, source_kind, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO notes (id, title, title_fold, body_json, body_text, body_text_fold, source_kind, folder_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             id,
             title,
@@ -268,6 +286,7 @@ pub fn create_note_in_tx(
             body_text,
             body_text_fold,
             source_kind,
+            folder_id,
             now,
             now,
         ],
@@ -300,6 +319,7 @@ pub fn create_note_in_tx(
         body_text,
         tags,
         source_kind,
+        folder_id,
         created_at: now.clone(),
         updated_at: now,
     })
@@ -311,12 +331,15 @@ pub fn notes_create(db: tauri::State<Db>, input: NoteCreateInput) -> Result<Note
     create_note(&mut conn, input)
 }
 
-/// Listet Notizen (optional nach Tag und/oder Suchtext gefiltert).
+/// Listet Notizen (optional nach Ordner, Tag und/oder Suchtext gefiltert).
 /// Interne Funktion. Der Tag-Filter ist der einzige Kategorie-/Tag-Filter
-/// (vereintes System: Kategorien sind normale Tags).
+/// (vereintes System: Kategorien sind normale Tags). Der Ordner-Filter
+/// umfasst den Ordner selbst plus alle Unterordner (rekursiv, Spec:
+/// note-folders); `None` heißt „Alle Notizen“ (Wurzel).
 pub fn list_notes(
     conn: &rusqlite::Connection,
     tag: Option<String>,
+    folder: Option<String>,
     query: Option<String>,
 ) -> Result<Vec<NoteSummary>, AppError> {
     // Tag-Filter: unbekannte Tag-ID ist ein Fehler (kein stiller leerlauf).
@@ -334,12 +357,41 @@ pub fn list_notes(
             Some(t.to_string())
         }
     };
+    // Ordner-Filter: unbekannte Ordner-ID ist ein Fehler (wie beim Tag).
+    let folder_filter = match folder.as_deref() {
+        None | Some("") => None,
+        Some(f) => {
+            let exists: Option<String> = conn
+                .query_row("SELECT id FROM folders WHERE id = ?1", params![f], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            if exists.is_none() {
+                return Err(AppError::NotFound(format!("Ordner {f}")));
+            }
+            Some(f.to_string())
+        }
+    };
     let has_query = query.as_deref().map(|q| !q.trim().is_empty()).unwrap_or(false);
 
     // Platzhalter dynamisch durchnummerieren: SQLite verlangt lückenlose
-    // ?1..?n, wenn nicht alle Filter gesetzt sind.
-    let mut sql = format!("SELECT {SUMMARY_COLS} FROM notes WHERE 1=1");
+    // ?1..?n, wenn nicht alle Filter gesetzt sind. Der Ordner-Filter steht
+    // zuerst im SQL (WITH-CTE), seine Platzhalter kommen zuerst in die Liste.
+    let mut sql = String::new();
     let mut params: Vec<String> = Vec::new();
+    if let Some(f) = &folder_filter {
+        params.push(f.clone());
+        sql.push_str(&format!(
+            "WITH RECURSIVE sub(fid) AS (
+                 SELECT ?1
+                 UNION ALL
+                 SELECT fo.id FROM folders fo JOIN sub ON fo.parent_id = sub.fid
+             )
+             SELECT {SUMMARY_COLS} FROM notes WHERE folder_id IN (SELECT fid FROM sub)"
+        ));
+    } else {
+        sql.push_str(&format!("SELECT {SUMMARY_COLS} FROM notes WHERE 1=1"));
+    }
     if let Some(t) = &tag_filter {
         params.push(t.clone());
         sql.push_str(&format!(
@@ -375,10 +427,11 @@ pub fn list_notes(
 pub fn notes_list(
     db: tauri::State<Db>,
     tag: Option<String>,
+    folder: Option<String>,
     query: Option<String>,
 ) -> Result<Vec<NoteSummary>, AppError> {
     let conn = db.0.lock().map_err(|_| AppError::Locked)?;
-    list_notes(&conn, tag, query)
+    list_notes(&conn, tag, folder, query)
 }
 
 /// Liest eine Notiz (Volltext, inkl. Tags). Interne Funktion.
@@ -454,6 +507,80 @@ pub fn delete_note(conn: &rusqlite::Connection, id: &str) -> Result<(), AppError
 pub fn notes_delete(db: tauri::State<Db>, id: String) -> Result<(), AppError> {
     let conn = db.0.lock().map_err(|_| AppError::Locked)?;
     delete_note(&conn, &id)
+}
+
+/// Weist eine Notiz einen Ordner zu (`None` = Wurzel „Ohne Ordner“).
+/// Reine Zuordnungs-Änderung: Titel, Inhalt und `updated_at` bleiben
+/// unangetastet, damit die Notiz in der sortierten Liste nicht springt.
+/// Interne Funktion (testbar ohne tauri::State).
+pub fn set_note_folder(
+    conn: &rusqlite::Connection,
+    note_id: &str,
+    folder_id: Option<&str>,
+) -> Result<Note, AppError> {
+    let exists: Option<String> = conn
+        .query_row("SELECT id FROM notes WHERE id = ?1", params![note_id], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if exists.is_none() {
+        return Err(AppError::NotFound(note_id.to_string()));
+    }
+    crate::folders::ensure_parent_exists(conn, folder_id)?;
+    conn.execute(
+        "UPDATE notes SET folder_id = ?1 WHERE id = ?2",
+        params![folder_id, note_id],
+    )?;
+    get_note(conn, note_id)
+}
+
+#[tauri::command]
+pub fn notes_set_folder(
+    db: tauri::State<Db>,
+    note_id: String,
+    folder_id: Option<String>,
+) -> Result<Note, AppError> {
+    let conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    set_note_folder(&conn, &note_id, folder_id.as_deref())
+}
+
+/// Kopiert eine Notiz in einen Ordner (`None` = Wurzel): neue UUID,
+/// Titel/Inhalt/Formatierung und Tags 1:1, Original bleibt unverändert
+/// (Spec: note-folders). Anlegen, Tag-Zuordnung und Ordnerzuweisung laufen
+/// in einer Transaktion. Interne Funktion.
+pub fn duplicate_note(
+    conn: &mut rusqlite::Connection,
+    note_id: &str,
+    folder_id: Option<&str>,
+) -> Result<Note, AppError> {
+    let source = get_note(conn, note_id)?;
+    crate::folders::ensure_parent_exists(conn, folder_id)?;
+    let input = NoteCreateInput {
+        title: source.title.clone(),
+        body_json: source.body_json.clone(),
+        source_kind: Some(source.source_kind.clone()),
+        tags: Some(source.tags.iter().map(|t| t.id.clone()).collect()),
+        folder_id: None,
+    };
+    let tx = conn.transaction()?;
+    let copy = create_note_in_tx(&tx, input)?;
+    tx.execute(
+        "UPDATE notes SET folder_id = ?1 WHERE id = ?2",
+        params![folder_id, copy.id],
+    )?;
+    let note = get_note(&tx, &copy.id)?;
+    tx.commit()?;
+    Ok(note)
+}
+
+#[tauri::command]
+pub fn notes_duplicate(
+    db: tauri::State<Db>,
+    note_id: String,
+    folder_id: Option<String>,
+) -> Result<Note, AppError> {
+    let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    duplicate_note(&mut conn, &note_id, folder_id.as_deref())
 }
 
 #[cfg(test)]
@@ -551,6 +678,7 @@ mod tests {
                 body_json: doc("Inhalt mit Straße"),
                 source_kind: Some("manual".into()),
                 tags: None,
+                folder_id: None,
             },
         )
         .unwrap();
@@ -577,9 +705,9 @@ mod tests {
         assert_eq!(updated.body_text, "Inhalt mit Straße");
 
         // Nach Update findet die Suche den neuen Inhalt (Falt-Spalte).
-        let hits = list_notes(&conn, None, Some("STRASSE".into())).unwrap();
+        let hits = list_notes(&conn, None, None, Some("STRASSE".into())).unwrap();
         assert_eq!(hits.len(), 1);
-        let hits_fold = list_notes(&conn, None, Some("straße".into())).unwrap();
+        let hits_fold = list_notes(&conn, None, None, Some("straße".into())).unwrap();
         assert_eq!(hits_fold.len(), 1);
 
         delete_note(&conn, &created.id).unwrap();
@@ -598,6 +726,7 @@ mod tests {
                 body_json: doc("y"),
                 source_kind: Some("llm".into()),
                 tags: None,
+                folder_id: None,
             },
         )
         .err();
@@ -618,6 +747,7 @@ mod tests {
                 body_json: doc("Psalm 23"),
                 source_kind: None,
                 tags: Some(vec![tag_a.id.clone()]),
+                folder_id: None,
             },
         )
         .unwrap();
@@ -628,6 +758,7 @@ mod tests {
                 body_json: doc("Römer 8"),
                 source_kind: None,
                 tags: Some(vec![tag_b.id.clone()]),
+                folder_id: None,
             },
         )
         .unwrap();
@@ -638,31 +769,32 @@ mod tests {
                 body_json: doc("Gideon"),
                 source_kind: None,
                 tags: Some(vec![tag_a.id.clone(), tag_b.id.clone()]),
+                folder_id: None,
             },
         )
         .unwrap();
 
-        let all = list_notes(&conn, None, None).unwrap();
+        let all = list_notes(&conn, None, None, None).unwrap();
         assert_eq!(all.len(), 3);
         // Einzel-Filter: beide Tags finden A bzw. B und C (C hat beide).
-        let studium = list_notes(&conn, Some(tag_a.id.clone()), None).unwrap();
+        let studium = list_notes(&conn, Some(tag_a.id.clone()), None, None).unwrap();
         let mut titles: Vec<&str> = studium.iter().map(|n| n.title.as_str()).collect();
         titles.sort();
         assert_eq!(titles, vec!["A", "C"]);
-        let vortrag = list_notes(&conn, Some(tag_b.id.clone()), None).unwrap();
+        let vortrag = list_notes(&conn, Some(tag_b.id.clone()), None, None).unwrap();
         assert_eq!(vortrag.len(), 2);
         // Suchfilter wirkt unabhängig vom Tag-Filter.
-        let search = list_notes(&conn, None, Some("psalm".into())).unwrap();
+        let search = list_notes(&conn, None, None, Some("psalm".into())).unwrap();
         assert_eq!(search.len(), 1);
         assert_eq!(search[0].title, "A");
         // Tag + Suche kombiniert: nur die getaggte Notiz mit Treffer.
-        let both = list_notes(&conn, Some(tag_a.id.clone()), Some("psalm".into())).unwrap();
+        let both = list_notes(&conn, Some(tag_a.id.clone()), None, Some("psalm".into())).unwrap();
         assert_eq!(both.len(), 1);
         assert_eq!(both[0].title, "A");
-        let none = list_notes(&conn, Some(tag_b.id.clone()), Some("psalm".into())).unwrap();
+        let none = list_notes(&conn, Some(tag_b.id.clone()), None, Some("psalm".into())).unwrap();
         assert!(none.is_empty());
         // Unbekannter Tag: Fehler, nicht stiller Leerfilter.
-        assert!(list_notes(&conn, Some("gibts-nicht".into()), None).is_err());
+        assert!(list_notes(&conn, Some("gibts-nicht".into()), None, None).is_err());
         // Unbekannte Tag-ID beim Anlegen: Fehler.
         let err = create_note(
             &mut conn,
@@ -671,6 +803,7 @@ mod tests {
                 body_json: doc("x"),
                 source_kind: None,
                 tags: Some(vec!["gibts-nicht".to_string()]),
+                folder_id: None,
             },
         )
         .err();
@@ -688,19 +821,137 @@ mod tests {
                 body_json: doc("Geduld und Zuversicht"),
                 source_kind: None,
                 tags: None,
+                folder_id: None,
             },
         )
         .unwrap();
         // Titeltreffer mit Umlaut-Faltung („grusse" findet „Grüße").
-        let hits = list_notes(&conn, None, Some("grusse".into())).unwrap();
+        let hits = list_notes(&conn, None, None, Some("grusse".into())).unwrap();
         assert_eq!(hits.len(), 1);
         // Texttreffer.
-        let hits = list_notes(&conn, None, Some("zuversicht".into())).unwrap();
+        let hits = list_notes(&conn, None, None, Some("zuversicht".into())).unwrap();
         assert_eq!(hits.len(), 1);
         // Titel + Text together in one query.
-        let hits = list_notes(&conn, None, Some("psalm".into())).unwrap();
+        let hits = list_notes(&conn, None, None, Some("psalm".into())).unwrap();
         assert_eq!(hits.len(), 1);
         // Kein Treffer → leer.
-        assert!(list_notes(&conn, None, Some("anaconda".into())).unwrap().is_empty());
+        assert!(list_notes(&conn, None, None, Some("anaconda".into())).unwrap().is_empty());
+    }
+
+    /// Legt eine Notiz im Wurzel-Ordner an (ohne Tags).
+    fn make_note(conn: &mut rusqlite::Connection, title: &str, text: &str) -> Note {
+        create_note(
+            conn,
+            NoteCreateInput {
+                title: title.to_string(),
+                body_json: doc(text),
+                source_kind: None,
+                tags: None,
+                folder_id: None,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn set_note_folder_moves_note_and_back_to_root() {
+        let db = test_db();
+        let mut conn = db.0.lock().unwrap();
+        let note = make_note(&mut conn, "Brief", "Inhalt");
+        let ordner = crate::folders::create_folder(&conn, "Arbeit", None).unwrap();
+        // Verschieben in den Ordner: folderId gesetzt, Titel/Inhalt
+        // unverändert, updated_at unverändert (Liste springt nicht).
+        let before = note.updated_at.clone();
+        let moved = set_note_folder(&conn, &note.id, Some(&ordner.id)).unwrap();
+        assert_eq!(moved.folder_id.as_deref(), Some(ordner.id.as_str()));
+        assert_eq!(moved.title, note.title);
+        assert_eq!(moved.body_json, note.body_json);
+        assert_eq!(moved.updated_at, before);
+        // Zurück auf die Wurzel: folder_id NULL.
+        let rooted = set_note_folder(&conn, &note.id, None).unwrap();
+        assert_eq!(rooted.folder_id, None);
+        // Unbekannte Notiz: NotFound.
+        assert!(set_note_folder(&conn, "gibts-nicht", None).is_err());
+        // Unbekannter Ordner: Fehler (kein stiller Leerlauf).
+        assert!(set_note_folder(&conn, &note.id, Some("gibts-nicht")).is_err());
+    }
+
+    #[test]
+    fn duplicate_note_copies_title_body_tags_into_folder() {
+        let db = test_db();
+        let mut conn = db.0.lock().unwrap();
+        let tag = crate::tags::create_tag(&conn, "Studie").unwrap();
+        let note = create_note(
+            &mut conn,
+            NoteCreateInput {
+                title: "Psalm-Gedanken".into(),
+                body_json: doc("Jehova ist mein Hirte"),
+                source_kind: None,
+                tags: Some(vec![tag.id.clone()]),
+                folder_id: None,
+            },
+        )
+        .unwrap();
+        let ziel = crate::folders::create_folder(&conn, "Archiv", None).unwrap();
+        let copy = duplicate_note(&mut conn, &note.id, Some(&ziel.id)).unwrap();
+        // Neue Identität, sonst 1:1 (Spec: note-folders).
+        assert_ne!(copy.id, note.id);
+        assert_eq!(copy.title, note.title);
+        assert_eq!(copy.body_json, note.body_json);
+        assert_eq!(copy.source_kind, note.source_kind);
+        let copy_tags: Vec<&str> = copy.tags.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(copy_tags, vec!["Studie"]);
+        assert_eq!(copy.folder_id.as_deref(), Some(ziel.id.as_str()));
+        // Original bleibt unangetastet: Wurzel, Titel, Inhalt.
+        let unchanged = get_note(&conn, &note.id).unwrap();
+        assert_eq!(unchanged.folder_id, None);
+        assert_eq!(unchanged.title, note.title);
+        assert_eq!(unchanged.body_json, note.body_json);
+        // Kopie auf die Wurzel ist erlaubt.
+        let rooted = duplicate_note(&mut conn, &note.id, None).unwrap();
+        assert_eq!(rooted.folder_id, None);
+        // Unbekannte Notiz / Ordner: Fehler.
+        assert!(duplicate_note(&mut conn, "gibts-nicht", None).is_err());
+        assert!(duplicate_note(&mut conn, &note.id, Some("gibts-nicht")).is_err());
+    }
+
+    #[test]
+    fn list_folder_filter_includes_subfolders_and_combines() {
+        let db = test_db();
+        let mut conn = db.0.lock().unwrap();
+        let ober = crate::folders::create_folder(&conn, "Ober", None).unwrap();
+        let mitte = crate::folders::create_folder(&conn, "Mitte", Some(&ober.id)).unwrap();
+        let tief = crate::folders::create_folder(&conn, "Tief", Some(&mitte.id)).unwrap();
+        let n1 = make_note(&mut conn, "n1", "Erster");
+        let n2 = make_note(&mut conn, "n2", "Zweiter");
+        let n3 = make_note(&mut conn, "n3", "Psalm-Lob");
+        make_note(&mut conn, "n4", "Vierter");
+        // n1 direkt in „Ober“, n2 in „Mitte“, n3 in „Tief“ (2 Ebenen
+        // unter „Ober“), n4 bleibt auf der Wurzel.
+        set_note_folder(&conn, &n1.id, Some(&ober.id)).unwrap();
+        set_note_folder(&conn, &n2.id, Some(&mitte.id)).unwrap();
+        set_note_folder(&conn, &n3.id, Some(&tief.id)).unwrap();
+
+        // Filter „Ober“: alle drei Unterordner-Notizen.
+        let in_ober = list_notes(&conn, None, Some(ober.id.clone()), None).unwrap();
+        let mut titles: Vec<&str> = in_ober.iter().map(|n| n.title.as_str()).collect();
+        titles.sort();
+        assert_eq!(titles, vec!["n1", "n2", "n3"]);
+        // Filter „Mitte“: n2 + n3.
+        let in_mitte = list_notes(&conn, None, Some(mitte.id.clone()), None).unwrap();
+        assert_eq!(in_mitte.len(), 2);
+        // Filter „Tief“: nur n3.
+        let in_tief = list_notes(&conn, None, Some(tief.id.clone()), None).unwrap();
+        assert_eq!(in_tief.len(), 1);
+        assert_eq!(in_tief[0].title, "n3");
+        // Kombination mit Suche: nur die gesuchte Notiz im Ordnerbaum.
+        let combo = list_notes(&conn, None, Some(ober.id.clone()), Some("psalm".into())).unwrap();
+        assert_eq!(combo.len(), 1);
+        assert_eq!(combo[0].title, "n3");
+        // Wurzel (None): alle Notizen, egal welcher Ordner.
+        let all = list_notes(&conn, None, None, None).unwrap();
+        assert_eq!(all.len(), 4);
+        // Unbekannter Ordner: Fehler.
+        assert!(list_notes(&conn, None, Some("gibts-nicht".into()), None).is_err());
     }
 }

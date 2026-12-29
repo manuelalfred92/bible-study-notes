@@ -9,9 +9,18 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
+import { tick } from "svelte";
 import RichTextEditor from "./RichTextEditor.svelte";
 import { resetSettings, setSetting } from "../lib/settings.svelte";
 import type { DocJSON } from "../lib/richtext";
+
+const platformState = vi.hoisted(() => ({
+  kind: "desktop" as "desktop" | "android",
+}));
+
+vi.mock("../lib/platform.svelte", () => ({
+  platform: () => platformState.kind,
+}));
 
 function docWithText(text: string): DocJSON {
   return {
@@ -37,6 +46,7 @@ function retriggerSuggestionCheck(): void {
 
 beforeEach(() => {
   resetSettings();
+  platformState.kind = "desktop";
 });
 
 afterEach(() => {
@@ -449,5 +459,53 @@ describe("Werkzeugleiste: Link (Task 4.2)", () => {
     expect(screen.getByTestId("link-prompt")).toBeTruthy(); // bleibt offen
     await fireEvent.click(screen.getByTestId("link-cancel"));
     expect(screen.queryByTestId("link-prompt")).toBeNull();
+  });
+});
+describe("Undo/Redo per Tastenkombination (#24)", () => {
+  async function press(editor: HTMLElement, key: string, shift = false): Promise<void> {
+    editor.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key,
+        ctrlKey: true,
+        shiftKey: shift,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await tick();
+  }
+
+  it("Strg+Z und Strg+Y / Strg+Shift+Z wirken auf Desktop", async () => {
+    render(RichTextEditor, { props: { value: docWithText("Erster Satz") } });
+    await waitMounted();
+    const editor = screen.getByTestId("rich-editor");
+    const h1 = screen.getByTestId("fmt-h1");
+
+    await fireEvent.click(h1);
+    expect(h1.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("btn-undo").hasAttribute("disabled")).toBe(false);
+
+    await press(editor, "z");
+    expect(h1.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByTestId("btn-redo").hasAttribute("disabled")).toBe(false);
+
+    await press(editor, "y");
+    expect(h1.getAttribute("aria-pressed")).toBe("true");
+
+    await press(editor, "z", true);
+    expect(h1.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("auf Mobile greift die Desktop-Tastenkombination nicht ein", async () => {
+    platformState.kind = "android";
+    render(RichTextEditor, { props: { value: docWithText("Erster Satz") } });
+    await waitMounted();
+    const editor = screen.getByTestId("rich-editor");
+    const h1 = screen.getByTestId("fmt-h1");
+
+    await fireEvent.click(h1);
+    expect(h1.getAttribute("aria-pressed")).toBe("true");
+    await press(editor, "z");
+    expect(h1.getAttribute("aria-pressed")).toBe("true");
   });
 });

@@ -4,7 +4,7 @@
   import { initTheme } from "./lib/theme.svelte";
   import { initSettings } from "./lib/settings.svelte";
   import { refreshAppStatus } from "./lib/status.svelte";
-  import { refreshNotes } from "./lib/state.svelte";
+  import { refreshNotes, refreshFolders } from "./lib/state.svelte";
   import { runAutoUpdateCheck } from "./lib/updateFlow.svelte";
   import { platform } from "./lib/platform.svelte";
   import { registerAndroidBackHandler } from "./lib/androidBack.svelte";
@@ -24,6 +24,8 @@
     // dokumentierten Defaults zurück.
     await initSettings();
     await refreshNotes();
+    // Ordner-Baum für den Ordner-Filter (Spec: note-folders).
+    await refreshFolders();
     // Speicherstand für Import/Daten-Gruppen (Task 5.5).
     await refreshAppStatus();
     // Automatischer Update-Check (Task 12.2): feuer-und-vergessen, nur

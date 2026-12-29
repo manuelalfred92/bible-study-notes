@@ -12,6 +12,12 @@
 :root {
   color-scheme: light;
 
+  /* App-weite Schriftgröße (Issue #25): Root-Größe folgt dem Token
+   * `--font-size`; theme.svelte.ts setzt ihn aus den Einstellungen.
+   * Alle Komponenten-Styles nutzen dafür `rem`, damit die gesamte
+   * Oberfläche proportional skaliert. Standard 16px = 1rem. */
+  font-size: var(--font-size, 16px);
+
   /* Flächen & Linien (Mockup common.css :root) */
   --bg: #f2f1ec;
   --panel: #fffefa;

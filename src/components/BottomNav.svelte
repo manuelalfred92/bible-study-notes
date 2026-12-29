@@ -41,7 +41,7 @@
     border: 1px solid transparent;
     border-radius: 10px;
     color: var(--faint);
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     font-weight: 650;
     white-space: nowrap;
   }

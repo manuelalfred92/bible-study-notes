@@ -15,11 +15,13 @@
 //!   Notiz mit dem Tag „Arbeitsheft" (`source_kind: workbook`) an. Das Tag
 //!   wird bei Bedarf neu angelegt (Get-or-Create), auch wenn die Nutzerin
 //!   es zuvor gelöscht hat.
-//! - **Generisch (beliebige eigene EPUBs)**: jedes inhaltliche
-//!   Spine-Dokument wird zu einer bearbeitbaren Notiz (Formatierung über
-//!   `document_body_json` erhalten); Navigations-, Deckblatt- und
-//!   `-extracted`-Dokumente entfallen. Der Commit trägt die vom Nutzer
-//!   gewählten Tags auf (leer = ohne Tags).
+//! - **Generisch (beliebige eigene EPUBs und RTF-Dateien)**: jedes
+//!   inhaltliche Spine-Dokument eines EPUB wird zu einer bearbeitbaren
+//!   Notiz (Formatierung über `document_body_json` erhalten); Navigations-,
+//!   Deckblatt- und `-extracted`-Dokumente entfallen. Eine RTF-Datei
+//!   (`{\rtf…`, Issue #15) wird zu EINER Notiz (Formatierung über den
+//!   RTF-Parser unten). Der Commit trägt die vom Nutzer gewählten Tags
+//!   auf (leer = ohne Tags).
 //!
 //! Original-Dateien werden nie kopiert; gelesen wird ausschließlich, was die
 //! Nutzerin/der Nutzer selbst über den Datewähler bereitstellt.
@@ -1552,6 +1554,7 @@ pub(crate) fn mwb_commit_core(
     conn: &mut rusqlite::Connection,
     preview_id: &str,
     weeks: &[MwbWeekCommit],
+    folder_id: Option<&str>,
 ) -> Result<MwbCommitResult, AppError> {
     if weeks.is_empty() {
         return Err(invalid("Keine Woche ausgewählt.".into()));
@@ -1599,6 +1602,8 @@ pub(crate) fn mwb_commit_core(
             body_json: w.body_json.clone(),
             source_kind: Some("workbook".to_string()),
             tags: Some(vec![arbeitsheft.id.clone()]),
+            // Zielordner aus dem Import-Dialog (Spec: note-folders).
+            folder_id: folder_id.map(str::to_string),
         };
         create_note_in_tx(&tx, input)?;
         note_count += 1;
@@ -1625,9 +1630,114 @@ pub fn mwb_import_commit(
     db: tauri::State<Db>,
     preview_id: String,
     weeks: Vec<MwbWeekCommit>,
+    folder_id: Option<String>,
 ) -> Result<MwbCommitResult, AppError> {
     let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
-    let result = mwb_commit_core(&mut conn, &preview_id, &weeks)?;
+    let result = mwb_commit_core(&mut conn, &preview_id, &weeks, folder_id.as_deref())?;
+    crate::uri_bridge::clean_import_cache(&app);
+    Ok(result)
+}
+
+/// Fügt mehrere Dokumentkörper (je `{"type":"doc","content":[…]}`) zu einem
+/// einzigen Körper zusammen — Reihenfolge wie übergeben (Lesereihenfolge).
+/// Wird für die Gesamtnotiz-Option (Issue #17) benötigt.
+fn merge_body_json(bodies: &[serde_json::Value]) -> serde_json::Value {
+    let mut content: Vec<serde_json::Value> = Vec::new();
+    for body in bodies {
+        if let Some(blocks) = body.get("content").and_then(|c| c.as_array()) {
+            content.extend(blocks.iter().cloned());
+        }
+    }
+    serde_json::json!({ "type": "doc", "content": content })
+}
+
+/// Kern des MWB-Gesamtnotiz-Commits (Issue #17): alle ausgewählten Wochen
+/// werden zu EINER Arbeitsheft-Notiz zusammengeführt (Reihenfolge:
+/// Wochen-IDs). Tag und Quelle entsprechen dem Pfad je Woche; das
+/// Duplikat-Sicherheitsnetz zu Issue #13 greift ebenfalls.
+pub(crate) fn mwb_commit_single_core(
+    conn: &mut rusqlite::Connection,
+    preview_id: &str,
+    title: &str,
+    week_ids: &[usize],
+    folder_id: Option<&str>,
+) -> Result<MwbCommitResult, AppError> {
+    if week_ids.is_empty() {
+        return Err(invalid("Keine Woche ausgewählt.".into()));
+    }
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(invalid(
+            "Der Titel für die Notiz darf nicht leer sein.".into(),
+        ));
+    }
+    let staged = stage_take(preview_id, STAGE_TTL)?;
+    let Staged::Mwb(staged_weeks) = staged else {
+        return Err(invalid(
+            "Diese Vorschau gehört nicht zum Arbeitsheft-Import.".into(),
+        ));
+    };
+    let mut selected: Vec<&StagedWeek> = Vec::new();
+    for id in week_ids {
+        let Some(w) = staged_weeks.iter().find(|w| w.week_id == *id) else {
+            return Err(invalid(format!(
+                "Woche {id} ist in dieser Vorschau nicht enthalten."
+            )));
+        };
+        selected.push(w);
+    }
+    selected.sort_by_key(|w| w.week_id);
+    let bodies: Vec<serde_json::Value> =
+        selected.iter().map(|w| w.body_json.clone()).collect();
+    let body_json = merge_body_json(&bodies);
+
+    let tx = conn.transaction()?;
+    // Tag „Arbeitsheft" per Get-or-Create (wie im Pfad je Woche).
+    let arbeitsheft = get_or_create_tag(&tx, "Arbeitsheft")?;
+    // Sicherheitsnetz zu Issue #13: liegt zu diesem Titel schon eine
+    // Arbeitsheft-Notiz, wird keine zweite angelegt.
+    let duplicate: Option<String> = tx
+        .query_row(
+            "SELECT id FROM notes WHERE title = ?1 AND source_kind = 'workbook' LIMIT 1",
+            params![title],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut note_count = 0usize;
+    if duplicate.is_none() {
+        let input = NoteCreateInput {
+            title: title.to_string(),
+            body_json,
+            source_kind: Some("workbook".to_string()),
+            tags: Some(vec![arbeitsheft.id.clone()]),
+            // Zielordner aus dem Import-Dialog (Spec: note-folders).
+            folder_id: folder_id.map(str::to_string),
+        };
+        create_note_in_tx(&tx, input)?;
+        note_count = 1;
+    }
+    tx.commit()?;
+    Ok(MwbCommitResult { note_count })
+}
+
+#[tauri::command]
+pub fn mwb_import_commit_single(
+    app: tauri::AppHandle,
+    db: tauri::State<Db>,
+    preview_id: String,
+    title: String,
+    week_ids: Vec<usize>,
+    folder_id: Option<String>,
+) -> Result<MwbCommitResult, AppError> {
+    let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    let result =
+        mwb_commit_single_core(
+            &mut conn,
+            &preview_id,
+            &title,
+            &week_ids,
+            folder_id.as_deref(),
+        )?;
     crate::uri_bridge::clean_import_cache(&app);
     Ok(result)
 }
@@ -1730,8 +1840,28 @@ pub struct GenericPreview {
 }
 
 pub(crate) fn generic_preview_core(bytes: &[u8]) -> Result<GenericPreview, AppError> {
-    let structure = epub_structure(bytes)?;
-    let docs = parse_generic(&structure)?;
+    // Issue #15: RTF-Dateien (`{\rtf…`) werden je eine Notiz; EPUBs laufen
+    // unverändert über den Dokument-für-Dokument-Pfad.
+    let docs = if looks_like_rtf(bytes) {
+        let body_json = parse_rtf(bytes)?;
+        // Titel: der erste Absatz (gekürzt) — nicht der ganze Fließtext,
+        // sonst würde `extract_body_text` alle Absätze mit Zeilenumbrüchen
+        // in den Notiztitel schreiben.
+        let first = body_json["content"][0].clone();
+        let title = fallback_title(&serde_json::json!({
+            "type": "doc",
+            "content": [first],
+        }))
+        .unwrap_or_else(|| "Ohne Titel".to_string());
+        vec![StagedDoc {
+            doc_id: 1,
+            title,
+            body_json,
+        }]
+    } else {
+        let structure = epub_structure(bytes)?;
+        parse_generic(&structure)?
+    };
     let previews: Vec<GenericDocPreview> = docs
         .iter()
         .map(|d| GenericDocPreview {
@@ -1769,6 +1899,7 @@ pub(crate) fn generic_commit_core(
     preview_id: &str,
     docs: &[GenericDocCommit],
     tag_ids: &[String],
+    folder_id: Option<&str>,
 ) -> Result<GenericCommitResult, AppError> {
     if docs.is_empty() {
         return Err(invalid("Kein Dokument ausgewählt.".into()));
@@ -1776,7 +1907,7 @@ pub(crate) fn generic_commit_core(
     let staged = stage_take(preview_id, STAGE_TTL)?;
     let Staged::Generic(staged_docs) = staged else {
         return Err(invalid(
-            "Diese Vorschau gehört nicht zum EPUB-Import.".into(),
+            "Diese Vorschau gehört nicht zum Datei-Import.".into(),
         ));
     };
     let tx = conn.transaction()?;
@@ -1829,6 +1960,8 @@ pub(crate) fn generic_commit_core(
             } else {
                 Some(resolved_tags.clone())
             },
+            // Zielordner aus dem Import-Dialog (Spec: note-folders).
+            folder_id: folder_id.map(str::to_string),
         };
         create_note_in_tx(&tx, input)?;
         note_count += 1;
@@ -1854,6 +1987,7 @@ pub fn generic_import_commit(
     preview_id: String,
     docs: Vec<GenericDocCommit>,
     tag_ids: Option<Vec<String>>,
+    folder_id: Option<String>,
 ) -> Result<GenericCommitResult, AppError> {
     let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
     let result = generic_commit_core(
@@ -1861,9 +1995,650 @@ pub fn generic_import_commit(
         &preview_id,
         &docs,
         &tag_ids.unwrap_or_default(),
+        folder_id.as_deref(),
     )?;
     crate::uri_bridge::clean_import_cache(&app);
     Ok(result)
+}
+
+/// Kern des generischen Gesamtnotiz-Commits (Issue #17): alle ausgewählten
+/// Dokumente werden zu EINER Notiz zusammengeführt (Reihenfolge:
+/// Dokument-IDs = Lesereihenfolge). Tag-Validierung und Quelle
+/// entsprechen dem Pfad je Dokument.
+pub(crate) fn generic_commit_single_core(
+    conn: &mut rusqlite::Connection,
+    preview_id: &str,
+    title: &str,
+    doc_ids: &[usize],
+    tag_ids: &[String],
+    folder_id: Option<&str>,
+) -> Result<GenericCommitResult, AppError> {
+    if doc_ids.is_empty() {
+        return Err(invalid("Kein Dokument ausgewählt.".into()));
+    }
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(invalid(
+            "Der Titel für die Notiz darf nicht leer sein.".into(),
+        ));
+    }
+    let staged = stage_take(preview_id, STAGE_TTL)?;
+    let Staged::Generic(staged_docs) = staged else {
+        return Err(invalid(
+            "Diese Vorschau gehört nicht zum Datei-Import.".into(),
+        ));
+    };
+    // Alle angeforderten IDs müssen in der Vorschau existieren (klare
+    // Meldung statt still fehlender Dokumente).
+    for id in doc_ids {
+        if !staged_docs.iter().any(|d| d.doc_id == *id) {
+            return Err(invalid(format!(
+                "Dokument {id} ist in dieser Vorschau nicht enthalten."
+            )));
+        }
+    }
+    let tx = conn.transaction()?;
+    // Gewählte Tags validieren (klare Meldung statt FK-Abbruch) und
+    // Duplikate entfernen; Reihenfolge bleibt erhalten.
+    let mut resolved_tags: Vec<String> = Vec::new();
+    for id in tag_ids {
+        if resolved_tags.contains(id) {
+            continue;
+        }
+        let exists: Option<String> = tx
+            .query_row(
+                "SELECT id FROM tags WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(invalid(format!(
+                "Ein gewähltes Tag existiert nicht mehr (ID {id})."
+            )));
+        }
+        resolved_tags.push(id.clone());
+    }
+    // Lesereihenfolge: Dokumente in ihrer Vorschau-Reihenfolge zusammenfügen.
+    let bodies: Vec<serde_json::Value> = staged_docs
+        .iter()
+        .filter(|d| doc_ids.contains(&d.doc_id))
+        .map(|d| d.body_json.clone())
+        .collect();
+    let body_json = merge_body_json(&bodies);
+    let input = NoteCreateInput {
+        title: title.to_string(),
+        body_json,
+        // Quelle bleibt „manual" (wie im Pfad je Dokument).
+        source_kind: Some("manual".to_string()),
+        tags: if resolved_tags.is_empty() {
+            None
+        } else {
+            Some(resolved_tags)
+        },
+        // Zielordner aus dem Import-Dialog (Spec: note-folders).
+        folder_id: folder_id.map(str::to_string),
+    };
+    create_note_in_tx(&tx, input)?;
+    tx.commit()?;
+    Ok(GenericCommitResult { note_count: 1 })
+}
+
+#[tauri::command]
+pub fn generic_import_commit_single(
+    app: tauri::AppHandle,
+    db: tauri::State<Db>,
+    preview_id: String,
+    title: String,
+    doc_ids: Vec<usize>,
+    tag_ids: Option<Vec<String>>,
+    folder_id: Option<String>,
+) -> Result<GenericCommitResult, AppError> {
+    let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    let result = generic_commit_single_core(
+        &mut conn,
+        &preview_id,
+        &title,
+        &doc_ids,
+        &tag_ids.unwrap_or_default(),
+        folder_id.as_deref(),
+    )?;
+    crate::uri_bridge::clean_import_cache(&app);
+    Ok(result)
+}
+
+// ---------------------------------------------------------------------------
+// Dateiformat-Erkennung (Issue #17): Vor dem Öffnen des Import-Dialogs wird
+// geprüft, ob die gewählte Datei ein Arbeitsheft (Wochen-Struktur) oder ein
+// generischer Datei-Import ist. Die Erkennung ist rein lesend (kein Staging,
+// kein Schreibvorgang); der anschließende Preview-Parst die Datei erneut.
+// ---------------------------------------------------------------------------
+
+/// Ergebnis der Formaterkennung (auf IPC-Seite camelCase).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportKind {
+    /// Arbeitsheft: Wochen-Auswahl-Dialog.
+    Mwb,
+    /// Generischer Datei-Import: eine Notiz je Dokument (RTF: eine Notiz).
+    Generic,
+}
+
+/// Erkennt den Import-Typ aus den Datei-Bytes. RTF ist immer generisch.
+/// Beim EPUB wird die Wochen-Struktur geprüft (wie in `mwb_preview_core`,
+/// aber ohne Zwischenlage); Fehler (kein EPUB, ungültiges XHTML, keine
+/// Wochen) führen zum generischen Pfad, der die Datei dann mit einer
+/// eigenen, konkreten Meldung ablehnt.
+fn detect_kind_core(bytes: &[u8]) -> ImportKind {
+    if looks_like_rtf(bytes) {
+        return ImportKind::Generic;
+    }
+    match epub_structure(bytes) {
+        Ok(structure) => match parse_mwb(&structure) {
+            Ok(_) => ImportKind::Mwb,
+            Err(_) => ImportKind::Generic,
+        },
+        Err(_) => ImportKind::Generic,
+    }
+}
+
+#[tauri::command]
+pub async fn detect_import_kind(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<ImportKind, AppError> {
+    let resolved = crate::uri_bridge::resolve_input_path(&app, &path)?;
+    let bytes = read_epub_file(&resolved.to_string_lossy())?;
+    Ok(detect_kind_core(&bytes))
+}
+
+// ---------------------------------------------------------------------------
+// RTF-Import (Issue #15): RTF → ProseMirror-Dokument-JSON. Eine RTF-Datei
+// wird über den generischen Import-Pfad (Vorschau → Commit) zu EINER Notiz.
+// Bold/Italic/Underline bleiben als Marks erhalten; `\par`/`\line` werden
+// zu Absätzen (das Notiz-Schema hat kein hard_break), `\tab` und Zeilenum-
+// brüche in Tabellenzellen werden zu Leerzeichen. Destinations-Gruppen
+// (`{\*\…}`), Schrift-/Farb- und Stil-Tabellen werden ignoriert.
+// ---------------------------------------------------------------------------
+
+/// Wahr, wenn die Bytes wie ein RTF-Dokument aussehen: `{\rtf`-Präfix nach
+/// optionalem BOM und Leit-Whitespace. Ein EPUB beginnt mit „PK" (ZIP).
+fn looks_like_rtf(bytes: &[u8]) -> bool {
+    let mut i = 0;
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        i = 3; // UTF-8-BOM.
+    }
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n') {
+        i += 1;
+    }
+    bytes[i..].starts_with(b"{\\rtf")
+}
+
+/// cp1252-Byte → Zeichen: 0x80–0x9F haben Sonderzeichen, nicht belegte
+/// Positionen und Steuerbytes werden zu U+FFFD. 0xA0–0xFF deckt sich mit
+/// Latin-1.
+fn cp1252_char(byte: u8) -> char {
+    match byte {
+        0x20..=0x7E => byte as char,
+        0x80 => '\u{20AC}', // €
+        0x82 => '\u{201A}', // ‚
+        0x83 => '\u{0192}', // ƒ
+        0x84 => '\u{201E}', // „
+        0x85 => '\u{2026}', // …
+        0x86 => '\u{2020}', // †
+        0x87 => '\u{2021}', // ‡
+        0x88 => '\u{02C6}', // ˆ
+        0x89 => '\u{2030}', // ‰
+        0x8A => '\u{0160}', // Š
+        0x8B => '\u{2039}', // ‹
+        0x8C => '\u{0152}', // Œ
+        0x8E => '\u{017D}', // Ž
+        0x91 => '\u{2018}', // '
+        0x92 => '\u{2019}', // '
+        0x93 => '\u{201C}', // “
+        0x94 => '\u{201D}', // ”
+        0x95 => '\u{2022}', // •
+        0x96 => '\u{2013}', // –
+        0x97 => '\u{2014}', // —
+        0x98 => '\u{02DC}', // ˜
+        0x99 => '\u{2122}', // ™
+        0x9A => '\u{0161}', // š
+        0x9B => '\u{203A}', // ›
+        0x9C => '\u{0153}', // œ
+        0x9E => '\u{017E}', // ž
+        0x9F => '\u{0178}', // Ÿ
+        0xA0..=0xFF => byte as char, // Latin-1.
+        _ => '\u{FFFD}',
+    }
+}
+
+/// Whitespace-Läufe auf ein einzelnes Leerzeichen zusammenfassen — aber
+/// anders als `collapse_ws` ein Führendes-Leerzeichen BEHALTEN: Bei RTF
+/// fließt der Whitespace über Mark-Grenzen hinweg, und ein zwischen zwei
+/// Marks verlorengegangenes Leerzeichen würde Wörter verschmelzen.
+/// Nachlaufendes Whitespace bleibt erhalten; `merge_inline_runs` glättet
+/// die Ränder des Absatzes.
+fn collapse_ws_keep_edges(raw: &str) -> String {
+    let mut out = String::new();
+    let mut pending_ws = false;
+    for c in raw.chars() {
+        if c.is_whitespace() {
+            pending_ws = true;
+        } else {
+            if pending_ws {
+                out.push(' ');
+            }
+            out.push(c);
+            pending_ws = false;
+        }
+    }
+    if pending_ws {
+        out.push(' ');
+    }
+    out
+}
+
+/// Gruppen-Kontext: die beim Gruppen-Eintritt aktiven Marks und das Skip-
+/// Flag einer Destination-Gruppe (`{\*\…}` wird komplett ignoriert).
+struct RtfGroup {
+    marks: Vec<serde_json::Value>,
+    skip: bool,
+}
+
+struct RtfParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    /// Aktive Marks (strong/em/underline).
+    marks: Vec<serde_json::Value>,
+    /// Gruppen-Stack (Marks beim Eintritt).
+    groups: Vec<RtfGroup>,
+    /// Gesammelter Text im aktuellen Mark-Kontext (noch nicht geflusht).
+    buf: String,
+    /// Runs des aktuellen Absatzes.
+    para: Vec<InlineRun>,
+    /// Fertige Absatz-Knoten.
+    blocks: Vec<serde_json::Value>,
+}
+
+impl<'a> RtfParser<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            pos: 0,
+            marks: Vec::new(),
+            groups: Vec::new(),
+            buf: String::new(),
+            para: Vec::new(),
+            blocks: Vec::new(),
+        }
+    }
+
+    /// Wahr, wenn die innerste Gruppe eine ignorierte Destination ist.
+    fn skipped(&self) -> bool {
+        self.groups.last().is_some_and(|g| g.skip)
+    }
+
+    /// Verarbeitet das gesamte Dokument.
+    fn run(&mut self) {
+        while self.pos < self.bytes.len() {
+            match self.bytes[self.pos] {
+                b'{' => {
+                    self.pos += 1;
+                    self.open_group();
+                }
+                b'}' => {
+                    self.pos += 1;
+                    self.close_group();
+                }
+                b'\\' => self.control_sequence(),
+                _ => {
+                    let ch = self.read_char();
+                    self.push_text(ch);
+                }
+            }
+        }
+        self.finish();
+    }
+
+    /// Decodiert ein Zeichen (ASCII oder UTF-8 — manche Erzeuger schreiben
+    /// UTF-8 direkt in RTF); ungültige Bytes werden zu U+FFFD.
+    fn read_char(&mut self) -> char {
+        let b = self.bytes[self.pos];
+        if b < 0x80 {
+            self.pos += 1;
+            return b as char;
+        }
+        let want = match b {
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => {
+                self.pos += 1;
+                return '\u{FFFD}';
+            }
+        };
+        let end = (self.pos + want).min(self.bytes.len());
+        match std::str::from_utf8(&self.bytes[self.pos..end]) {
+            Ok(s) => {
+                let ch = s.chars().next().unwrap_or('\u{FFFD}');
+                self.pos += ch.len_utf8();
+                ch
+            }
+            Err(_) => {
+                // Abgeschnittene/ungültige Folge: ein Byte verbrauchen.
+                self.pos += 1;
+                '\u{FFFD}'
+            }
+        }
+    }
+
+    /// Verwirft ein Zeichen (UTF-8-bewusst) — Fallback-Zeichen von `\uN?`.
+    fn skip_one_char(&mut self) {
+        let b = self.bytes[self.pos];
+        let want = match b {
+            0xC0..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF7 => 4,
+            _ => 1,
+        };
+        self.pos = (self.pos + want).min(self.bytes.len());
+    }
+
+    fn push_text(&mut self, ch: char) {
+        if self.skipped() {
+            return;
+        }
+        self.buf.push(ch);
+    }
+
+    fn open_group(&mut self) {
+        let skip = self.groups.last().is_some_and(|g| g.skip) || self.peek_table_group();
+        self.groups.push(RtfGroup {
+            marks: self.marks.clone(),
+            skip,
+        });
+    }
+
+    /// Späht, ob die gerade geöffnete Gruppe mit einer bekannten Tabellen-
+    /// Destination beginnt (`{\fonttbl`, `{\colortbl`, `{\stylesheet`, …}).
+    /// Deren Inhalte (Schrift-/Farbnamen) dürfen nicht als Text durchrutschen.
+    fn peek_table_group(&self) -> bool {
+        let mut i = self.pos;
+        if i >= self.bytes.len() || self.bytes[i] != b'\\' {
+            return false;
+        }
+        i += 1;
+        let start = i;
+        while i < self.bytes.len() && self.bytes[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        let word = std::str::from_utf8(&self.bytes[start..i]).unwrap_or("");
+        matches!(
+            word,
+            "fonttbl"
+                | "colortbl"
+                | "stylesheet"
+                | "listtable"
+                | "listoverridetable"
+                | "info"
+                | "template"
+        )
+    }
+
+    fn close_group(&mut self) {
+        self.flush_text();
+        if let Some(ctx) = self.groups.pop() {
+            self.marks = ctx.marks;
+        }
+    }
+
+    /// Hängt den gesammelten Text (Whitespace zusammengefasst) als Run an
+    /// den aktuellen Absatz. Kein Skip-Check nötig: `push_text` filtert
+    /// übersprungene Zeichen bereits aus, `buf` ist also immer sauber —
+    /// Text VOR einer `{\*\…}`-Gruppe darf beim Gruppen-Ende nicht
+    /// verworfen werden.
+    fn flush_text(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
+        let text = collapse_ws_keep_edges(&std::mem::take(&mut self.buf));
+        self.para.push(InlineRun {
+            text,
+            marks: self.marks.clone(),
+        });
+    }
+
+    /// Beendet den aktuellen Absatz; leere Absätze bleiben nur zwischen
+    /// Inhalt erhalten (nicht am Anfang/Ende).
+    fn flush_paragraph(&mut self) {
+        self.flush_text();
+        let runs = merge_inline_runs(std::mem::take(&mut self.para));
+        if runs.is_empty() {
+            if !self.blocks.is_empty() {
+                self.blocks.push(paragraph_node(Vec::new()));
+            }
+            return;
+        }
+        self.blocks.push(paragraph_node(runs));
+    }
+
+    /// Abschluss: restlichen Text flushen; überzählige leere Absätze am
+    /// Dateiende verwerfen (RTF endet typisch mit `\par`).
+    fn finish(&mut self) {
+        self.flush_text();
+        let runs = merge_inline_runs(std::mem::take(&mut self.para));
+        if !runs.is_empty() {
+            self.blocks.push(paragraph_node(runs));
+        }
+    }
+
+    /// Setzt oder hebt ein Mark; der bisherige Text wird vorher geflusht.
+    fn set_mark(&mut self, mark: serde_json::Value, on: bool) {
+        self.flush_text();
+        let ty = &mark["type"];
+        if on {
+            if !self.marks.iter().any(|m| &m["type"] == ty) {
+                self.marks.push(mark);
+            }
+        } else {
+            self.marks.retain(|m| &m["type"] != ty);
+        }
+    }
+
+    /// Verarbeitet eine Kontrollfolge nach `\`; unbekannte Symbole werden
+    /// ignoriert.
+    fn control_sequence(&mut self) {
+        self.pos += 1; // Backslash.
+        if self.pos >= self.bytes.len() {
+            return;
+        }
+        let b = self.bytes[self.pos];
+        match b {
+            b'{' => {
+                self.pos += 1;
+                self.push_text('{');
+            }
+            b'}' => {
+                self.pos += 1;
+                self.push_text('}');
+            }
+            b'\\' => {
+                self.pos += 1;
+                self.push_text('\\');
+            }
+            b'*' => {
+                // Destinations-Marker: die Gruppe wird ignoriert.
+                self.pos += 1;
+                if let Some(top) = self.groups.last_mut() {
+                    top.skip = true;
+                }
+            }
+            b'\'' => {
+                self.pos += 1;
+                if self.pos + 1 < self.bytes.len() {
+                    let hex = &self.bytes[self.pos..self.pos + 2];
+                    if let Ok(s) = std::str::from_utf8(hex) {
+                        if let Ok(byte) = u8::from_str_radix(s, 16) {
+                            let ch = cp1252_char(byte);
+                            self.push_text(ch);
+                            self.pos += 2;
+                            return;
+                        }
+                    }
+                }
+                // Unvollständiger Escape: ignorieren.
+            }
+            b'u' | b'U'
+                // Nur `\u` + Zahl/'-'/'?' ist der Unicode-Escape; `\ul`,
+                // `\ulnone` … sind Kontrollworte.
+                if matches!(
+                    self.bytes.get(self.pos + 1),
+                    Some(c) if c.is_ascii_digit() || *c == b'-' || *c == b'?'
+                ) =>
+            {
+                self.read_unicode_escape()
+            }
+            _ if b.is_ascii_alphabetic() => {
+                let start = self.pos;
+                while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_alphabetic() {
+                    self.pos += 1;
+                }
+                let word = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap_or("");
+                let param = self.read_optional_param();
+                self.apply_control_word(word, param);
+            }
+            _ => {
+                // Unbekanntes Kontroll-Symbol: überspringen.
+                self.pos += 1;
+            }
+        }
+    }
+
+    /// Optionales Kontrollwort-Argument (`-?\d+`); das `?`-Suffix und das
+    /// abschließende Trennzeichen-Leerzeichen werden verbraucht.
+    fn read_optional_param(&mut self) -> Option<i32> {
+        let mut param = None;
+        if self.pos < self.bytes.len()
+            && (self.bytes[self.pos] == b'-' || self.bytes[self.pos].is_ascii_digit())
+        {
+            let neg = self.bytes[self.pos] == b'-';
+            if neg {
+                self.pos += 1;
+            }
+            let mut n: i64 = 0;
+            let mut digits = 0;
+            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+                n = n.saturating_mul(10) + (self.bytes[self.pos] - b'0') as i64;
+                self.pos += 1;
+                digits += 1;
+                if digits >= 9 {
+                    break;
+                }
+            }
+            if digits > 0 {
+                param = Some(if neg { -(n as i32) } else { n as i32 });
+            }
+        }
+        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'?' {
+            self.pos += 1;
+        }
+        if self.pos < self.bytes.len() && self.bytes[self.pos] == b' ' {
+            self.pos += 1; // Trennzeichen des Kontrollworts (verbraucht).
+        }
+        param
+    }
+
+    /// `\uN?`: N ist eine Unicode-Nummer (vorzeichenbehaftet), das folgende
+    /// Zeichen ist ein Fallback und wird übersprungen — es sei denn, die
+    /// Zahl ist bereits durch ein Leerzeichen beendet.
+    fn read_unicode_escape(&mut self) {
+        self.pos += 1; // 'u'.
+        let mut neg = false;
+        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'-' {
+            neg = true;
+            self.pos += 1;
+        }
+        let mut n: i64 = 0;
+        let mut digits = 0;
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
+            n = n.saturating_mul(10) + (self.bytes[self.pos] - b'0') as i64;
+            self.pos += 1;
+            digits += 1;
+            if digits >= 7 {
+                break;
+            }
+        }
+        if digits == 0 {
+            return; // Keine Zahl: ignorieren.
+        }
+        if self.pos < self.bytes.len() && self.bytes[self.pos] == b' ' {
+            self.pos += 1; // Nur Trennzeichen, kein Fallback-Zeichen.
+        } else if self.pos < self.bytes.len() {
+            self.skip_one_char(); // Fallback-Zeichen.
+        }
+        let ch = if neg {
+            '\u{FFFD}'
+        } else {
+            char::from_u32(n as u32).unwrap_or('\u{FFFD}')
+        };
+        self.push_text(ch);
+    }
+
+    /// Bekannte Kontrollworte zuweisen; unbekannte Wörter (Schrift, Farbe,
+    /// Stil, Seitenformat …) werden ignoriert.
+    fn apply_control_word(&mut self, word: &str, param: Option<i32>) {
+        if self.skipped() {
+            return;
+        }
+        match word {
+            "par" | "line" | "row" => {
+                // Das Notiz-Schema hat kein hard_break: Zeilenumbrüche
+                // werden zu Absätzen.
+                self.flush_paragraph();
+            }
+            "cell" | "tab" => {
+                // Tabulatoren und Tabellenzellen laufen als Leerzeichen
+                // inline weiter.
+                self.push_text(' ');
+            }
+            "b" => {
+                self.set_mark(
+                    serde_json::json!({ "type": "strong" }),
+                    param.unwrap_or(1) != 0,
+                );
+            }
+            "i" => {
+                self.set_mark(serde_json::json!({ "type": "em" }), param.unwrap_or(1) != 0);
+            }
+            "ul" => {
+                self.set_mark(
+                    serde_json::json!({ "type": "underline" }),
+                    param.unwrap_or(1) != 0,
+                );
+            }
+            "ulnone" => {
+                self.set_mark(serde_json::json!({ "type": "underline" }), false);
+            }
+            "plain" => {
+                self.flush_text();
+                self.marks.clear();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Parst ein RTF-Dokument zu ProseMirror-Dokument-JSON; ohne erkannten Text
+/// gibt es einen klaren Fehler (der generische Import-Pfad macht daraus eine
+/// einzige Notiz).
+fn parse_rtf(bytes: &[u8]) -> Result<serde_json::Value, AppError> {
+    let mut parser = RtfParser::new(bytes);
+    parser.run();
+    let doc = serde_json::json!({ "type": "doc", "content": parser.blocks });
+    if extract_body_text(&doc).trim().is_empty() {
+        return Err(invalid("In der RTF-Datei wurde kein Text erkannt.".to_string()));
+    }
+    Ok(doc)
 }
 
 // ---------------------------------------------------------------------------
@@ -2411,7 +3186,7 @@ mod tests {
             week_id: 4,
             title: "Woche 4 — Test".into(),
         }];
-        mwb_commit_core(&mut conn, &preview.preview_id, &weeks).unwrap();
+        mwb_commit_core(&mut conn, &preview.preview_id, &weeks, None).unwrap();
         let body_text: String = conn
             .prepare("SELECT body_text FROM notes")
             .unwrap()
@@ -2425,6 +3200,174 @@ mod tests {
         assert!(!body_text.contains("Fußnote mit Quellenangabe"));
     }
 
+    // -- Dateiformat-Erkennung (Issue #17) ---------------------------------
+
+    #[test]
+    fn detect_kind_mwb_epub() {
+        // Wochen-Struktur (week1/week3) → Arbeitsheft-Dialog.
+        assert_eq!(detect_kind_core(&mwb_epub()), ImportKind::Mwb);
+    }
+
+    #[test]
+    fn detect_kind_plain_epub_is_generic() {
+        // EPUB ohne Wochen-Erkennung → generischer Datei-Import.
+        let bytes = build_epub(&[
+            ("META-INF/container.xml", &container_xml("OEBPS/content.opf")),
+            (
+                "OEBPS/content.opf",
+                &opf_xml(&[(
+                    "c1",
+                    "chapter1.xhtml",
+                    "application/xhtml+xml",
+                )]),
+            ),
+            (
+                "OEBPS/chapter1.xhtml",
+                &xhtml(r#"<h1>Ein Kapitel</h1><p>Nur Fließtext.</p>"#),
+            ),
+        ]);
+        assert_eq!(detect_kind_core(&bytes), ImportKind::Generic);
+    }
+
+    #[test]
+    fn detect_kind_rtf_is_generic() {
+        // RTF ist immer eine einzelne generische Notiz.
+        let rtf = b"{\\rtf1\\ansi Hello \\b world\\b0.}".to_vec();
+        assert_eq!(detect_kind_core(&rtf), ImportKind::Generic);
+    }
+
+    #[test]
+    fn detect_kind_broken_file_is_generic() {
+        // Vollkommen defekte Datei → generischer Pfad, der sie mit eigener
+        // Meldung ablehnt (erkennung selbst wirft nicht).
+        assert_eq!(detect_kind_core(b"keine zip-datei"), ImportKind::Generic);
+    }
+
+    // -- Gesamtnotiz-Commits (Issue #17) ------------------------------------
+
+    #[test]
+    fn mwb_commit_single_merges_selected_weeks_into_one_note() {
+        let mut conn = mem_conn();
+        let preview = mwb_preview_core(&conn, &mwb_epub()).unwrap();
+        // Wochen 1 und 3 (info.xhtml ist keine Woche); Reihenfolge in der
+        // Auswahl egal — zusammengeführt wird in Wochen-IDs-Reihenfolge.
+        let result =
+            mwb_commit_single_core(&mut conn, &preview.preview_id, "Mein Arbeitsheft", &[3, 1], None)
+                .unwrap();
+        assert_eq!(result.note_count, 1);
+        let (title, source, tag): (String, String, String) = conn
+            .prepare(
+                "SELECT n.title, n.source_kind, t.name
+                 FROM notes n
+                 JOIN note_tags nt ON nt.note_id = n.id
+                 JOIN tags t ON t.id = nt.tag_id",
+            )
+            .unwrap()
+            .query_row([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        assert_eq!(title, "Mein Arbeitsheft");
+        assert_eq!(source, "workbook");
+        assert_eq!(tag, "Arbeitsheft");
+        // Beide Wocheninhalte in Reihenfolge (Woche 1 vor Woche 3).
+        let body_text: String = conn
+            .prepare("SELECT body_text FROM notes")
+            .unwrap()
+            .query_row([], |r| r.get(0))
+            .unwrap();
+        let pos1 = body_text.find("Nur ein Absatz.").unwrap();
+        let pos3 = body_text.find("Erster Abschnitt.").unwrap();
+        assert!(pos1 < pos3);
+    }
+
+    #[test]
+    fn mwb_commit_single_rejects_empty_title_and_unknown_week() {
+        let mut conn = mem_conn();
+        let preview = mwb_preview_core(&conn, &mwb_epub()).unwrap();
+        let err = mwb_commit_single_core(&mut conn, &preview.preview_id, "  ", &[1], None).unwrap_err();
+        assert!(err.to_string().contains("leer"));
+        let err =
+            mwb_commit_single_core(&mut conn, &preview.preview_id, "Titel", &[99], None).unwrap_err();
+        assert!(err.to_string().contains("nicht enthalten"));
+        let err =
+            mwb_commit_single_core(&mut conn, &preview.preview_id, "Titel", &[], None).unwrap_err();
+        assert!(err.to_string().contains("Keine Woche"));
+    }
+
+    #[test]
+    fn generic_commit_single_merges_docs_with_tags() {
+        let mut conn = mem_conn();
+        let bytes = build_epub(&[
+            ("META-INF/container.xml", &container_xml("OEBPS/content.opf")),
+            (
+                "OEBPS/content.opf",
+                &opf_xml(&[
+                    ("d1", "one.xhtml", "application/xhtml+xml"),
+                    ("d2", "two.xhtml", "application/xhtml+xml"),
+                ]),
+            ),
+            (
+                "OEBPS/one.xhtml",
+                &xhtml(r#"<h1>Erstes Dokument</h1><p>Inhalt eins.</p>"#),
+            ),
+            (
+                "OEBPS/two.xhtml",
+                &xhtml(r#"<h1>Zweites Dokument</h1><p>Inhalt zwei.</p>"#),
+            ),
+        ]);
+        let preview = generic_preview_core(&bytes).unwrap();
+        assert_eq!(preview.doc_count, 2);
+        let tag = get_or_create_tag(&conn, "Bibliothek").unwrap();
+        let result = generic_commit_single_core(
+            &mut conn,
+            &preview.preview_id,
+            "Sammel-Notiz",
+            &[1, 2],
+            &[tag.id],
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.note_count, 1);
+        let body_text: String = conn
+            .prepare("SELECT body_text FROM notes")
+            .unwrap()
+            .query_row([], |r| r.get(0))
+            .unwrap();
+        assert!(body_text.contains("Inhalt eins."));
+        assert!(body_text.contains("Inhalt zwei."));
+        assert!(body_text.find("Inhalt eins.").unwrap() < body_text.find("Inhalt zwei.").unwrap());
+        // Tag wurde angewendet.
+        let tag_name: String = conn
+            .prepare(
+                "SELECT t.name FROM notes n
+                 JOIN note_tags nt ON nt.note_id = n.id
+                 JOIN tags t ON t.id = nt.tag_id",
+            )
+            .unwrap()
+            .query_row([], |r| r.get(0))
+            .unwrap();
+        assert_eq!(tag_name, "Bibliothek");
+    }
+
+    #[test]
+    fn generic_commit_single_rejects_unknown_doc_and_empty_title() {
+        let mut conn = mem_conn();
+        let bytes = build_epub(&[
+            ("META-INF/container.xml", &container_xml("OEBPS/content.opf")),
+            (
+                "OEBPS/content.opf",
+                &opf_xml(&[("d1", "one.xhtml", "application/xhtml+xml")]),
+            ),
+            ("OEBPS/one.xhtml", &xhtml(r#"<h1>Eins</h1><p>Text.</p>"#)),
+        ]);
+        let preview = generic_preview_core(&bytes).unwrap();
+        let err = generic_commit_single_core(&mut conn, &preview.preview_id, "", &[1], &[], None)
+            .unwrap_err();
+        assert!(err.to_string().contains("leer"));
+        let err = generic_commit_single_core(&mut conn, &preview.preview_id, "T", &[7], &[], None)
+            .unwrap_err();
+        assert!(err.to_string().contains("nicht enthalten"));
+    }
+
     #[test]
     fn mwb_commit_creates_workbook_notes_with_editable_title() {
         let mut conn = mem_conn();
@@ -2433,7 +3376,7 @@ mod tests {
             MwbWeekCommit { week_id: 1, title: "Mein Wochen-Titel".into() },
             MwbWeekCommit { week_id: 3, title: "Gideon — Woche 3".into() },
         ];
-        let result = mwb_commit_core(&mut conn, &preview.preview_id, &weeks).unwrap();
+        let result = mwb_commit_core(&mut conn, &preview.preview_id, &weeks, None).unwrap();
         assert_eq!(result.note_count, 2);
         // Beide Notizen tragen das Tag „Arbeitsheft" (Kategorien sind
         // normale Tags — keine eigene Spalte mehr).
@@ -2462,7 +3405,7 @@ mod tests {
         let bad = vec![MwbWeekCommit { week_id: 1, title: "   ".into() }];
         let mut conn2 = mem_conn();
         let preview2 = mwb_preview_core(&conn2, &mwb_epub()).unwrap();
-        let err = mwb_commit_core(&mut conn2, &preview2.preview_id, &bad).unwrap_err();
+        let err = mwb_commit_core(&mut conn2, &preview2.preview_id, &bad, None).unwrap_err();
         assert!(err.to_string().contains("leer"));
     }
 
@@ -2478,7 +3421,7 @@ mod tests {
             week_id: 1,
             title: preview1.weeks[0].title.clone(),
         }];
-        mwb_commit_core(&mut conn, &preview1.preview_id, &first).unwrap();
+        mwb_commit_core(&mut conn, &preview1.preview_id, &first, None).unwrap();
 
         // Zweite Vorschau: Woche 1 existiert schon, Woche 3 nicht.
         let preview2 = mwb_preview_core(&conn, &mwb_epub()).unwrap();
@@ -2496,7 +3439,7 @@ mod tests {
                 title: preview2.weeks[1].title.clone(),
             },
         ];
-        let result = mwb_commit_core(&mut conn, &preview2.preview_id, &again).unwrap();
+        let result = mwb_commit_core(&mut conn, &preview2.preview_id, &again, None).unwrap();
         assert_eq!(result.note_count, 1); // nur Woche 3 neu angelegt
         let workbook_notes: i64 = conn
             .query_row(
@@ -2517,7 +3460,7 @@ mod tests {
             .unwrap();
         let preview = mwb_preview_core(&conn, &mwb_epub()).unwrap();
         let weeks = vec![MwbWeekCommit { week_id: 1, title: "Woche 1".into() }];
-        mwb_commit_core(&mut conn, &preview.preview_id, &weeks).unwrap();
+        mwb_commit_core(&mut conn, &preview.preview_id, &weeks, None).unwrap();
         let tagged: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM notes n
@@ -2535,7 +3478,7 @@ mod tests {
     fn mwb_commit_without_selection_fails() {
         let mut conn = mem_conn();
         let preview = mwb_preview_core(&conn, &mwb_epub()).unwrap();
-        let err = mwb_commit_core(&mut conn, &preview.preview_id, &[]).unwrap_err();
+        let err = mwb_commit_core(&mut conn, &preview.preview_id, &[], None).unwrap_err();
         assert!(err.to_string().contains("Keine Woche"));
     }
 
@@ -2639,7 +3582,7 @@ mod tests {
             GenericDocCommit { doc_id: 2, title: "Mein Kapitel-Titel".into() },
         ];
         let result =
-            generic_commit_core(&mut conn, &preview.preview_id, &docs, &[bibliothek.id.clone()])
+            generic_commit_core(&mut conn, &preview.preview_id, &docs, &[bibliothek.id.clone()], None)
                 .unwrap();
         assert_eq!(result.note_count, 2);
         // Beide Notizen tragen das gewählte Tag „Bibliothek" …
@@ -2680,7 +3623,7 @@ mod tests {
         let mut conn = mem_conn();
         let preview = generic_preview_core(&generic_epub()).unwrap();
         let docs = vec![GenericDocCommit { doc_id: 1, title: "Introduction".into() }];
-        let result = generic_commit_core(&mut conn, &preview.preview_id, &docs, &[]).unwrap();
+        let result = generic_commit_core(&mut conn, &preview.preview_id, &docs, &[], None).unwrap();
         assert_eq!(result.note_count, 1);
         let links: i64 = conn
             .query_row("SELECT COUNT(*) FROM note_tags", [], |r| r.get(0))
@@ -2693,17 +3636,141 @@ mod tests {
         let mut conn = mem_conn();
         let preview = generic_preview_core(&generic_epub()).unwrap();
         let docs = vec![GenericDocCommit { doc_id: 1, title: "Introduction".into() }];
-        let err = generic_commit_core(&mut conn, &preview.preview_id, &docs, &["falsch".into()])
+        let err = generic_commit_core(&mut conn, &preview.preview_id, &docs, &["falsch".into()], None)
             .unwrap_err();
         assert!(err.to_string().contains("Tag existiert nicht"));
         // Leere Auswahl wird abgelehnt, bevor staged Daten verbraucht werden.
-        let err = generic_commit_core(&mut conn, &preview.preview_id, &[], &[]).unwrap_err();
+        let err = generic_commit_core(&mut conn, &preview.preview_id, &[], &[], None).unwrap_err();
         assert!(err.to_string().contains("Kein Dokument"));
         // Unbekannter Dokument-Tag im Commit: Fehler, keine Notiz.
         let preview2 = generic_preview_core(&generic_epub()).unwrap();
         let bad = vec![GenericDocCommit { doc_id: 99, title: "X".into() }];
-        let err = generic_commit_core(&mut conn, &preview2.preview_id, &bad, &[]).unwrap_err();
+        let err = generic_commit_core(&mut conn, &preview2.preview_id, &bad, &[], None).unwrap_err();
         assert!(err.to_string().contains("nicht enthalten"));
+    }
+
+    // -- RTF-Import (Issue #15) ----------------------------------------------
+
+    #[test]
+    fn rtf_parses_marks_umlauts_unicode_and_paragraphs() {
+        // Wie echte Erzeuger: Ein Kontrollwort verbraucht EIN Leerzeichen als
+        // Trennzeichen; für einen echten Text-Spielraum danach stehen zwei
+        // Leerzeichen. `\u220?` = Ü mit Fallback-Zeichen `?`.
+        let rtf = br#"{\rtf1\ansi\deff0
+{\fonttbl{\f0 Arial;}}
+{\colortbl;\red0\green0\blue0;}
+Erster \b fett\b0  und \i kursiv\i0  \ul unterstrichen\ulnone  Text.\par
+Zweiter \u220?ber Absatz mit \'e4\'f6\'fc\'df.\par
+\'84Anf\'fchrungszeichen\'93 Ende.\par
+Letzter \tab Absatz.
+}"#;
+        let doc = parse_rtf(rtf).unwrap();
+        assert_eq!(doc["type"], "doc");
+        let content = doc["content"].as_array().unwrap();
+        assert_eq!(content.len(), 4);
+        // Absatz 1: Mark-Runs; Leerzeichen an den Absatzrändern werden
+        // geglättet, innen erhalten.
+        let p1 = content[0]["content"].as_array().unwrap();
+        assert_eq!(p1.len(), 7);
+        assert_eq!(p1[0]["text"], "Erster ");
+        assert!(p1[0].get("marks").is_none());
+        assert_eq!(p1[1]["text"], "fett");
+        assert_eq!(p1[1]["marks"][0]["type"], "strong");
+        assert_eq!(p1[2]["text"], " und ");
+        assert_eq!(p1[3]["text"], "kursiv");
+        assert_eq!(p1[3]["marks"][0]["type"], "em");
+        assert_eq!(p1[4]["text"], " ");
+        assert!(p1[4].get("marks").is_none());
+        assert_eq!(p1[5]["text"], "unterstrichen");
+        assert_eq!(p1[5]["marks"][0]["type"], "underline");
+        assert_eq!(p1[6]["text"], " Text.");
+        // Absatz 2: \u220? (Ü, Fallback übersprungen) und cp1252-Umlaute.
+        let p2 = content[1]["content"].as_array().unwrap();
+        assert_eq!(p2.len(), 1);
+        assert_eq!(p2[0]["text"], "Zweiter Über Absatz mit äöüß.");
+        // Absatz 3: cp1252-Smart-Quotes („…“ über \'84/\'93).
+        let p3 = content[2]["content"].as_array().unwrap();
+        assert_eq!(p3[0]["text"], "„Anführungszeichen“ Ende.");
+        // Absatz 4: \tab wurde zu einem einzigen Leerzeichen.
+        let p4 = content[3]["content"].as_array().unwrap();
+        assert_eq!(p4[0]["text"], "Letzter Absatz.");
+    }
+
+    #[test]
+    fn rtf_ignores_destination_groups_and_plain_resets_marks() {
+        let rtf = r"{\rtf1{\*\generator Synthetisch}{\fonttbl{\f0 Arial;}}A \b B{\plain  C} D{\*\ ignoriert}E}";
+        let doc = parse_rtf(rtf.as_bytes()).unwrap();
+        let runs = doc["content"][0]["content"].as_array().unwrap();
+        // " D" und "E" sind beide stark → verschmelzen zu " DE".
+        assert_eq!(runs.len(), 4);
+        assert_eq!(runs[0]["text"], "A ");
+        assert!(runs[0].get("marks").is_none());
+        // \b wirkt bis zum Gruppen-Ende; \plain hebt ihn innerhalb der
+        // Gruppe auf, beim Gruppen-Verlassen gilt er wieder.
+        assert_eq!(runs[1]["text"], "B");
+        assert_eq!(runs[1]["marks"][0]["type"], "strong");
+        assert_eq!(runs[2]["text"], " C");
+        assert!(runs[2].get("marks").is_none());
+        // Text VOR einer {\*\…}-Gruppe überlebt das Schließen der Gruppe.
+        assert_eq!(runs[3]["text"], " DE");
+        assert_eq!(runs[3]["marks"][0]["type"], "strong");
+    }
+
+    #[test]
+    fn rtf_without_text_is_rejected() {
+        let err = parse_rtf(br#"{\rtf1\ansi\deff0{\fonttbl}}"#).unwrap_err();
+        assert!(err.to_string().contains("kein Text"));
+    }
+
+    #[test]
+    fn rtf_trailing_and_blank_paragraphs() {
+        // Ein abschließendes \par hängt keinen leeren Absatz an.
+        let doc = parse_rtf(br#"{\rtf1 Nur ein Absatz\par}"#).unwrap();
+        assert_eq!(doc["content"].as_array().unwrap().len(), 1);
+        // \par\par zwischen Inhalt erhält die Leerzeile (das zweite \par
+        // braucht ein Trennzeichen-Leerzeichen, „parZwei“ wäre sonst ein
+        // anderes Kontrollwort).
+        let doc = parse_rtf(br#"{\rtf1 Eins\par\par Zwei}"#).unwrap();
+        let content = doc["content"].as_array().unwrap();
+        assert_eq!(content.len(), 3);
+        assert_eq!(content[0]["content"][0]["text"], "Eins");
+        assert!(content[1].get("content").is_none());
+        assert_eq!(content[2]["content"][0]["text"], "Zwei");
+    }
+
+    #[test]
+    fn generic_preview_routes_rtf_to_single_note() {
+        let rtf = br#"{\rtf1\ansi Erstes \b Kapital\b0  mit \'e4.\par Zweiter Absatz.}"#;
+        assert!(looks_like_rtf(rtf));
+        assert!(!looks_like_rtf(b"PK\x03\x04weiter")); // EPUB (ZIP).
+        let preview = generic_preview_core(rtf).unwrap();
+        assert_eq!(preview.doc_count, 1);
+        assert_eq!(preview.docs[0].doc_id, 1);
+        // Titel: nur der erste Absatz (nicht der ganze Fließtext).
+        assert_eq!(preview.docs[0].title, "Erstes Kapital mit ä.");
+        // Commit über den generischen Pfad: eine Notiz mit Formatierung.
+        let mut conn = mem_conn();
+        let result = generic_commit_core(
+            &mut conn,
+            &preview.preview_id,
+            &[GenericDocCommit {
+                doc_id: 1,
+                title: "Meine RTF-Notiz".into(),
+            }],
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.note_count, 1);
+        let body: String = conn
+            .query_row("SELECT body_json FROM notes", [], |r| r.get(0))
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["content"].as_array().unwrap().len(), 2);
+        let flat = json.to_string();
+        assert!(flat.contains("strong"));
+        assert!(flat.contains("ä"));
+        assert!(flat.contains("Zweiter Absatz."));
     }
 
     #[test]

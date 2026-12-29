@@ -342,18 +342,18 @@
     min-width: 0;
   }
   .sheet-title {
-    font-size: 16px;
+    font-size: 1rem;
     font-weight: 800;
     letter-spacing: -0.02em;
   }
   .sheet-sub {
-    font-size: 11px;
+    font-size: 0.6875rem;
     color: var(--muted);
     margin-top: 1px;
   }
   .sheet-close {
     width: 30px;
-    height: 30px;
+    min-height: 30px;
     border-radius: 50%;
     background: var(--panel-3);
     display: grid;
@@ -380,7 +380,7 @@
     border-left: 1px solid var(--line);
   }
   .pp-label {
-    font-size: 8.5px;
+    font-size: 0.53125rem;
     font-weight: 800;
     letter-spacing: 0.09em;
     text-transform: uppercase;
@@ -388,7 +388,7 @@
     margin-bottom: 4px;
   }
   .pp-title {
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 800;
     letter-spacing: -0.01em;
   }
@@ -410,12 +410,12 @@
     align-items: center;
     border-radius: 6px;
     padding: 3px 8px;
-    font-size: 11px;
+    font-size: 0.6875rem;
     font-weight: 700;
     letter-spacing: 0.02em;
   }
   .pp-ref {
-    font-size: 9.5px;
+    font-size: 0.59375rem;
     font-weight: 700;
   }
 
@@ -483,19 +483,19 @@
   }
   .hex-preview {
     width: 36px;
-    height: 36px;
+    min-height: 36px;
     border-radius: 11px;
     box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1);
     flex: none;
   }
   .hex-field {
     flex: 1;
-    height: 38px;
+    min-height: 38px;
     border-radius: 11px;
     border: 1.5px solid var(--line-strong);
     background: var(--panel-2);
     padding: 0 12px;
-    font-size: 14px;
+    font-size: 0.875rem;
     font-weight: 750;
     letter-spacing: 0.03em;
     font-family: "DejaVu Sans Mono", "Liberation Mono", monospace;
@@ -506,7 +506,7 @@
     border-color: var(--danger);
   }
   .hex-rgb {
-    font-size: 10px;
+    font-size: 0.625rem;
     color: var(--faint);
     line-height: 1.35;
     text-align: right;
@@ -515,7 +515,7 @@
 
   /* Klassische Palette (Mockup colors-phone-custom.html) */
   .classic-label {
-    font-size: 9.5px;
+    font-size: 0.59375rem;
     font-weight: 800;
     letter-spacing: 0.09em;
     text-transform: uppercase;
@@ -554,7 +554,7 @@
     padding: 0 11px;
     border-radius: 8px;
     font-weight: 650;
-    font-size: 12px;
+    font-size: 0.75rem;
     white-space: nowrap;
     border: 1px solid transparent;
   }
@@ -564,9 +564,9 @@
     margin-top: 12px;
   }
   .sheet-actions .btn {
-    height: 44px;
+    min-height: 44px;
     border-radius: 10px;
-    font-size: 13px;
+    font-size: 0.8125rem;
   }
   .btn-outline {
     flex: 0.7;
@@ -598,7 +598,7 @@
     align-items: flex-start;
     gap: 7px;
     margin-top: 10px;
-    font-size: 10px;
+    font-size: 0.625rem;
     color: var(--muted);
     line-height: 1.4;
   }

@@ -523,7 +523,7 @@
     border-radius: 8px;
     background: transparent;
     color: inherit;
-    font-size: 15px;
+    font-size: 0.9375rem;
     line-height: 1;
     cursor: pointer;
   }

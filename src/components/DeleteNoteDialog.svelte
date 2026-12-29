@@ -113,12 +113,12 @@
     stroke-linejoin: round;
   }
   .modal-title {
-    font-size: 18px;
+    font-size: 1.125rem;
     font-weight: 800;
     letter-spacing: -0.02em;
   }
   .modal-sub {
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
     margin-top: 3px;
   }
@@ -150,7 +150,7 @@
       min-height: 44px;
       padding: 0 14px;
       border-radius: 10px;
-      font-size: 13px;
+      font-size: 0.8125rem;
     }
   }
 </style>

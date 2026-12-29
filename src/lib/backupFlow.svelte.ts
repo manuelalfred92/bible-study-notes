@@ -1,9 +1,10 @@
 /**
  * Daten-Transfer-Flüsse (Task-Gruppe 11, OpenSpec data-transfer):
- * `.bnotes`-Sicherung (Export/Import mit Vorschau + Zusammenführen/Ersetzen)
- * und Markdown-Export (alle Notizen oder eine einzelne) laufen hier
- * gebündelt, damit Daten & Datenschutz und der Notiz-Editor dieselben
- * Dialoge auslösen können.
+ * `.bnotes`-Sicherung (Export/Import mit Vorschau + Zusammenführen/Ersetzen),
+ * Markdown-Export (alle Notizen oder eine einzelne) und der
+ * Einzel-Notiz-Export mit Formatwahl (#18, OpenSpec
+ * address-feedback-round-2) laufen hier gebündelt, damit Daten &
+ * Datenschutz und der Notiz-Editor dieselben Dialoge auslösen können.
  *
  * Ablauf (Spec):
  * - Export: Ziel wählen → Rust schreibt das `.bnotes`-ZIP (Notizen +
@@ -13,6 +14,9 @@
  *   „Ersetzen …“ (mit ausdrücklicher Bestätigung) → transaktionaler Commit.
  *   Abbrechen schreibt nichts.
  * - Markdown: Zielverzeichnis wählen → eine `.md`-Datei pro Notiz.
+ * - Einzel-Notiz-Export (#18): Format wählen (TXT/MD/DOC/RTF/PDF) →
+ *   Speicherort wählen (Desktop-Pfad oder Android-`content://`-URI) →
+ *   Rust schreibt die Datei.
  *
  * Runes-Regeln: ein exportiertes `$state`-Objekt, dessen Eigenschaften
  * mutiert werden; das Objekt selbst wird nie neu zugewiesen.
@@ -24,7 +28,9 @@ import {
   backupImportCommit,
   backupImportPreview,
   markdownExport,
+  noteExport,
   type BackupImportPreview,
+  type NoteExportFormat,
 } from "./api";
 import { initSettings } from "./settings.svelte";
 import { refreshAppStatus } from "./status.svelte";
@@ -276,6 +282,76 @@ export async function startMarkdownExport(
       n === 0
         ? "Keine Notizen zum Exportieren vorhanden."
         : `${formatCount(n)} ${n === 1 ? "Markdown-Datei" : "Markdown-Dateien"} nach ${result.dir} exportiert.`;
+    backupFlow.success = message;
+    return message;
+  } catch (e) {
+    backupFlow.error = errorMessage(e);
+    return backupFlow.error;
+  } finally {
+    backupFlow.busy = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Einzel-Notiz-Export (#18, OpenSpec address-feedback-round-2)
+// ---------------------------------------------------------------------------
+
+/** Anzeigename je Exportformat (Filter im Speichern-Dialog + Meldung). */
+const NOTE_EXPORT_LABELS: Record<NoteExportFormat, string> = {
+  txt: "Klartext",
+  md: "Markdown",
+  doc: "Word-Dokument",
+  rtf: "Rich Text",
+  pdf: "PDF",
+};
+
+/** Titel → sicherer Datei-Basisname (spiegelt Rust
+ *  `sanitize_filename_base`: unsichere Zeichen und Steuerzeichen werden
+ *  durch `-` ersetzt, führende/nachfolgende Punkte abgeschnitten, 60
+ *  Zeichen Begrenzung, Leer → „notiz“). */
+function safeFilenameBase(title: string): string {
+  const replaced = title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "-");
+  const trimmed = replaced.trim().replace(/\.+$/, "").trim();
+  const capped = Array.from(trimmed).slice(0, 60).join("");
+  return capped.trim() === "" ? "notiz" : capped;
+}
+
+/** Vorgeschlagener Dateiname für den Export-Dialog: Titel + Format-
+ *  Endung (ohne Punkt in der Endung — Filter-Konvention). */
+export function noteExportFilename(
+  title: string,
+  format: NoteExportFormat,
+): string {
+  return `${safeFilenameBase(title)}.${format}`;
+}
+
+/** Exportiert eine einzelne Notiz in das gewählte Format. Der
+ *  Speichern-Dialog liefert einen Pfad (Desktop) oder eine
+ *  `content://`-URI (Android, Rust schreibt über die URI-Brücke). Gibt
+ *  die Erfolgs-/Fehlermeldung zurück (leer bei Abbruch). */
+export async function startNoteExport(
+  noteId: string,
+  format: NoteExportFormat,
+  defaultName: string,
+): Promise<string> {
+  if (backupFlow.busy) return "";
+  backupFlow.error = null;
+  backupFlow.success = null;
+  let path: string | null;
+  try {
+    path = await save({
+      title: "Notiz exportieren",
+      defaultPath: defaultName,
+      filters: [{ name: NOTE_EXPORT_LABELS[format], extensions: [format] }],
+    });
+  } catch {
+    return ""; // Dateidialog nicht verfügbar oder abgebrochen.
+  }
+  if (!path) return ""; // Nutzer hat abgebrochen — nichts zu tun.
+  backupFlow.busy = true;
+  try {
+    const result = await noteExport(noteId, format, path);
+    const message = `Notiz als ${NOTE_EXPORT_LABELS[format]} exportiert: ${result.path}.`;
     backupFlow.success = message;
     return message;
   } catch (e) {

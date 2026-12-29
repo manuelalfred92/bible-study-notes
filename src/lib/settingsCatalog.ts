@@ -96,8 +96,8 @@ export const SETTINGS_CATALOG: CatalogEntry[] = [
     group: "darstellung",
     key: "fontSize",
     title: "Schriftgröße",
-    desc: "Gilt für Notizen und Bibeltext.",
-    keywords: ["Schrift", "Größe", "Pixel", "px", "Text", "Lesbarkeit"],
+    desc: "Gilt für die gesamte App sowie Notizen und Bibeltext.",
+    keywords: ["Schrift", "Größe", "Pixel", "px", "Text", "Lesbarkeit", "app-weit"],
   },
   {
     group: "darstellung",

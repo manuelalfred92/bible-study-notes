@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use rusqlite::{Connection, OptionalExtension};
 
 /// Aktueller Schema-Stand; neue Migrationen erhöhen die Zahl um 1.
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 5;
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS notes (
@@ -72,6 +72,29 @@ CREATE TABLE IF NOT EXISTS note_tags (
     PRIMARY KEY (note_id, tag_id)
 );
 CREATE INDEX IF NOT EXISTS idx_note_tags_tag ON note_tags(tag_id);
+"#;
+
+/// v5: Notiz-Ordner (Spec: note-folders). `folders` ist ein Baum
+/// (`parent_id`, NULL = Wurzel); `name_fold` macht die Eindeutigkeit pro
+/// Parent unabhängig von Groß-/Kleinschreibung und Umlauten — gleiches
+/// Muster wie bei den Tags. Der Expression-Index nutzt
+/// `IFNULL(parent_id, '')`, weil SQLite NULL-Werte in Unique-Indexes als
+/// untereinander verschieden behandelt (die Wurzel wäre sonst nicht
+/// vergleichbar). `parent_id … ON DELETE RESTRICT` erzwingt, dass
+/// Unterordner vor dem Löschen gehoben werden; `notes.folder_id …
+/// ON DELETE SET NULL` ist das Sicherheitsnetz — spec-gemäß hängen
+/// Notizen nach dem Ordner-Löschen an der Wurzel. Bestehende Notizen
+/// bleiben ordnerlos (NULL), kein Backfill.
+const SCHEMA_V5: &str = r#"
+CREATE TABLE IF NOT EXISTS folders (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    name_fold TEXT NOT NULL,
+    parent_id TEXT REFERENCES folders(id) ON DELETE RESTRICT,
+    created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_parent_name_fold
+    ON folders(IFNULL(parent_id, ''), name_fold);
 "#;
 
 pub struct Db(pub Mutex<Connection>);
@@ -204,6 +227,23 @@ pub fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
         tx.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), [])?;
         tx.commit()?;
     }
+    if version < 5 {
+        // v5: Ordner-Baum für Notizen. Rein additiv: die neue Tabelle und
+        // die Spalte `notes.folder_id` lassen Notizen, Tags und
+        // Einstellungen unangetastet; Altbestände starten ordnerlos.
+        let tx = conn.transaction()?;
+        tx.execute_batch(SCHEMA_V5)?;
+        tx.execute(
+            "ALTER TABLE notes ADD COLUMN folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL",
+            [],
+        )?;
+        tx.execute(
+            "CREATE INDEX IF NOT EXISTS idx_notes_folder ON notes(folder_id)",
+            [],
+        )?;
+        tx.execute(&format!("PRAGMA user_version = {SCHEMA_VERSION}"), [])?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -230,6 +270,7 @@ mod tests {
             "reading_state",
             "tags",
             "note_tags",
+            "folders",
         ] {
             let count: i64 = conn
                 .query_row(
@@ -317,6 +358,82 @@ mod tests {
                 .pragma_query_value(None, "user_version", |row| row.get(0))
                 .unwrap();
             assert_eq!(version, SCHEMA_VERSION);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// v5-Migration: Ordner-Tabelle und `folder_id`-Spalte entstehen,
+    /// Altbestand (Notizen + Tags aus v4) bleibt unangetastet und ist
+    /// ordnerlos; ein zweiter Lauf ist idempotent.
+    #[test]
+    fn migration_v5_adds_folders_and_keeps_notes() {
+        let path = temp_db_path("v5-folders");
+        let _ = std::fs::remove_file(&path);
+        {
+            // Altbestand simulieren: v3-Stand, Version 3 — Db::open lässt
+            // danach die v4- und v5-Migrationen laufen.
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1).unwrap();
+            conn.execute(
+                "ALTER TABLE notes ADD COLUMN title_fold TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .unwrap();
+            conn.execute_batch(SCHEMA_V3).unwrap();
+            conn.pragma_update(None, "user_version", 3).unwrap();
+            insert_legacy_note(&conn, "alt1", "Alt", "Kongress");
+        }
+        {
+            let db = Db::open(&path).unwrap();
+            let conn = db.0.lock().unwrap();
+            // folders-Tabelle existiert.
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='folders'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "Tabelle folders fehlt");
+            // notes hat die Spalte folder_id, Altbestand ist NULL (Wurzel).
+            let cols: Vec<String> = {
+                let mut stmt = conn.prepare("PRAGMA table_info(notes)").unwrap();
+                stmt.query_map([], |row| row.get(1))
+                    .unwrap()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap()
+            };
+            assert!(cols.iter().any(|c| c == "folder_id"), "Spalten: {cols:?}");
+            let folder: Option<String> = conn
+                .query_row("SELECT folder_id FROM notes WHERE id='alt1'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(folder, None);
+            // Notiz und ihr Tag-Bestand sind unangetastet.
+            let title: String = conn
+                .query_row("SELECT title FROM notes WHERE id='alt1'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(title, "Alt");
+            let links: i64 = conn
+                .query_row("SELECT COUNT(*) FROM note_tags", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(links, 1);
+            let version: i32 = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+        }
+        // Zweiter Lauf: idempotent, kein Duplikat.
+        {
+            let db = Db::open(&path).unwrap();
+            let conn = db.0.lock().unwrap();
+            let folders: i64 = conn
+                .query_row("SELECT COUNT(*) FROM folders", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(folders, 0);
         }
         let _ = std::fs::remove_file(&path);
     }

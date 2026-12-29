@@ -32,7 +32,9 @@
     type ReadingPosition,
     type SearchHit,
   } from "../lib/api";
-  import { insertBibleReference } from "../lib/noteEditor.svelte";
+  import ImportHint from "./ImportHint.svelte";
+  import { backend, refreshNotes, selectNote } from "../lib/state.svelte";
+  import type { DocJSON } from "../lib/richtext";
 
   // --- Navigation: Übersicht → Kapitel → Leser ---------------------------
   let view = $state<"overview" | "chapters" | "reader">("overview");
@@ -214,18 +216,54 @@
     return `${ref} · ${count} ${count === 1 ? "Vers" : "Verse"}`;
   });
 
-  async function insertSelection(): Promise<void> {
-    if (sel === null || book === null) return;
+  /** Erzeugt eine neue Notiz mit dem markierten Bibeltext als Zitat und
+   *  springt direkt in den Editor (Issue #19). */
+  async function createNoteFromSelection(): Promise<void> {
+    if (sel === null || book === null || !verses) return;
     const body = selBody;
     if (!body) return;
-    const result = await insertBibleReference({ book, body });
-    if (!result.ok) return;
-    insertMessage = result.missingNwt
-      ? "NWT fehlt — nur die Referenz wurde eingefügt."
-      : "In Notiz eingefügt.";
-    window.setTimeout(() => {
-      insertMessage = null;
-    }, 2600);
+    // Lokale Kopie: TS behält die Null-Prüfung in Callbacks nicht bei.
+    const from = sel.from;
+    const to = sel.to;
+    const quoteText = verses
+      .filter((v) => v.verse >= from && v.verse <= to)
+      .map((v) => v.text)
+      .join(" ");
+    const refLabel = formatReference(book, body, settings.referenceFormat) ?? "";
+    const title = refLabel || "Bibelstelle";
+    const doc: DocJSON = {
+      type: "doc",
+      content: [
+        {
+          type: "bibleQuote",
+          attrs: {
+            reference: title,
+            translation: "NWT",
+            style: settings.quoteStyle,
+          },
+          content: quoteText
+            ? [{ type: "paragraph", content: [{ type: "text", text: quoteText }] }]
+            : [{ type: "paragraph" }],
+        },
+        { type: "paragraph" },
+      ],
+    };
+    try {
+      const created = await backend.createNote({
+        title,
+        bodyText: quoteText,
+        bodyJson: doc,
+        sourceKind: "manual",
+      });
+      await refreshNotes();
+      setActiveArea("notizen");
+      selectNote(created.id);
+    } catch {
+      insertMessage = "Neue Notiz konnte nicht erstellt werden.";
+      window.setTimeout(() => {
+        insertMessage = null;
+      }, 2600);
+    }
   }
 
   // --- Suche -------------------------------------------------------------------
@@ -233,7 +271,17 @@
     const q = query.trim();
     if (!q || !appStatus.hasBible || searching) return;
     searching = true;
-    const res = await bibleSearch(q);
+    let res: BibleSearchResult;
+    try {
+      res = await bibleSearch(q);
+    } catch {
+      searching = false;
+      insertMessage = "Die Suche konnte nicht ausgeführt werden. Bitte erneut versuchen.";
+      window.setTimeout(() => {
+        insertMessage = null;
+      }, 2600);
+      return;
+    }
     searching = false;
     if (res.kind === "reference" && res.book !== null && res.chapter !== null) {
       // Gültige Referenz: Kapitel öffnen und Vers fokussieren/hervorheben.
@@ -274,6 +322,7 @@
         selbst bereitgestellte NWT-Datei (EPUB), um offline zu lesen und
         suchen zu können.
       </p>
+      <ImportHint kind="bible" />
       <button
         type="button"
         class="btn btn-primary"
@@ -536,17 +585,17 @@
               type="button"
               class="va-btn primary"
               data-testid="va-insert"
-              onclick={() => void insertSelection()}
-              >In Notiz einfügen</button
+              onclick={() => void createNoteFromSelection()}
+              >Neue Notiz erstellen</button
             >
           </div>
         {/if}
       {/if}
-      {#if insertMessage}
-        <div class="insert-toast" data-testid="insert-feedback" role="status">
-          {insertMessage}
-        </div>
-      {/if}
+    </div>
+  {/if}
+  {#if insertMessage}
+    <div class="insert-toast" data-testid="insert-feedback" role="status">
+      {insertMessage}
     </div>
   {/if}
 </section>
@@ -563,25 +612,25 @@
     overflow: hidden;
   }
   .bible-title {
-    font-size: 22px;
+    font-size: 1.375rem;
     font-weight: 800;
     letter-spacing: -0.03em;
     margin: 0 0 10px;
   }
   .bible-hint {
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
     margin: 6px 0;
   }
   .bible-empty {
-    font-size: 13px;
+    font-size: 0.8125rem;
     color: var(--muted);
     line-height: 1.5;
     margin: 10px 0;
   }
   .muted {
     color: var(--faint);
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     font-weight: 500;
     letter-spacing: 0;
     text-transform: none;
@@ -595,7 +644,7 @@
     padding: 24px;
   }
   .bible-import p {
-    font-size: 13.5px;
+    font-size: 0.84375rem;
     color: var(--muted);
     line-height: 1.55;
     margin: 8px 0 16px;
@@ -604,7 +653,7 @@
     border: 0;
     border-radius: 12px;
     font: inherit;
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 700;
     padding: 11px 18px;
     min-height: 44px;
@@ -626,7 +675,7 @@
   .bible-search {
     display: flex;
     align-items: center;
-    height: 42px;
+    min-height: 42px;
     border-radius: 13px;
     background: var(--panel-3);
     padding: 0 12px;
@@ -639,7 +688,7 @@
     border: 0;
     background: transparent;
     font: inherit;
-    font-size: 13px;
+    font-size: 0.8125rem;
     color: var(--text);
     outline: none;
   }
@@ -672,32 +721,32 @@
     min-width: 0;
   }
   .cc-kicker {
-    font-size: 9.5px;
+    font-size: 0.59375rem;
     font-weight: 750;
     letter-spacing: 0.09em;
     text-transform: uppercase;
     color: color-mix(in srgb, var(--on-accent) 72%, transparent);
   }
   .cc-book {
-    font-size: 20px;
+    font-size: 1.25rem;
     font-weight: 800;
     letter-spacing: -0.025em;
     margin-top: 1px;
   }
   .cc-meta {
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     color: color-mix(in srgb, var(--on-accent) 75%, transparent);
     margin-top: 2px;
   }
   .cc-go {
     width: 34px;
-    height: 34px;
+    min-height: 34px;
     border-radius: 50%;
     background: color-mix(in srgb, var(--on-accent) 16%, transparent);
     display: grid;
     place-items: center;
     flex: none;
-    font-size: 18px;
+    font-size: 1.125rem;
   }
 
   .section-row {
@@ -705,7 +754,7 @@
     align-items: center;
     justify-content: space-between;
     margin: 2px 0 8px;
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     font-weight: 800;
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -718,14 +767,14 @@
     margin: 2px 0 10px;
   }
   .tt {
-    height: 28px;
+    min-height: 28px;
     padding: 0 11px;
     border-radius: 8px;
     border: 1px solid transparent;
     display: inline-flex;
     align-items: center;
     font: inherit;
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 650;
     color: var(--muted);
     background: var(--panel-3);
@@ -776,18 +825,18 @@
     min-width: 0;
   }
   .book-tile-name {
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 700;
     letter-spacing: -0.01em;
   }
   .book-tile-count {
-    font-size: 9.5px;
+    font-size: 0.59375rem;
     color: var(--faint);
     margin-top: 1px;
   }
   .chev {
     color: var(--faint);
-    font-size: 18px;
+    font-size: 1.125rem;
     flex: none;
   }
 
@@ -796,7 +845,7 @@
     border: 0;
     background: none;
     font: inherit;
-    font-size: 11px;
+    font-size: 0.6875rem;
     font-weight: 700;
     color: var(--accent);
     cursor: pointer;
@@ -818,12 +867,12 @@
     cursor: pointer;
   }
   .hit-ref {
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 800;
     color: var(--accent);
   }
   .hit-snippet {
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
     line-height: 1.5;
   }
@@ -852,7 +901,7 @@
     margin-bottom: 12px;
   }
   .bc-title {
-    font-size: 20px;
+    font-size: 1.25rem;
     font-weight: 800;
     letter-spacing: -0.03em;
     margin: 0;
@@ -864,7 +913,7 @@
     border-radius: 8px;
     background: var(--panel-2);
     color: var(--muted);
-    font-size: 18px;
+    font-size: 1.125rem;
     display: grid;
     place-items: center;
     cursor: pointer;
@@ -875,7 +924,7 @@
       width: 44px;
       height: 44px;
       border-radius: 10px;
-      font-size: 20px;
+      font-size: 1.25rem;
     }
   }
   .icon-btn:disabled {
@@ -888,12 +937,12 @@
     gap: 7px;
   }
   .ch-btn {
-    height: 44px;
+    min-height: 44px;
     border-radius: 11px;
     border: 1px solid var(--line);
     background: var(--panel-2);
     font: inherit;
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 650;
     color: var(--text);
     cursor: pointer;
@@ -918,7 +967,7 @@
     flex: none;
   }
   .br-title {
-    font-size: 19px;
+    font-size: 1.1875rem;
     font-weight: 800;
     letter-spacing: -0.03em;
     margin: 0;
@@ -932,20 +981,20 @@
     flex: none;
   }
   .chapter-select {
-    height: 28px;
+    min-height: 28px;
     border-radius: 8px;
     border: 1px solid var(--line-strong);
     background: var(--panel);
     color: var(--text);
     font: inherit;
-    font-size: 12px;
+    font-size: 0.75rem;
     padding: 0 8px;
   }
   @media (max-width: 1023px) {
     .chapter-select {
-      height: 44px;
+      min-height: 44px;
       border-radius: 10px;
-      font-size: 13px;
+      font-size: 0.8125rem;
     }
   }
 
@@ -979,7 +1028,7 @@
   .verse-num {
     width: 20px;
     flex: none;
-    font-size: 10px;
+    font-size: 0.625rem;
     font-weight: 800;
     color: var(--accent);
     line-height: 1.9;
@@ -1010,7 +1059,7 @@
     gap: 8px;
   }
   .va-ref {
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 800;
     letter-spacing: -0.01em;
     flex: 1;
@@ -1018,12 +1067,12 @@
     color: var(--text);
   }
   .va-btn {
-    height: 28px;
+    min-height: 28px;
     border: 1px solid transparent;
     border-radius: 8px;
     padding: 0 10px;
     font: inherit;
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 650;
     cursor: pointer;
     background: var(--panel-3);
@@ -1037,7 +1086,7 @@
   /* Touch-Ziele ≥ 44 px im Einzelpane. */
   @media (max-width: 599px) {
     .va-btn {
-      height: 44px;
+      min-height: 44px;
     }
   }
 
@@ -1048,7 +1097,7 @@
     transform: translateX(-50%);
     background: var(--text);
     color: var(--bg);
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 650;
     padding: 8px 14px;
     border-radius: 999px;

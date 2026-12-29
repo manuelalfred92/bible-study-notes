@@ -23,7 +23,16 @@
  * `drafts` werden per splice/delete verändert, nie neu gebunden. `backend`
  * ist kein reaktiver Zustand und bleibt ein normales `export let`.
  */
-import type { Note, NoteSummary, SourceKind, Tag } from "./api";
+import type {
+  Folder,
+  FolderDeleteResult,
+  FolderNode,
+  FolderTreeResponse,
+  Note,
+  NoteSummary,
+  SourceKind,
+  Tag,
+} from "./api";
 import { settings } from "./settings.svelte";
 import { reading, closeReader } from "./reading.svelte";
 import {
@@ -66,6 +75,8 @@ export interface Backend {
     query: string | null;
     /** Tag-Kennung; nur Notizen mit diesem Tag (einziger Klassen-Filter). */
     tag?: string | null;
+    /** Ordner-Kennung; der Ordner plus alle Unterordner (Spec: note-folders). */
+    folder?: string | null;
   }): Promise<NoteSummary[]>;
   getNote(id: string): Promise<Note>;
   createNote(input: {
@@ -76,6 +87,8 @@ export interface Backend {
     sourceKind?: SourceKind;
     /** Zugordnete Tag-Kennungen; unbekannte IDs lehnt das Backend ab. */
     tagIds?: string[];
+    /** Zielordner beim Anlegen (Spec: note-folders); unbekannt = Fehler. */
+    folderId?: string | null;
   }): Promise<Note>;
   updateNote(
     id: string,
@@ -90,6 +103,11 @@ export interface Backend {
   deleteTag(id: string): Promise<void>;
   /** Setzt die Tag-Zuordnung einer Notiz komplett; liefert die neuen Tags. */
   setNoteTags(noteId: string, tagIds: string[]): Promise<Tag[]>;
+  /** Verschiebt eine Notiz in einen Ordner (`null` = Wurzel). */
+  setNoteFolder(noteId: string, folderId: string | null): Promise<Note>;
+  /** Kopiert eine Notiz in einen Ordner (`null` = Wurzel); neue UUID,
+   *  Titel/Inhalt/Formatierung/Tags 1:1, Original unverändert. */
+  duplicateNote(noteId: string, folderId: string | null): Promise<Note>;
   /** Notiz-Zähler pro Tag-Kennung; optional mit demselben Suchfilter. */
   tagCounts(query: string | null): Promise<Record<string, number>>;
   /** Löscht sämtliche lokalen Daten (Notizen, Tags, Entwürfe, Lesestatus).
@@ -98,6 +116,18 @@ export interface Backend {
   resetAll(includeBible?: boolean): Promise<void>;
   /** Löscht ausschließlich die Notizen eines Tags; liefert die Anzahl. */
   deleteNotesByTag(tagId: string): Promise<number>;
+  /** Ordner-CRUD (Spec: note-folders). */
+  folders: {
+    /** Geflachter Baum (Vororder, Eltern vor Kindern) mit Tiefe und Zählern,
+     *  plus die Gesamtzahl aller Notizen für den Wurzel-Zähler. */
+    list(): Promise<FolderTreeResponse>;
+    /** Legt einen Ordner an (optional unter einem Parent). */
+    create(name: string, parentId?: string | null): Promise<Folder>;
+    /** Benennt einen Ordner um; ID bleibt gleich. */
+    rename(id: string, name: string): Promise<Folder>;
+    /** Löscht einen Ordner (auch mit Inhalt); liefert die Zahlen. */
+    remove(id: string): Promise<FolderDeleteResult>;
+  };
 }
 
 // --- Zustand ---------------------------------------------------------------
@@ -128,6 +158,12 @@ export const ui = $state({
   activeTagId: null as string | null,
   /** Wahr, während der Tag-Verwaltungs-Dialog offen ist (Task 2.1). */
   tagManagerOpen: false,
+  /** Aktiver Ordner-Filter (Ordner-Kennung); null = „Alle Notizen“ (Wurzel).
+   *  Die Auswahl zeigt den Ordner plus alle Unterordner. */
+  activeFolderId: null as string | null,
+  /** Ordner-ID, deren Löschung gerade bestätigt werden soll (add-note-folders
+   *  Task 6.1); Muster: `deleteConfirmId`. */
+  folderDeleteId: null as string | null,
 });
 
 export const notes = $state<NoteSummary[]>([]);
@@ -142,6 +178,17 @@ export const tagsState = $state<{
   list: Tag[];
   counts: Record<string, number>;
 }>({ list: [], counts: {} });
+
+/**
+ * Ordner-Baum als geflachte Liste (Vororder: Eltern vor Kindern,
+ * Geschwister alphabetisch) mit Tiefe und Zählern. Objekt wird mutiert,
+ * nie neu zugewiesen (Runes-Export-Regel). `rootCount` ist die Gesamtzahl
+ * aller Notizen für den Wurzel-Zähler „Alle Notizen".
+ */
+export const foldersState = $state<{ list: FolderNode[]; rootCount: number }>({
+  list: [],
+  rootCount: 0,
+});
 
 export let backend: Backend = memoryBackend();
 
@@ -179,6 +226,109 @@ export function setTagManagerOpen(open: boolean): void {
   ui.tagManagerOpen = open;
 }
 
+/** Ordner-Filter umschalten (Spec: note-folders). `null` zeigt alle Notizen
+ *  („Alle Notizen“); eine Kennung listet den Ordner und alle Unterordner. */
+export async function setActiveFolder(id: string | null): Promise<void> {
+  ui.activeFolderId = id;
+  await refreshNotes();
+}
+
+/** Lädt den Ordner-Baum (geflacht, mit Zählern). Nach jeder Ordner- oder
+ *  Notiz-Mutation neu laden, damit Tree und Zähler stimmen. Ein nicht mehr
+ *  vorhandener aktiver Filter fällt auf die Wurzel zurück. */
+export async function refreshFolders(): Promise<void> {
+  try {
+    const { nodes, rootCount } = await backend.folders.list();
+    foldersState.list.splice(0, foldersState.list.length, ...nodes);
+    foldersState.rootCount = rootCount;
+    if (
+      ui.activeFolderId !== null &&
+      !nodes.some((f) => f.id === ui.activeFolderId)
+    ) {
+      ui.activeFolderId = null;
+    }
+  } catch {
+    // Backend fehlt (Browser ohne Tauri): Baum bleibt leer.
+  }
+}
+
+/** Legt einen Ordner an und lädt den Baum neu; liefert den neuen Ordner. */
+export async function createFolder(
+  name: string,
+  parentId?: string | null,
+): Promise<Folder> {
+  const folder = await backend.folders.create(name, parentId);
+  await refreshFolders();
+  return folder;
+}
+
+/** Benennt einen Ordner um und lädt den Baum neu; ID bleibt gleich. */
+export async function renameFolder(
+  id: string,
+  name: string,
+): Promise<Folder> {
+  const folder = await backend.folders.rename(id, name);
+  await refreshFolders();
+  return folder;
+}
+
+/** Löscht einen Ordner (auch mit Inhalt) und lädt Liste + Baum neu. */
+export async function deleteFolder(id: string): Promise<FolderDeleteResult> {
+  const result = await backend.folders.remove(id);
+  await refreshFolders();
+  await refreshNotes();
+  return result;
+}
+
+// --- Ordner-Löschung mit Bestätigung (add-note-folders Task 6.1) -------------
+
+/** Öffnet den Lösch-Bestätigungs-Dialog für den Ordner `id`. */
+export function requestDeleteFolder(id: string): void {
+  ui.folderDeleteId = id;
+}
+
+export function cancelDeleteFolder(): void {
+  ui.folderDeleteId = null;
+}
+
+/**
+ * Löscht den bestätigten Ordner (seine Notizen rutschen in die Wurzel,
+ * Unterordner eine Ebene hoch). Gibt false zurück, wenn das Backend ablehnt
+ * (Dialog bleibt offen).
+ */
+export async function confirmDeleteFolder(): Promise<boolean> {
+  const id = ui.folderDeleteId;
+  if (!id) return true;
+  try {
+    await deleteFolder(id);
+  } catch {
+    return false;
+  }
+  ui.folderDeleteId = null;
+  return true;
+}
+
+/** Verschiebt eine Notiz in einen Ordner (`null` = Wurzel). */
+export async function moveNoteToFolder(
+  noteId: string,
+  folderId: string | null,
+): Promise<void> {
+  await backend.setNoteFolder(noteId, folderId);
+  await refreshFolders();
+  await refreshNotes();
+}
+
+/** Kopiert eine Notiz in einen Ordner (`null` = Wurzel); liefert die Kopie. */
+export async function copyNoteToFolder(
+  noteId: string,
+  folderId: string | null,
+): Promise<Note> {
+  const copy = await backend.duplicateNote(noteId, folderId);
+  await refreshFolders();
+  await refreshNotes();
+  return copy;
+}
+
 export async function refreshNotes(): Promise<void> {
   const query = ui.searchQuery.trim() || null;
   try {
@@ -188,6 +338,7 @@ export async function refreshNotes(): Promise<void> {
       ...(await backend.listNotes({
         query,
         tag: ui.activeTagId,
+        folder: ui.activeFolderId,
       })),
     );
     ui.notesLoaded = true;
@@ -668,8 +819,15 @@ export async function deleteSelectedNote(): Promise<void> {
 function memoryBackend(): Backend {
   let seq = 0;
   let tagSeq = 0;
+  let folderSeq = 0;
   const store = new Map<string, Note>();
   const tags = new Map<string, Tag>();
+  interface MemFolder {
+    id: string;
+    name: string;
+    parentId: string | null;
+  }
+  const folders = new Map<string, MemFolder>();
   const now = () => new Date().toISOString();
   const fold = (s: string) =>
     s
@@ -711,9 +869,91 @@ function memoryBackend(): Backend {
     return out;
   };
 
+  // Spiegel der Rust-Validierung (folders.rs): getrimmt, nicht leer, max.
+  // 60 Zeichen; Eindeutigkeit pro Parent über die gefalteten Namen.
+  const validateFolderName = (name: string): string => {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error("Der Ordner-Name darf nicht leer sein.");
+    if ([...trimmed].length > 60) {
+      throw new Error("Der Ordner-Name darf höchstens 60 Zeichen lang sein.");
+    }
+    return trimmed;
+  };
+  const ensureFolderParent = (parentId: string | null): void => {
+    if (parentId !== null && !folders.has(parentId)) {
+      throw new Error(`Ordner ${parentId} nicht gefunden`);
+    }
+  };
+  const ensureFolderNameFree = (
+    name: string,
+    parentId: string | null,
+    exceptId: string | null,
+  ): void => {
+    const f = fold(name);
+    for (const o of folders.values()) {
+      if (
+        o.id !== exceptId &&
+        o.parentId === parentId &&
+        fold(o.name) === f
+      ) {
+        throw new Error(
+          "Ein Ordner mit diesem Namen existiert bereits unter diesem Elternordner.",
+        );
+      }
+    }
+  };
+  /** Notizen direkt in einem Ordner. */
+  const notesInFolder = (folderId: string): Note[] =>
+    [...store.values()].filter((n) => n.folderId === folderId);
+  /** Direkte Unterordner (alphabetisch), für Tree und Löschen. */
+  const childrenOf = (parentId: string | null): MemFolder[] =>
+    [...folders.values()]
+      .filter((f) => f.parentId === parentId)
+      .sort((a, b) => a.name.localeCompare(b.name, "de"));
+  /** Rekursive Notizenzahl eines Ordners (direkt + Unterordner). */
+  const folderTotal = (folderId: string): number =>
+    notesInFolder(folderId).length +
+    childrenOf(folderId).reduce((sum, c) => sum + folderTotal(c.id), 0);
+  /** Geflachter Baum (Vororder) mit Tiefe und Zählern — Spiegel von
+   *  `folder_tree` in Rust. */
+  const buildFolderTree = (): FolderNode[] => {
+    const out: FolderNode[] = [];
+    const walk = (parentId: string | null, depth: number): void => {
+      for (const f of childrenOf(parentId)) {
+        out.push({
+          id: f.id,
+          name: f.name,
+          parentId: f.parentId,
+          depth,
+          noteCount: notesInFolder(f.id).length,
+          totalCount: folderTotal(f.id),
+        });
+        walk(f.id, depth + 1);
+      }
+    };
+    walk(null, 0);
+    return out;
+  };
+
   return {
-    async listNotes({ query, tag }) {
+    async listNotes({ query, tag, folder }) {
       let rows = [...store.values()];
+      if (folder) {
+        // Ordner + alle Unterordner (rekursiv), wie der Rust-CTE-Filter.
+        if (!folders.has(folder)) throw new Error(`Ordner ${folder} nicht gefunden`);
+        const ids = new Set<string>([folder]);
+        let grew = true;
+        while (grew) {
+          grew = false;
+          for (const f of folders.values()) {
+            if (f.parentId !== null && ids.has(f.parentId) && !ids.has(f.id)) {
+              ids.add(f.id);
+              grew = true;
+            }
+          }
+        }
+        rows = rows.filter((n) => n.folderId !== null && ids.has(n.folderId));
+      }
       if (tag) rows = rows.filter((n) => n.tags.some((t) => t.id === tag));
       if (query) {
         const q = fold(query);
@@ -724,6 +964,7 @@ function memoryBackend(): Backend {
         id: n.id,
         title: n.title,
         snippet: n.bodyText.slice(0, 96) + (n.bodyText.length > 96 ? "…" : ""),
+        folderId: n.folderId,
         createdAt: n.createdAt,
         updatedAt: n.updatedAt,
         tags: n.tags,
@@ -734,15 +975,21 @@ function memoryBackend(): Backend {
       if (!n) throw new Error(`Eintrag nicht gefunden: ${id}`);
       return n;
     },
-    async createNote({ title, bodyText, bodyJson, sourceKind, tagIds }) {
+    async createNote({ title, bodyText, bodyJson, sourceKind, tagIds, folderId }) {
       const id = `mem-${++seq}`;
       const json = bodyJson ?? docJSONFromText(bodyText);
+      // Zielordner prüfen wie das Rust-Backend (klare Meldung statt stumm).
+      if (folderId != null && !folders.has(folderId)) {
+        throw new Error(`Ordner nicht gefunden: ${folderId}`);
+      }
       const n: Note = {
         id,
         title,
         bodyJson: json,
         bodyText: bodyText || bodyTextFromDocJSON(json),
         sourceKind: sourceKind ?? "manual",
+        // Ohne Auswahl startet die Notiz ordnerlos (Spiegel von Rust).
+        folderId: folderId ?? null,
         createdAt: now(),
         updatedAt: now(),
         tags: tagsByIds(tagIds ?? []),
@@ -804,6 +1051,33 @@ function memoryBackend(): Backend {
       n.tags = tagsByIds(tagIds);
       return n.tags.map((t) => ({ ...t }));
     },
+    async setNoteFolder(noteId, folderId) {
+      const n = store.get(noteId);
+      if (!n) throw new Error(`Eintrag nicht gefunden: ${noteId}`);
+      ensureFolderParent(folderId);
+      n.folderId = folderId;
+      // updated_at bleibt unverändert (Spiegel von Rust: Listenposition).
+      return n;
+    },
+    async duplicateNote(noteId, folderId) {
+      const src = store.get(noteId);
+      if (!src) throw new Error(`Eintrag nicht gefunden: ${noteId}`);
+      ensureFolderParent(folderId);
+      const id = `mem-${++seq}`;
+      const copy: Note = {
+        id,
+        title: src.title,
+        bodyJson: src.bodyJson,
+        bodyText: src.bodyText,
+        sourceKind: src.sourceKind,
+        folderId,
+        createdAt: now(),
+        updatedAt: now(),
+        tags: src.tags.map((t) => ({ ...t })),
+      };
+      store.set(id, copy);
+      return copy;
+    },
     async tagCounts(query) {
       const counts: Record<string, number> = {};
       let rows = [...store.values()];
@@ -828,13 +1102,63 @@ function memoryBackend(): Backend {
       }
       return removed;
     },
+    folders: {
+      async list() {
+        return {
+          nodes: buildFolderTree(),
+          // „Alle Notizen“ zählt ALLE Notizen, auch die ohne Ordner.
+          rootCount: store.size,
+        };
+      },
+      async create(name, parentId) {
+        const trimmed = validateFolderName(name);
+        const pid = parentId ?? null;
+        ensureFolderParent(pid);
+        ensureFolderNameFree(trimmed, pid, null);
+        const id = `folder-${++folderSeq}`;
+        folders.set(id, { id, name: trimmed, parentId: pid });
+        return { id, name: trimmed, parentId: pid };
+      },
+      async rename(id, name) {
+        const f = folders.get(id);
+        if (!f) throw new Error(`Ordner ${id} nicht gefunden`);
+        const trimmed = validateFolderName(name);
+        ensureFolderNameFree(trimmed, f.parentId, id);
+        f.name = trimmed;
+        return { id: f.id, name: f.name, parentId: f.parentId };
+      },
+      async remove(id) {
+        const f = folders.get(id);
+        if (!f) throw new Error(`Ordner ${id} nicht gefunden`);
+        const movedNotes = notesInFolder(id).length;
+        // Notizen in Unterordnern rekursiv mitzählen (Warntext).
+        let subfolderNotes = 0;
+        const collect = (fid: string): void => {
+          for (const child of childrenOf(fid)) {
+            subfolderNotes += notesInFolder(child.id).length;
+            collect(child.id);
+          }
+        };
+        collect(id);
+        const liftedFolders = childrenOf(id).length;
+        // Notizen an die Wurzel, direkte Unterordner eine Ebene hoch.
+        for (const n of notesInFolder(id)) n.folderId = null;
+        for (const child of folders.values()) {
+          if (child.parentId === id) child.parentId = f.parentId;
+        }
+        folders.delete(id);
+        return { movedNotes, subfolderNotes, liftedFolders };
+      },
+    },
     async resetAll(_includeBible) {
       // Im In-Memory-Backend gibt es keine Bibel-Datenbank; die Option ist
       // hier bewusst ohne Wirkung (Signatur gespiegelt).
       store.clear();
       tags.clear();
+      folders.clear();
       seq = 0;
       tagSeq = 0;
+      folderSeq = 0;
     },
   };
 }

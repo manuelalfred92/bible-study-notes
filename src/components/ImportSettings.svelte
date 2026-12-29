@@ -3,6 +3,7 @@
   import { settings, setBool } from "../lib/settings.svelte";
   import { appStatus, refreshAppStatus } from "../lib/status.svelte";
   import { openImportDialog } from "../lib/importFlow.svelte";
+  import ImportHint from "./ImportHint.svelte";
 
   /**
    * Gruppe „Import“ (Task 5.5/10): lokaler Inhaltsstand (NWT + Arbeitsheft)
@@ -38,6 +39,7 @@
           {:else}
             Noch nicht importiert. Die Bibel-Datenbank wird aus der von dir selbst
             bereitgestellten NWT-Datei (EPUB) auf deinem Gerät gebaut.
+            <ImportHint kind="bible" compact />
           {/if}
         </div>
       </div>
@@ -57,6 +59,7 @@
             Zuletzt importiert am {formatDate(appStatus.lastWorkbookImportAt)}.
           {:else}
             Noch kein Arbeitsheft importiert.
+            <ImportHint kind="workbook" compact />
           {/if}
         </div>
       </div>

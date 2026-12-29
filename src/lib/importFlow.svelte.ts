@@ -17,9 +17,12 @@
  */
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  detectImportKind,
   genericImportCommit,
+  genericImportCommitSingle,
   genericImportPreview,
   mwbImportCommit,
+  mwbImportCommitSingle,
   mwbImportPreview,
   nwtImportCommit,
   nwtImportPreview,
@@ -29,7 +32,7 @@ import {
 } from "./api";
 import { settings } from "./settings.svelte";
 import { refreshAppStatus } from "./status.svelte";
-import { backend, refreshNotes, refreshTags } from "./state.svelte";
+import { backend, refreshFolders, refreshNotes, refreshTags } from "./state.svelte";
 import { docJSONFromText } from "./richtext";
 
 /** Offener Import-Dialog (null = keiner). */
@@ -76,6 +79,18 @@ export const importFlow = $state({
   genericDocs: [] as GenericDocRow[],
   /** Im Dialog gewählte Tags (IDs), die auf alle erzeugten Notizen kommen. */
   genericTagIds: [] as string[],
+  /** Gesamtnotiz-Modus (Issue #17): alle ausgewählten Zeilen werden zu
+   * EINER Notiz zusammengeführt (MWB wie generischer Datei-Import). */
+  singleNote: false,
+  /** Editierbarer Titel der Gesamtnotiz (leer = noch nicht gesetzt). */
+  singleNoteTitle: "",
+  /** Gewählte Kategorie(n) beim Text-Einfügen (Issue #16). */
+  pasteTagIds: [] as string[],
+  /** Zielordner für den laufenden Import (Spec: note-folders Task 5.1);
+   *  gilt chargenweit für alle erzeugten Notizen. `null` = „Ohne Ordner“.
+   *  Der Ordner selbst wird beim Anlegen im Picker sofort erstellt, hier
+   *  reist nur die Kennung mit. NWT-Importe fragen nicht (Bibel-Daten). */
+  importFolderId: null as string | null,
   /** Wahr, während ein Commit/Anlegen läuft (Dialog zeigt Fortschritt). */
   busy: false,
   /** Fehlermeldung (Datei ungültig, Commit fehlgeschlagen …). */
@@ -92,6 +107,8 @@ export function formatCount(n: number): string {
 /** Öffnet einen Import-Dialog (frischer Fehlerzustand). */
 export function openImportDialog(kind: ImportDialogKind): void {
   importFlow.error = null;
+  // Zielordner startet frisch bei „Ohne Ordner“ (Spec: note-folders).
+  importFlow.importFolderId = null;
   importFlow.dialog = kind;
 }
 
@@ -107,6 +124,9 @@ export function closeImportDialog(): void {
   importFlow.genericPreview = null;
   importFlow.genericDocs = [];
   importFlow.genericTagIds = [];
+  importFlow.singleNote = false;
+  importFlow.singleNoteTitle = "";
+  importFlow.importFolderId = null;
 }
 
 /** Räumt Fehler-/Erfolgsbanner ab (nach Bereichswechsel oder Neustart). */
@@ -124,6 +144,9 @@ export function resetImportFlow(): void {
   importFlow.genericPreview = null;
   importFlow.genericDocs = [];
   importFlow.genericTagIds = [];
+  importFlow.singleNote = false;
+  importFlow.singleNoteTitle = "";
+  importFlow.importFolderId = null;
   importFlow.busy = false;
   importFlow.error = null;
   importFlow.success = null;
@@ -137,6 +160,12 @@ function errorMessage(e: unknown): string {
 }
 
 const EPUB_FILTERS = [{ name: "EPUB-Datei", extensions: ["epub"] }];
+
+// Issue #15: der generische Import nimmt zusätzlich RTF-Dateien an (eine
+// RTF-Datei wird zu einer Notiz, EPUBs wie bisher zu je einer je Dokument).
+const GENERIC_FILE_FILTERS = [
+  { name: "EPUB- oder RTF-Datei", extensions: ["epub", "rtf"] },
+];
 
 // ---------------------------------------------------------------------------
 // NWT (Bibel-Datenbank)
@@ -195,6 +224,27 @@ export async function confirmNwtImport(): Promise<void> {
 // MWB (Arbeitsheft-Notizen)
 // ---------------------------------------------------------------------------
 
+/** Holt die MWB-Vorschau für eine gewählte Datei und öffnet den passenden
+ * Dialog (Vorschau oder Kompakt-Bestätigung, je nach Einstellung). Wird vom
+ * dedicated Arbeitsheft-Button und der Formaterkennung (Issue #17) geteilt. */
+async function openMwbDialog(path: string): Promise<void> {
+  const preview = await mwbImportPreview(path);
+  importFlow.mwbPreview = preview;
+  // Bereits importierte Wochen (Issue #13) starten abgewählt; der Dialog
+  // deaktiviert sie und zeigt je Woche einen Hinweis.
+  importFlow.mwbWeeks = preview.weeks.map((w) => ({
+    weekId: w.weekId,
+    title: w.title,
+    importedTitle: w.title,
+    exists: w.exists,
+    checked: !w.exists,
+  }));
+  importFlow.singleNote = false;
+  importFlow.singleNoteTitle = "";
+  importFlow.importFolderId = null;
+  importFlow.dialog = settings.importPreview ? "mwb-preview" : "mwb-confirm";
+}
+
 /** Wählt die MWB-EPUB-Datei, erkennt die Wochen und öffnet die Auswahl. */
 export async function startMwbImport(): Promise<void> {
   importFlow.error = null;
@@ -212,51 +262,95 @@ export async function startMwbImport(): Promise<void> {
   }
   if (!path) return;
   try {
-    const preview = await mwbImportPreview(path);
-    importFlow.mwbPreview = preview;
-    // Bereits importierte Wochen (Issue #13) starten abgewählt; der Dialog
-    // deaktiviert sie und zeigt je Woche einen Hinweis.
-    importFlow.mwbWeeks = preview.weeks.map((w) => ({
-      weekId: w.weekId,
-      title: w.title,
-      importedTitle: w.title,
-      exists: w.exists,
-      checked: !w.exists,
-    }));
-    importFlow.dialog = settings.importPreview ? "mwb-preview" : "mwb-confirm";
+    await openMwbDialog(path);
   } catch (e) {
     importFlow.error = errorMessage(e);
   }
 }
 
 /**
+ * Schaltet den Gesamtnotiz-Modus (Issue #17). Beim ersten Aktivieren wird
+ * der Titel auf den Titel der ersten ausgewählten Zeile vorbelegt; beim
+ * Deaktivieren wird er verworfen, damit der nächste Dialog frisch startet.
+ */
+export function setSingleNote(on: boolean): void {
+  importFlow.singleNote = on;
+  if (!on) {
+    importFlow.singleNoteTitle = "";
+    return;
+  }
+  if (importFlow.singleNoteTitle.trim()) return;
+  if (importFlow.dialog?.startsWith("mwb")) {
+    const first = importFlow.mwbWeeks.find((w) => w.checked);
+    importFlow.singleNoteTitle = first?.title.trim() || "Arbeitsheft";
+  } else {
+    const first = importFlow.genericDocs.find((d) => d.checked);
+    importFlow.singleNoteTitle = first?.title.trim() || "Neue Notiz";
+  }
+}
+
+/**
  * Legt für jede ausgewählte Woche eine bearbeitbare „Arbeitsheft"-Notiz an
- * (ein Transakt; Titel fallen auf den erkannten Wochen-Titel zurück).
+ * (ein Transakt; Titel fallen auf den erkannten Wochen-Titel zurück). Im
+ * Gesamtnotiz-Modus (Issue #17) werden alle ausgewählten Wochen zu EINER
+ * Notiz mit dem eingegebenen Titel zusammengeführt.
  */
 export async function confirmMwbImport(): Promise<void> {
   const preview = importFlow.mwbPreview;
   if (!preview || importFlow.busy) return;
-  const weeks = importFlow.mwbWeeks
-    .filter((w) => w.checked)
-    .map((w) => ({
-      weekId: w.weekId,
-      title: w.title.trim() ||
-        preview.weeks.find((o) => o.weekId === w.weekId)?.title ||
-        w.title,
-    }));
   importFlow.busy = true;
   importFlow.error = null;
   try {
-    const result = await mwbImportCommit(preview.previewId, weeks);
+    if (importFlow.singleNote) {
+      const weekIds = importFlow.mwbWeeks
+        .filter((w) => w.checked)
+        .map((w) => w.weekId);
+      const title = importFlow.singleNoteTitle.trim();
+      const result = await mwbImportCommitSingle(
+        preview.previewId,
+        importFlow.singleNoteTitle,
+        weekIds,
+        importFlow.importFolderId,
+      );
+      importFlow.dialog = null;
+      importFlow.mwbPreview = null;
+      importFlow.mwbWeeks = [];
+      importFlow.singleNote = false;
+      importFlow.singleNoteTitle = "";
+      importFlow.importFolderId = null;
+      importFlow.success =
+        result.noteCount === 0
+          ? `Es existiert bereits eine Arbeitsheft-Notiz „${title}“ — es wurde keine zweite angelegt.`
+          : "1 Arbeitsheft-Notiz importiert.";
+      await refreshAppStatus();
+      await refreshNotes();
+      await refreshFolders();
+      return;
+    }
+    const weeks = importFlow.mwbWeeks
+      .filter((w) => w.checked)
+      .map((w) => ({
+        weekId: w.weekId,
+        title: w.title.trim() ||
+          preview.weeks.find((o) => o.weekId === w.weekId)?.title ||
+          w.title,
+      }));
+    const result = await mwbImportCommit(
+      preview.previewId,
+      weeks,
+      importFlow.importFolderId,
+    );
     importFlow.dialog = null;
     importFlow.mwbPreview = null;
     importFlow.mwbWeeks = [];
+    importFlow.importFolderId = null;
     importFlow.success =
       result.noteCount === 1
         ? "1 Arbeitsheft-Notiz importiert."
         : `${result.noteCount} Arbeitsheft-Notizen importiert.`;
     await refreshAppStatus();
     await refreshNotes();
+    await refreshFolders();
   } catch (e) {
     importFlow.error = errorMessage(e);
   } finally {
@@ -265,26 +359,46 @@ export async function confirmMwbImport(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Generischer EPUB-Import (Task 6.2/6.3): beliebige eigene EPUBs, ein
-// Dokument je Inhaltsdokument, Formatierung bleibt erhalten, Tags wählbar.
+// Generischer Datei-Import (Task 6.2/6.3 + Issue #15): beliebige eigene
+// EPUBs (ein Dokument je Inhaltsdokument) und RTF-Dateien (eine Notiz je
+// Datei); Formatierung bleibt erhalten, Tags wählbar.
 // ---------------------------------------------------------------------------
 
-/** Wählt eine beliebige EPUB-Datei, erkennt die Inhalte und öffnet Auswahl. */
+/** Wählt eine eigene EPUB- oder RTF-Datei, prüft zuerst, ob es ein
+ * Arbeitsheft ist (Issue #17), und öffnet dann den passenden Dialog:
+ * Wochen-Auswahl (MWB) oder Dokument-Auswahl (generischer Import). */
 export async function startGenericImport(): Promise<void> {
   importFlow.error = null;
   importFlow.success = null;
   let path: string | null;
   try {
     path = await open({
-      title: "EPUB-Datei wählen",
+      title: "EPUB- oder RTF-Datei wählen",
       multiple: false,
       directory: false,
-      filters: EPUB_FILTERS,
+      filters: GENERIC_FILE_FILTERS,
     });
   } catch {
     return;
   }
   if (!path) return;
+  // Erst prüfen, ob die Datei ein Arbeitsheft (Wochen-Struktur) ist; dann
+  // das passende Dialog öffnen. Schlägt die Erkennung fehl, geht der
+  // generische Pfad weiter und meldet den konkreten Parse-Fehler.
+  let kind: "mwb" | "generic" = "generic";
+  try {
+    kind = await detectImportKind(path);
+  } catch {
+    kind = "generic";
+  }
+  if (kind === "mwb") {
+    try {
+      await openMwbDialog(path);
+    } catch (e) {
+      importFlow.error = errorMessage(e);
+    }
+    return;
+  }
   try {
     const preview = await genericImportPreview(path);
     if (preview.docCount === 0) {
@@ -299,6 +413,9 @@ export async function startGenericImport(): Promise<void> {
       checked: true,
     }));
     importFlow.genericTagIds = [];
+    importFlow.singleNote = false;
+    importFlow.singleNoteTitle = "";
+    importFlow.importFolderId = null;
     importFlow.dialog = settings.importPreview
       ? "generic-preview"
       : "generic-confirm";
@@ -310,6 +427,8 @@ export async function startGenericImport(): Promise<void> {
 /**
  * Legt je ausgewähltem Dokument eine Notiz an (ein Transakt; Titel fallen
  * auf den erkannten Dokument-Titel zurück) und wendet die gewählten Tags an.
+ * Im Gesamtnotiz-Modus (Issue #17) werden alle ausgewählten Dokumente zu
+ * EINER Notiz mit dem eingegebenen Titel zusammengeführt.
  */
 export async function confirmGenericImport(): Promise<void> {
   const preview = importFlow.genericPreview;
@@ -329,21 +448,37 @@ export async function confirmGenericImport(): Promise<void> {
   importFlow.busy = true;
   importFlow.error = null;
   try {
-    const result = await genericImportCommit(
-      preview.previewId,
-      docs,
-      importFlow.genericTagIds,
-    );
+    let result;
+    if (importFlow.singleNote) {
+      result = await genericImportCommitSingle(
+        preview.previewId,
+        importFlow.singleNoteTitle,
+        docs.map((d) => d.docId),
+        importFlow.genericTagIds,
+        importFlow.importFolderId,
+      );
+    } else {
+      result = await genericImportCommit(
+        preview.previewId,
+        docs,
+        importFlow.genericTagIds,
+        importFlow.importFolderId,
+      );
+    }
     importFlow.dialog = null;
     importFlow.genericPreview = null;
     importFlow.genericDocs = [];
     importFlow.genericTagIds = [];
+    importFlow.singleNote = false;
+    importFlow.singleNoteTitle = "";
+    importFlow.importFolderId = null;
     importFlow.success =
       result.noteCount === 1
         ? "1 Notiz importiert."
         : `${result.noteCount} Notizen importiert.`;
     await refreshNotes();
     await refreshTags();
+    await refreshFolders();
   } catch (e) {
     // Fehler bleibt sichtbar; erneuter Versuch oder Abbrechen möglich.
     importFlow.error = errorMessage(e);
@@ -361,7 +496,10 @@ export async function confirmGenericImport(): Promise<void> {
  * (`sourceKind: "paste"`). Absatzumbrüche bleiben als Absätze erhalten;
  * leerer Inhalt legt keine Notiz an (Spec). Gibt true bei Erfolg zurück.
  */
-export async function createPastedNote(text: string): Promise<boolean> {
+export async function createPastedNote(
+  text: string,
+  tagIds: string[] = importFlow.pasteTagIds,
+): Promise<boolean> {
   if (!text.trim() || importFlow.busy) return false;
   const bodyJson = docJSONFromText(text);
   const firstLine =
@@ -380,10 +518,15 @@ export async function createPastedNote(text: string): Promise<boolean> {
       bodyText: text,
       bodyJson,
       sourceKind: "paste",
+      tagIds,
+      folderId: importFlow.importFolderId,
     });
     importFlow.dialog = null;
+    importFlow.pasteTagIds = [];
+    importFlow.importFolderId = null;
     importFlow.success = "Notiz aus eingefügtem Text angelegt.";
     await refreshNotes();
+    await refreshFolders();
     return true;
   } catch (e) {
     importFlow.error = errorMessage(e);

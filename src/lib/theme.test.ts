@@ -131,13 +131,16 @@ describe("Setter.apply + persist + DOM (Task 4.1/4.4)", () => {
     expect(appearanceSnapshot().customAccent).toBe("#2f7d86"); // unverändert
   });
 
-  it("setFontSize klammert auf 14–28 und schreibt --content-font-size", () => {
+  it("setFontSize klammert auf 14–28 und schreibt Content- und App-Token", () => {
     setFontSize(10);
     expect(appearanceSnapshot().fontSize).toBe(14);
     expect(root.style.getPropertyValue("--content-font-size")).toBe("14px");
+    // Issue #25: derselbe Wert steuert die app-weite Root-Größe.
+    expect(root.style.getPropertyValue("--font-size")).toBe("14px");
     setFontSize(99);
     expect(appearanceSnapshot().fontSize).toBe(28);
     expect(root.style.getPropertyValue("--content-font-size")).toBe("28px");
+    expect(root.style.getPropertyValue("--font-size")).toBe("28px");
   });
 
   it("setFontFamily und setLineSpacing schreiben die Content-Token", () => {

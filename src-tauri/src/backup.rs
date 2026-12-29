@@ -1243,8 +1243,8 @@ fn yaml_escape(value: &str) -> String {
 /// YAML-Frontmatter (title, tags, updated) — Spec: Markdown-Export. `tags`
 /// ist immer vorhanden (YAML-Liste, leer als `[]`); die Kategoriernamen
 /// stehen als maskierte, in Anführungszeichen gesetzte Strings in einer
-/// Flow-Liste.
-fn front_matter(title: &str, tags: &[String], updated: &str) -> String {
+/// Flow-Liste. Wird auch vom Einzel-Notiz-Export (export.rs) wiederverwendet.
+pub(crate) fn front_matter(title: &str, tags: &[String], updated: &str) -> String {
     let tag_list = if tags.is_empty() {
         "[]".to_string()
     } else {

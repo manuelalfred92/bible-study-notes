@@ -31,6 +31,7 @@
   import SettingsSection from "./SettingsSection.svelte";
   import SaveGuardDialog from "./SaveGuardDialog.svelte";
   import DeleteNoteDialog from "./DeleteNoteDialog.svelte";
+  import DeleteFolderDialog from "./DeleteFolderDialog.svelte";
   import TagManagerDialog from "./TagManagerDialog.svelte";
 
   // Layout wird bei Resize/Orientierung neu berechnet (Task 3.1/3.5).
@@ -224,10 +225,12 @@
     <ReadingSurface />
   {/if}
 
-  <!-- Globale Dialoge: Navigations-Guard, Lösch-Bestätigung (Task 6.2/6.3)
-       und Tag-Verwaltung (address-user-feedback 2.1). -->
+  <!-- Globale Dialoge: Navigations-Guard, Lösch-Bestätigung (Task 6.2/6.3),
+       Ordner-Lösch-Warnung (add-note-folders 6.1) und Tag-Verwaltung
+       (address-user-feedback 2.1). -->
   <SaveGuardDialog />
   <DeleteNoteDialog />
+  <DeleteFolderDialog />
   <TagManagerDialog />
 </div>
 

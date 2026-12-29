@@ -348,6 +348,7 @@ mod tests {
                 }),
                 source_kind: None,
                 tags: None,
+                folder_id: None,
             },
         )
         .unwrap();

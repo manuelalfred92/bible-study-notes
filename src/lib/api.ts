@@ -30,6 +30,8 @@ export interface NoteSummary {
   id: string;
   title: string;
   snippet: string;
+  /** Zugordner (Kennung); null = Wurzel („Ohne Ordner“). */
+  folderId: string | null;
   createdAt: string;
   updatedAt: string;
   /** Zugordnete Tags (Reihenfolge: Name). */
@@ -42,6 +44,8 @@ export interface Note {
   bodyJson: unknown;
   bodyText: string;
   sourceKind: string;
+  /** Zugordner (Kennung); null = Wurzel („Ohne Ordner“). */
+  folderId: string | null;
   createdAt: string;
   updatedAt: string;
   /** Zugordnete Tags (Reihenfolge: Name). */
@@ -54,6 +58,10 @@ export interface NoteCreateInput {
   sourceKind?: SourceKind;
   /** Optionale Tag-Kennungen (IDs) beim Anlegen; unbekannte IDs sind ein Fehler. */
   tags?: string[];
+  /** Zielordner beim Anlegen (NULL/fehlend = Wurzel); unbekannte IDs sind
+   *  ein Fehler. Importe tragen die im Dialog gewählte Auswahl hier ein
+   *  (Spec: note-folders Task 5.1). */
+  folderId?: string | null;
 }
 
 export interface NoteUpdateInput {
@@ -61,11 +69,53 @@ export interface NoteUpdateInput {
   bodyJson?: unknown;
 }
 
-/** Filter für die Notizliste: Tags und Suchtext sind die einzigen Filter. */
+/** Filter für die Notizliste: Ordner, Tags und Suchtext. */
 export interface NotesListParams {
   query?: string | null;
   /** Optional: nur Notizen mit diesem Tag (Tag-Kennung/ID). */
   tag?: string | null;
+  /** Optional: nur Notizen in diesem Ordner UND allen Unterordnern. */
+  folder?: string | null;
+}
+
+// ----- Ordner (Spiegelung der Rust-Befehle aus folders.rs) ------------------
+
+/** Ein Ordner (Ergebnis von Anlegen/Umbenennen). */
+export interface Folder {
+  id: string;
+  name: string;
+  /** Elternordner (Kennung); null = Wurzelebene. */
+  parentId: string | null;
+}
+
+/** Ein Knoten des Ordner-Baums (geflacht, Vororder, mit Tiefe). */
+export interface FolderNode {
+  id: string;
+  name: string;
+  parentId: string | null;
+  /** Baumtiefe: Wurzelebene = 0. */
+  depth: number;
+  /** Notizen direkt in diesem Ordner. */
+  noteCount: number;
+  /** Notizen direkt + in allen Unterordnern. */
+  totalCount: number;
+}
+
+/** Ergebnis des Ordner-Löschens (Zahlen für den Warntext). */
+export interface FolderDeleteResult {
+  /** Notizen, die an die Wurzel gerutscht sind. */
+  movedNotes: number;
+  /** Notizen in Unterordnern (rekursiv). */
+  subfolderNotes: number;
+  /** Direkte Unterordner, die eine Ebene hoch gehoben wurden. */
+  liftedFolders: number;
+}
+
+/** Antwort von `folders_list`: Baum plus Gesamtzahl für „Alle Notizen“. */
+export interface FolderTreeResponse {
+  nodes: FolderNode[];
+  /** Anzahl aller Notizen (auch ordnerloser) — Zähler der Wurzel. */
+  rootCount: number;
 }
 
 export interface Settings {
@@ -119,10 +169,16 @@ export function platformKind(): Promise<PlatformKind> {
   return invoke("platform_kind");
 }
 
+/** Schließt die mobile Soft-Tastatur (Issue #21); Desktop: No-op. */
+export function hideMobileKeyboard(): Promise<void> {
+  return invoke("hide_mobile_keyboard");
+}
+
 export function notesList(params: NotesListParams): Promise<NoteSummary[]> {
   return invoke("notes_list", {
     query: params.query ?? null,
     tag: params.tag ?? null,
+    folder: params.folder ?? null,
   });
 }
 
@@ -182,6 +238,48 @@ export function notesTagCounts(
   return invoke("notes_tag_counts", { query });
 }
 
+/** Verschiebt eine Notiz in einen Ordner (`null` = Wurzel). */
+export function notesSetFolder(
+  noteId: string,
+  folderId: string | null,
+): Promise<Note> {
+  return invoke("notes_set_folder", { noteId, folderId });
+}
+
+/** Kopiert eine Notiz in einen Ordner (`null` = Wurzel); neue UUID,
+ *  Original bleibt unverändert. */
+export function notesDuplicate(
+  noteId: string,
+  folderId: string | null,
+): Promise<Note> {
+  return invoke("notes_duplicate", { noteId, folderId });
+}
+
+/** Ordner-Baum (geflacht, Vororder, mit Tiefe und Zählern) plus die
+ *  Gesamtzahl aller Notizen für den Wurzel-Zähler „Alle Notizen“. */
+export function foldersList(): Promise<FolderTreeResponse> {
+  return invoke("folders_list");
+}
+
+/** Legt einen Ordner an (optional unter einem Parent); liefert den Ordner. */
+export function folderCreate(
+  name: string,
+  parentId: string | null,
+): Promise<Folder> {
+  return invoke("folder_create", { name, parentId });
+}
+
+/** Benennt einen Ordner um; ID bleibt gleich. */
+export function folderRename(id: string, name: string): Promise<Folder> {
+  return invoke("folder_rename", { id, name });
+}
+
+/** Löscht einen Ordner (auch mit Inhalt); liefert die Zahlen für den
+ *  Warntext bzw. das Nach-Zustands-Protokoll. */
+export function folderDelete(id: string): Promise<FolderDeleteResult> {
+  return invoke("folder_delete", { id });
+}
+
 /** Löscht alle lokalen Daten; `includeBible` gibt an, ob die importierte
  *  Bibel-Datenbank mit entfernt wird (Spec: settings — Rückfrage). */
 export function dataResetAll(includeBible: boolean): Promise<void> {
@@ -207,13 +305,13 @@ export function appStatus(): Promise<AppStatusInfo> {
  * Aufrufer und fällt auf das In-Memory-Backend zurück.
  */
 export const tauriBackend: Backend = {
-  async listNotes({ query, tag }) {
-    return notesList({ query, tag });
+  async listNotes({ query, tag, folder }) {
+    return notesList({ query, tag, folder });
   },
   async getNote(id) {
     return notesGet(id);
   },
-  async createNote({ title, bodyText, bodyJson, sourceKind, tagIds }) {
+  async createNote({ title, bodyText, bodyJson, sourceKind, tagIds, folderId }) {
     // Rich-Text-Editor (Task 6) liefert bodyJson direkt; der Klartext-
     // Fallback (Import/Paste) wird in eine Doc-Hülle gewickelt.
     return notesCreate({
@@ -221,6 +319,7 @@ export const tauriBackend: Backend = {
       bodyJson: bodyJson ?? docShell(bodyText),
       sourceKind,
       tags: tagIds,
+      folderId,
     });
   },
   async updateNote(id, input) {
@@ -250,6 +349,12 @@ export const tauriBackend: Backend = {
   async setNoteTags(noteId, tagIds) {
     return notesSetTags(noteId, tagIds);
   },
+  async setNoteFolder(noteId, folderId) {
+    return notesSetFolder(noteId, folderId);
+  },
+  async duplicateNote(noteId, folderId) {
+    return notesDuplicate(noteId, folderId);
+  },
   async tagCounts(query) {
     return notesTagCounts(query);
   },
@@ -258,6 +363,20 @@ export const tauriBackend: Backend = {
   },
   async deleteNotesByTag(tagId) {
     return notesDeleteByTag(tagId);
+  },
+  folders: {
+    async list() {
+      return foldersList();
+    },
+    async create(name, parentId) {
+      return folderCreate(name, parentId ?? null);
+    },
+    async rename(id, name) {
+      return folderRename(id, name);
+    },
+    async remove(id) {
+      return folderDelete(id);
+    },
   },
 };
 
@@ -537,11 +656,33 @@ export async function mwbImportPreview(path: string): Promise<MwbPreview> {
 export async function mwbImportCommit(
   previewId: string,
   weeks: MwbWeekSelection[],
+  folderId?: string | null,
 ): Promise<MwbCommitResult> {
   if (!(await isTauri())) throw new Error(DESKTOP_ONLY_MWB);
   return invoke("mwb_import_commit", {
     previewId,
     weeks: weeks.map((w) => ({ week_id: w.weekId, title: w.title })),
+    folderId: folderId ?? null,
+  });
+}
+
+/**
+ * Legt die ausgewählten Wochen als EINE gesamte Arbeitsheft-Notiz an
+ * (Issue #17). Rust `mwb_import_commit_single`; das Duplikat-Sicherheitsnetz
+ * zu Issue #13 gilt weiterhin (noteCount 0 = Titel schon vorhanden).
+ */
+export async function mwbImportCommitSingle(
+  previewId: string,
+  title: string,
+  weekIds: number[],
+  folderId?: string | null,
+): Promise<MwbCommitResult> {
+  if (!(await isTauri())) throw new Error(DESKTOP_ONLY_MWB);
+  return invoke("mwb_import_commit_single", {
+    previewId,
+    title,
+    weekIds,
+    folderId: folderId ?? null,
   });
 }
 
@@ -569,10 +710,25 @@ export interface GenericCommitResult {
 }
 
 const DESKTOP_ONLY_GENERIC =
-  "Der EPUB-Import ist nur in der Desktop-App verfügbar.";
+  "Der Datei-Import (EPUB oder RTF) ist nur in der Desktop-App verfügbar.";
 
-/** Parst ein beliebiges EPUB und erkennt die Inhaltsdokumente (ohne
- * Schreibvorgänge). */
+/**
+ * Formaterkennung vor dem Import-Dialog (Issue #17): „mwb" = Arbeitsheft
+ * mit Wochen-Struktur, „generic" = generischer Datei-Import (RTF: eine
+ * Notiz je Datei). Spiegelt Rust `ImportKind`.
+ */
+export type ImportKind = "mwb" | "generic";
+
+/** Prüft, ob die gewählte Datei ein Arbeitsheft ist. Rein lesend; schlägt
+ * die Erkennung fehl, weicht der Aufrufer auf den generischen Pfad aus,
+ * der die Datei dann mit einer eigenen Meldung ablehnt. */
+export async function detectImportKind(path: string): Promise<ImportKind> {
+  if (!(await isTauri())) throw new Error(DESKTOP_ONLY_GENERIC);
+  return invoke("detect_import_kind", { path });
+}
+
+/** Parst ein beliebiges EPUB oder eine RTF-Datei und erkennt die Inhalte
+ * (ohne Schreibvorgänge). */
 export async function genericImportPreview(path: string): Promise<GenericPreview> {
   if (!(await isTauri())) throw new Error(DESKTOP_ONLY_GENERIC);
   return invoke("generic_import_preview", { path });
@@ -587,12 +743,35 @@ export async function genericImportCommit(
   previewId: string,
   docs: GenericDocPreview[],
   tagIds: string[],
+  folderId?: string | null,
 ): Promise<GenericCommitResult> {
   if (!(await isTauri())) throw new Error(DESKTOP_ONLY_GENERIC);
   return invoke("generic_import_commit", {
     previewId,
     docs: docs.map((d) => ({ doc_id: d.docId, title: d.title })),
     tagIds,
+    folderId: folderId ?? null,
+  });
+}
+
+/**
+ * Legt die ausgewählten Dokumente als EINE Notiz an (Issue #17; Reihenfolge
+ * = Lesereihenfolge der Dokumente) und wendet die gewählten Tags an.
+ */
+export async function genericImportCommitSingle(
+  previewId: string,
+  title: string,
+  docIds: number[],
+  tagIds: string[],
+  folderId?: string | null,
+): Promise<GenericCommitResult> {
+  if (!(await isTauri())) throw new Error(DESKTOP_ONLY_GENERIC);
+  return invoke("generic_import_commit_single", {
+    previewId,
+    title,
+    docIds,
+    tagIds,
+    folderId: folderId ?? null,
   });
 }
 
@@ -640,6 +819,16 @@ export interface MarkdownExportResult {
   dir: string;
 }
 
+/** Format des Einzel-Notiz-Exports (spiegelt Rust `ExportFormat`). */
+export type NoteExportFormat = "txt" | "md" | "doc" | "rtf" | "pdf";
+
+/** Ergebnis des Einzel-Notiz-Exports (spiegelt Rust `NoteExportResult`). */
+export interface NoteExportResult {
+  /** Geschriebener Pfad bzw. `content://`-URI (Android). */
+  path: string;
+  format: string;
+}
+
 const DESKTOP_ONLY_BACKUP =
   "Sichern und Wiederherstellen ist nur in der Desktop-App verfügbar.";
 const DESKTOP_ONLY_MARKDOWN =
@@ -675,4 +864,19 @@ export async function markdownExport(
 ): Promise<MarkdownExportResult> {
   if (!(await isTauri())) throw new Error(DESKTOP_ONLY_MARKDOWN);
   return invoke("markdown_export", { dir, noteId: noteId ?? null });
+}
+
+/** Exportiert eine einzelne Notiz in das gewählte Format an den gewählten
+ *  Pfad (#18). Desktop: `path` ist ein Dateisystempfad; Android: der
+ *  Speichern-Dialog liefert eine `content://`-URI, die Rust über die
+ *  URI-Brücke überträgt. Beide Plattformen — kein Desktop-only-Schutz. */
+export async function noteExport(
+  noteId: string,
+  format: NoteExportFormat,
+  path: string,
+): Promise<NoteExportResult> {
+  if (!(await isTauri())) {
+    throw new Error("Notiz-Export ist nur in der App verfügbar.");
+  }
+  return invoke("note_export", { noteId, format, path });
 }

@@ -304,7 +304,7 @@
     max-height: 160px;
     overflow-y: auto;
     white-space: pre-wrap;
-    font-size: 12px;
+    font-size: 0.75rem;
     line-height: 1.5;
     border: 1px solid var(--border, #d0d0d0);
     border-radius: 8px;
@@ -319,7 +319,7 @@
   }
   .update-confirm p {
     margin: 0 0 8px;
-    font-size: 13px;
+    font-size: 0.8125rem;
     line-height: 1.5;
   }
   .update-confirm-actions {

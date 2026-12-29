@@ -14,7 +14,9 @@
 package de.trstnjmn.biblestudynotes
 
 import android.app.Activity
+import android.content.Context
 import android.net.Uri
+import android.view.inputmethod.InputMethodManager
 import android.provider.OpenableColumns
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
@@ -106,5 +108,18 @@ class UriBridgePlugin(private val activity: Activity) : Plugin(activity) {
         invoke.reject("Die Datei konnte nicht geschrieben werden: ${e.message}")
       }
     }.start()
+  }
+
+  /** Schließt die Soft-Tastatur, wenn ein Bibelstellen-Popup aufgeht (#21). */
+  @Command
+  fun hideKeyboard(invoke: Invoke) {
+    activity.runOnUiThread {
+      val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+      val token = activity.currentFocus?.windowToken
+      if (imm != null && token != null) {
+        imm.hideSoftInputFromWindow(token, 0)
+      }
+      invoke.resolve()
+    }
   }
 }

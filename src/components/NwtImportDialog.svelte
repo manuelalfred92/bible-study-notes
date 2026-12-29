@@ -204,12 +204,12 @@
     stroke-linejoin: round;
   }
   .modal-title {
-    font-size: 18px;
+    font-size: 1.125rem;
     font-weight: 800;
     letter-spacing: -0.02em;
   }
   .modal-sub {
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--muted);
     margin-top: 3px;
   }
@@ -231,13 +231,13 @@
   .meta-row dt {
     flex: none;
     width: 72px;
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 700;
     color: var(--muted);
   }
   .meta-row dd {
     margin: 0;
-    font-size: 13.5px;
+    font-size: 0.84375rem;
     overflow-wrap: anywhere;
   }
   .scope {
@@ -246,7 +246,7 @@
     border-radius: 12px;
     background: var(--accent-soft);
     color: var(--accent-dark);
-    font-size: 14px;
+    font-size: 0.875rem;
     font-weight: 750;
     text-align: center;
   }
@@ -256,7 +256,7 @@
     border-radius: 12px;
     background: var(--accent-soft);
     color: var(--accent-dark);
-    font-size: 14px;
+    font-size: 0.875rem;
     font-weight: 750;
     text-align: center;
   }
@@ -267,7 +267,7 @@
     background: var(--gold);
     border: 1px solid var(--gold-line);
     color: var(--gold-text);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
   }
   .error {
@@ -276,7 +276,7 @@
     border-radius: 12px;
     background: color-mix(in srgb, var(--danger) 12%, var(--panel));
     color: var(--danger);
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     font-weight: 600;
     overflow-wrap: anywhere;
   }
@@ -304,7 +304,7 @@
   }
   .busy-text {
     margin: 0;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     color: var(--muted);
     text-align: center;
   }
@@ -341,7 +341,7 @@
       min-height: 44px;
       padding: 0 14px;
       border-radius: 10px;
-      font-size: 13px;
+      font-size: 0.8125rem;
     }
   }
 </style>

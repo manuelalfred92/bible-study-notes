@@ -259,7 +259,7 @@ describe("Versauswahl und Einfügen", () => {
     await fireEvent.pointerDown(screen.getByTestId("bible-verse-10"));
     const bar = await screen.findByTestId("verse-actionbar");
     expect(screen.getByTestId("va-label").textContent).toBe("Ps 37:10 · 1 Vers");
-    expect(bar.textContent).toContain("In Notiz einfügen");
+    expect(bar.textContent).toContain("Neue Notiz erstellen");
   });
 
   it("Ziehen wählt einen zusammenhängenden Bereich (vorwärts)", async () => {
@@ -286,20 +286,37 @@ describe("Versauswahl und Einfügen", () => {
     });
   });
 
-  it("„In Notiz einfügen“ übergibt Buch und Bereich an die Einfüge-Brücke", async () => {
+  it("„Neue Notiz erstellen“ legt eine Notiz mit Bibeltext-Zitat an und öffnet sie (Issue #19)", async () => {
+    versesMock.mockResolvedValue([
+      { verse: 10, text: "Synthetischer Zehnterrvers." },
+      { verse: 11, text: "Synthetischer Elftervers." },
+    ]);
     render(BibleArea);
     await openChapter("book-19", "chapter-37");
     await fireEvent.pointerDown(screen.getByTestId("bible-verse-10"));
     await fireEvent.click(await screen.findByTestId("va-insert"));
-    await vi.waitFor(() => {
-      expect(insertMock).toHaveBeenCalledWith({
-        book: 19,
-        body: { chapter: 37, chapterEnd: 37, verseSegments: [[10, 10]] },
-      });
+    await vi.waitFor(() => expect(notes).toHaveLength(1));
+
+    const created = notes[0];
+    const full = await backend.getNote(created.id);
+    expect(created.title).toBe("Ps 37:10");
+    expect(full.bodyText).toBe("Synthetischer Zehnterrvers.");
+    expect(full.bodyJson).toMatchObject({
+      type: "doc",
+      content: [
+        {
+          type: "bibleQuote",
+          attrs: { reference: "Ps 37:10", translation: "NWT" },
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "Synthetischer Zehnterrvers." }] },
+          ],
+        },
+        { type: "paragraph" },
+      ],
     });
-    expect((await screen.findByTestId("insert-feedback")).textContent).toContain(
-      "In Notiz eingefügt.",
-    );
+    await vi.waitFor(() => expect(ui.selectedNoteId).toBe(created.id));
+    expect(ui.activeArea).toBe("notizen");
+    expect(ui.compactEditorOpen).toBe(true);
   });
 });
 
@@ -313,6 +330,18 @@ describe("Lokale Suche", () => {
     await fireEvent.input(input, { target: { value: q } });
     await fireEvent.submit(screen.getByTestId("bible-search"));
   }
+
+  it("ein Suchfehler wird als Meldung gezeigt statt die App abzubrechen (Issue #23)", async () => {
+    searchMock.mockRejectedValueOnce(new Error("IPC-Fehler"));
+    render(BibleArea);
+    await fireEvent.input(await screen.findByTestId("bible-search-input"), {
+      target: { value: "Gott" },
+    });
+    await fireEvent.submit(screen.getByTestId("bible-search"));
+    expect((await screen.findByTestId("insert-feedback")).textContent).toContain(
+      "Suche konnte nicht ausgeführt werden",
+    );
+  });
 
   it("eine gültige Referenz öffnet das Kapitel und fokussiert den Vers", async () => {
     searchMock.mockResolvedValue({

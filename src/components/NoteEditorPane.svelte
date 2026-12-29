@@ -34,8 +34,13 @@
     type NoteRefEntry,
   } from "../lib/reading.svelte";
   import { setNoteEditorApi } from "../lib/noteEditor.svelte";
-  import { backupFlow, startMarkdownExport } from "../lib/backupFlow.svelte";
-  import { platform } from "../lib/platform.svelte";
+  import {
+    backupFlow,
+    noteExportFilename,
+    startNoteExport,
+  } from "../lib/backupFlow.svelte";
+  import type { NoteExportFormat } from "../lib/api";
+  import ExportFormatDialog from "./ExportFormatDialog.svelte";
 
   /** Im compact-Layout zeigt der Editor einen Zurück-Button (Task 3.3). */
   let {
@@ -187,23 +192,38 @@
     }
   }
 
-  // --- Markdown-Export dieser Notiz (Task 11.5, OpenSpec data-transfer) ----
+  // --- Einzel-Notiz-Export (#18, OpenSpec address-feedback-round-2) -------
 
   let exporting = $state(false);
+  let exportPickerOpen = $state(false);
   let exportMessage = $state("");
   let exportIsError = $state(false);
 
-  /** Exportiert die aktuelle Notiz als Markdown-Datei (Zielverzeichnis
-   *  wählen); ungespeicherte Entwurfsänderungen werden vorher gesichert. */
-  async function exportSingleNote(): Promise<void> {
+  /** Öffnet die Formatwahl (TXT/MD/DOC/RTF/PDF) für den Notiz-Export. */
+  function openExportPicker(): void {
+    if (!ui.selectedNoteId || exporting) return;
+    exportPickerOpen = true;
+  }
+
+  /** Exportiert die aktuelle Notiz im gewählten Format; ungespeicherte
+   *  Entwurfsänderungen werden vorher gesichert. Der Speicher-Dialog
+   *  liefert auf Desktop einen Pfad, auf Android eine `content://`-URI
+   *  (Rust schreibt über die URI-Brücke). */
+  async function pickExportFormat(format: NoteExportFormat): Promise<void> {
     const key = draftKey;
     if (!key || !ui.selectedNoteId || exporting) return;
+    exportPickerOpen = false;
     exporting = true;
     exportMessage = "";
     try {
       // Entwurf zuerst sichern, damit der Export den aktuellen Stand enthält.
       if (drafts[key]?.dirty) await saveDraft(key);
-      const message = await startMarkdownExport(ui.selectedNoteId);
+      const title = draft?.title || selected?.title || "";
+      const message = await startNoteExport(
+        ui.selectedNoteId,
+        format,
+        noteExportFilename(title, format),
+      );
       if (message) {
         exportMessage = message;
         exportIsError = backupFlow.error !== null && message === backupFlow.error;
@@ -298,20 +318,19 @@
         </button>
       {/if}
       {#if ui.selectedNoteId}
-        {#if platform() === "desktop"}
-          <!-- Markdown-Export braucht den Ordner-Dialog; unter Android gibt
-               es keinen (add-android-build) — der Button bleibt versteckt. -->
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label="Notiz als Markdown exportieren"
-            data-testid="editor-markdown-export"
-            disabled={exporting}
-            onclick={exportSingleNote}
-          >
-            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></svg>
-          </button>
-        {/if}
+        <!-- Export auf Desktop UND Android (#18): der Speicher-Dialog
+             liefert auf Android eine content://-URI; Rust schreibt den
+             Export über die URI-Brücke (wie beim .bnotes-Backup). -->
+        <button
+          type="button"
+          class="icon-btn"
+          aria-label="Notiz exportieren …"
+          data-testid="editor-export-note"
+          disabled={exporting}
+          onclick={openExportPicker}
+        >
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4" /><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" /></svg>
+        </button>
         <button
           type="button"
           class="icon-btn delete"
@@ -405,6 +424,9 @@
         {/if}
       </div>
     </div>
+    {#if exportPickerOpen && ui.selectedNoteId}
+      <ExportFormatDialog onpick={pickExportFormat} oncancel={() => (exportPickerOpen = false)} />
+    {/if}
   {:else}
     <div class="editor-empty" data-testid="editor-empty">
       <p>Keine Notiz ausgewählt.</p>
@@ -431,7 +453,7 @@
     background: var(--panel);
   }
   .editor-top {
-    height: 56px;
+    min-height: 56px;
     border-bottom: 1px solid var(--line);
     padding: 0 16px;
     display: flex;
@@ -474,7 +496,7 @@
   }
   .crumb {
     flex: 1;
-    font-size: 12.5px;
+    font-size: 0.78125rem;
     color: var(--muted);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -497,14 +519,14 @@
     flex-direction: column;
   }
   .appbar-title {
-    font-size: 14px;
+    font-size: 0.875rem;
     font-weight: 750;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .saved-line {
-    font-size: 10.5px;
+    font-size: 0.65625rem;
     color: var(--accent-dark);
     display: flex;
     align-items: center;
@@ -512,7 +534,7 @@
     margin-top: 1px;
   }
   .btn-save {
-    height: 28px;
+    min-height: 28px;
     padding: 0 11px;
     border: 1px solid transparent;
     border-radius: 8px;
@@ -520,7 +542,7 @@
     color: var(--on-accent);
     box-shadow: var(--accent-shadow);
     font-weight: 650;
-    font-size: 12px;
+    font-size: 0.75rem;
     flex: none;
   }
   .btn-save:disabled {
@@ -528,10 +550,10 @@
   }
   @media (max-width: 1023px) {
     .btn-save {
-      height: 44px;
+      min-height: 44px;
       padding: 0 16px;
       border-radius: 10px;
-      font-size: 13px;
+      font-size: 0.8125rem;
     }
   }
   .editor-scroll {
@@ -561,7 +583,7 @@
     padding: 12px 14px 0;
   }
   .note-title {
-    font-size: 26px;
+    font-size: 1.625rem;
     font-weight: 800;
     letter-spacing: -0.03em;
     border: 0;
@@ -572,7 +594,7 @@
     font-family: var(--content-font-family);
   }
   .note-title.phone-title {
-    font-size: 20px;
+    font-size: 1.25rem;
     margin-top: 2px;
   }
   /* Meta-Zeile (Mockup common.css `.note-meta`): Pill, Datum, Speicher-Status. */
@@ -581,7 +603,7 @@
     align-items: center;
     gap: 10px;
     color: var(--muted);
-    font-size: 12px;
+    font-size: 0.75rem;
     margin: 6px 0 14px;
     flex-wrap: wrap;
   }
@@ -600,7 +622,7 @@
     margin: 0 0 12px;
   }
   .tags-hint {
-    font-size: 12px;
+    font-size: 0.75rem;
     color: var(--faint);
   }
   .tag-pick {
@@ -611,7 +633,7 @@
     background: transparent;
     color: var(--muted);
     font-family: inherit;
-    font-size: 11.5px;
+    font-size: 0.71875rem;
     font-weight: 650;
     cursor: pointer;
   }
@@ -630,18 +652,18 @@
     padding: 0;
     display: grid;
     place-items: center;
-    font-size: 15px;
+    font-size: 0.9375rem;
     line-height: 1;
     color: var(--accent-dark);
   }
   @media (max-width: 1023px) {
     .tag-pick {
       min-height: 44px;
-      font-size: 12.5px;
+      font-size: 0.78125rem;
     }
     .tag-pick-add {
       width: 44px;
-      font-size: 17px;
+      font-size: 1.0625rem;
     }
   }
   .meta-date {
@@ -676,7 +698,7 @@
     }
   }
   .unsaved-hint {
-    font-size: 12px;
+    font-size: 0.75rem;
     font-weight: 650;
     color: var(--muted);
     white-space: nowrap;
@@ -685,11 +707,11 @@
   }
   .save-error {
     color: var(--danger);
-    font-size: 13px;
+    font-size: 0.8125rem;
   }
   .export-ok {
     color: var(--accent-dark);
-    font-size: 13px;
+    font-size: 0.8125rem;
     font-weight: 600;
     overflow-wrap: anywhere;
   }
@@ -705,7 +727,7 @@
   }
   /* Statuszeile unten im Editor-Pane (Mockup desktop `.editor-status`). */
   .editor-status {
-    height: 34px;
+    min-height: 34px;
     border-top: 1px solid var(--line);
     padding: 0 26px;
     flex: none;
@@ -713,7 +735,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    font-size: 11px;
+    font-size: 0.6875rem;
     color: var(--faint);
     background: var(--panel-2);
   }

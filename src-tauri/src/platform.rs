@@ -16,6 +16,23 @@ pub fn platform_kind() -> &'static str {
     KIND
 }
 
+/// Schließt die mobile Soft-Tastatur, wenn ein Bibelstellen-Popup / Picker
+/// aufgeht (Issue #21). Auf Desktop ein No-op; auf Android ruft es die
+/// `UriBridgePlugin`-Methode `hideKeyboard` über die Mobile-Plugin-Brücke.
+#[tauri::command]
+pub fn hide_mobile_keyboard<R: tauri::Runtime>(app: tauri::AppHandle<R>) {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::plugin::PluginHandle;
+        use tauri::Manager;
+        let _ = app
+            .state::<PluginHandle<R>>()
+            .run_mobile_plugin::<()>("hideKeyboard", serde_json::json!({}));
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = app;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

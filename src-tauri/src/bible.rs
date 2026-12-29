@@ -200,13 +200,15 @@ fn escape_like(s: &str) -> String {
 }
 
 /// Faltet pro Zeichen wie `notes::fold_text` und markiert für jedes
-/// gefaltete Zeichen den Index des Original-Zeichens — Grundlage für
-/// Snippet-Hervorhebungen, die auf den Original-Text gemappt werden.
+/// gefaltete Zeichen den **Zeichen**-Index (nicht Byte-Offset!) des
+/// Original-Texts — Grundlage für Snippet-Hervorhebungen, die auf ein
+/// `Vec<char>` gemappt werden. Bei Umlauten (2 Byte in UTF-8) lagen
+/// Byte-Offsets neben dem Ziel und konnten die App abbrechen (#23).
 pub(crate) fn fold_with_map(text: &str) -> (String, Vec<usize>) {
     use unicode_normalization::UnicodeNormalization;
     let mut folded = String::new();
     let mut map: Vec<usize> = Vec::new();
-    for (ci, c) in text.char_indices() {
+    for (ci, c) in text.chars().enumerate() {
         let expanded: Vec<char> = match c {
             'ß' | 'ẞ' => vec!['s', 's'],
             _ => vec![c],
@@ -226,43 +228,59 @@ pub(crate) fn fold_with_map(text: &str) -> (String, Vec<usize>) {
 
 /// Baut ein ~120-Zeichen-Snippet um den ersten Treffer (gefaltet) und mappt
 /// alle Treffer im Fenster auf Zeichen-Spannen des Original-Snippets.
-/// `needle_folded` ist der bereits gefaltete Suchbegriff.
+/// `needles_folded` sind die bereits gefalteten Suchbegriffe (ein oder mehrere
+/// Wörter einer Stichwortsuche).
 pub(crate) fn build_snippet(
     text: &str,
-    needle_folded: &str,
+    needles_folded: &[String],
 ) -> Option<(String, Vec<(usize, usize)>)> {
-    let needle: Vec<char> = needle_folded.chars().collect();
-    if needle.is_empty() {
+    let needles: Vec<Vec<char>> = needles_folded
+        .iter()
+        .map(|s| s.chars().collect())
+        .filter(|v: &Vec<char>| !v.is_empty())
+        .collect();
+    if needles.is_empty() {
         return None;
     }
     let (folded, map) = fold_with_map(text);
     let folded_chars: Vec<char> = folded.chars().collect();
     let n = folded_chars.len();
-    let m = needle.len();
-    if m == 0 || n < m {
-        return None;
-    }
-    // Alle nicht überlappenden Treffer in gefalteter Reihenfolge sammeln.
-    let mut occurrences: Vec<usize> = Vec::new();
-    let mut i = 0;
-    while i + m <= n {
-        if folded_chars[i..i + m] == needle[..] {
-            occurrences.push(i);
-            i += m;
-        } else {
-            i += 1;
+    // Alle nicht überlappenden Treffer aller Begriffe sammeln.
+    let mut occurrences: Vec<(usize, usize)> = Vec::new();
+    let mut max_len = 0usize;
+    for needle in &needles {
+        let m = needle.len();
+        max_len = max_len.max(m);
+        if m == 0 || n < m {
+            continue;
+        }
+        let mut i = 0;
+        while i + m <= n {
+            if folded_chars[i..i + m] == needle[..] {
+                occurrences.push((i, m));
+                i += m;
+            } else {
+                i += 1;
+            }
         }
     }
-    let first = *occurrences.first()?;
+    occurrences.sort_by_key(|&(start, _)| start);
+    occurrences.dedup();
+    let first = occurrences.first()?.0;
     const BEFORE: usize = 40;
     const AFTER: usize = 80;
     let ws = first.saturating_sub(BEFORE);
-    let we = (first + m + AFTER).min(n);
+    let we = (first + max_len + AFTER).min(n);
     let prefix = ws > 0;
     let suffix = we < n;
     let text_chars: Vec<char> = text.chars().collect();
-    let orig_start = map[ws];
-    let orig_end = if we < map.len() { map[we] } else { text_chars.len() };
+    let orig_start = map.get(ws).copied().unwrap_or(0).min(text_chars.len());
+    let orig_end = map
+        .get(we)
+        .copied()
+        .unwrap_or(text_chars.len())
+        .max(orig_start)
+        .min(text_chars.len());
     let mut snippet = String::new();
     if prefix {
         snippet.push('…');
@@ -272,13 +290,16 @@ pub(crate) fn build_snippet(
         snippet.push('…');
     }
     let shift = usize::from(prefix);
+    let snippet_chars = snippet.chars().count();
     let highlights: Vec<(usize, usize)> = occurrences
         .iter()
-        .filter(|&&o| o >= ws && o + m <= we)
-        .map(|&o| {
-            let a = map[o] - orig_start + shift;
-            let b = map[o + m - 1] - orig_start + shift + 1;
-            (a, b)
+        .filter(|&&(o, m)| o >= ws && o + m <= we)
+        .filter_map(|&(o, m)| {
+            let a = map.get(o).copied()?;
+            let b = map.get(o + m - 1).copied()? + 1;
+            let start = a.checked_sub(orig_start)?.saturating_add(shift);
+            let end = b.checked_sub(orig_start)?.saturating_add(shift);
+            (start <= end && end <= snippet_chars).then_some((start, end))
         })
         .collect();
     Some((snippet, highlights))
@@ -286,6 +307,8 @@ pub(crate) fn build_snippet(
 
 /// Maximale Trefferzahl der Schlüsselwort-Suche (Spec: „reasonable limit").
 const SEARCH_LIMIT: i64 = 50;
+/// Obergrenze für die Suchanfrage (schützt vor extremen Eingaben, #23).
+const MAX_QUERY_CHARS: usize = 200;
 
 /// Kern-Logik der Bibel-Suche: erst Referenz-Check (Parse mit NWT-Vers-
 /// Grenzen gegen den ganzen Query), dann gefaltete Schlüsselwort-Suche.
@@ -294,7 +317,7 @@ pub(crate) fn search_core(
     query: &str,
 ) -> Result<SearchResult, AppError> {
     let q = query.trim();
-    if q.is_empty() {
+    if q.is_empty() || q.chars().count() > MAX_QUERY_CHARS {
         return Ok(no_result());
     }
     // 1) Reference-first: die komplette Abfrage mit Vers-Grenzen der
@@ -325,18 +348,48 @@ pub(crate) fn search_core(
         }
     }
     // 2) Schlüsselwort-Suche im gefalteten Text (Groß-/Kleinschreibung,
-    //    Diakritika und ß/ss egal), kanonisch sortiert.
-    let needle = fold_text(q);
-    if needle.is_empty() {
+    //    Diakritika und ß/ss egal). Mehrere Wörter werden als AND verknüpft,
+    //    damit Stichwörter auch bei Wortstellung/Zeichensetzung gefunden
+    //    werden; genaue Wortfolge wird vorgezogen (#23).
+    let normalized = q.split_whitespace().collect::<Vec<_>>().join(" ");
+    let needle = fold_text(&normalized);
+    let tokens: Vec<String> = needle
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if tokens.is_empty() {
         return Ok(no_result());
     }
-    let like = format!("%{}%", escape_like(&needle));
-    let mut stmt = conn.prepare(
-        "SELECT book, chapter, verse, text FROM bible_verses
-         WHERE text_fold LIKE ?1 ESCAPE '\\'
-         ORDER BY book, chapter, verse LIMIT ?2",
-    )?;
-    let rows = stmt.query_map(params![like, SEARCH_LIMIT], |row| {
+    let mut sql = String::from(
+        "SELECT book, chapter, verse, text FROM bible_verses WHERE ",
+    );
+    let mut like_params: Vec<String> = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if i > 0 {
+            sql.push_str(" AND ");
+        }
+        sql.push_str(&format!("text_fold LIKE ?{} ESCAPE '\\'", i + 1));
+        like_params.push(format!("%{}%", escape_like(token)));
+    }
+    if tokens.len() > 1 {
+        sql.push_str(&format!(
+            " ORDER BY CASE WHEN text_fold LIKE ?{} ESCAPE '\\' THEN 0 ELSE 1 END, book, chapter, verse LIMIT ?{}",
+            like_params.len() + 1,
+            like_params.len() + 2,
+        ));
+        like_params.push(format!("%{}%", escape_like(&needle)));
+    } else {
+        sql.push_str(&format!(
+            " ORDER BY book, chapter, verse LIMIT ?{}",
+            like_params.len() + 1,
+        ));
+    }
+    like_params.push(SEARCH_LIMIT.to_string());
+    let mut stmt = conn.prepare(&sql)?;
+    let param_refs: Vec<&dyn rusqlite::ToSql> =
+        like_params.iter().map(|p| p as &dyn rusqlite::ToSql).collect();
+    let rows = stmt.query_map(param_refs.as_slice(), |row| {
         Ok((
             row.get::<_, u8>(0)?,
             row.get::<_, u16>(1)?,
@@ -349,7 +402,7 @@ pub(crate) fn search_core(
         let (book, chapter, verse, text) = row?;
         // Ohne Treffer im Original-Text (z. B. gefaltete Sonderfälle) still
         // überspringen — LIKE ist eine Vorfilterung.
-        let Some((snippet, highlights)) = build_snippet(&text, &needle) else {
+        let Some((snippet, highlights)) = build_snippet(&text, &tokens) else {
             continue;
         };
         let book_name = books::book(book)
@@ -668,6 +721,92 @@ mod tests {
         // LIKE-Metazeichen werden ge escaped, nicht als Wildcard gedeutet.
         let r = search_core(&conn, "100%").unwrap();
         assert_eq!(r.kind, "none");
+    }
+
+    #[test]
+    fn suche_mit_umlauten_kein_panic_und_korrektes_highlight() {
+        let db = test_db();
+        {
+            let conn = db.0.lock().unwrap();
+            let text = format!(
+                "Für die örtliche Gemeinde {} Gott ist über allen und allen Völkern auf der ganzen Erde, heute und für immer.",
+                "für ".repeat(30)
+            );
+            let fold = crate::notes::fold_text(&text);
+            conn.execute(
+                "INSERT INTO bible_verses (book, chapter, verse, text, text_fold) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![19u8, 37u16, 10u16, text, fold],
+            )
+            .unwrap();
+        }
+        let conn = db.0.lock().unwrap();
+        let r = search_core(&conn, "Gott").unwrap();
+        assert_eq!(r.kind, "keyword");
+        assert_eq!(r.hits.len(), 1);
+        let hit = &r.hits[0];
+        assert!(hit.snippet.contains("Gott"));
+        // Highlights sind Zeichen-Indizes (passend zur JS-`slice`-Ansicht);
+        // im Rust-Test für den UTF-8-Vergleich in Byte-Offsets umrechnen.
+        let bytes: Vec<usize> = hit
+            .snippet
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain(std::iter::once(hit.snippet.len()))
+            .collect();
+        assert!(hit
+            .highlights
+            .iter()
+            .any(|&(a, b)| &hit.snippet[bytes[a]..bytes[b]] == "Gott"));
+    }
+
+    #[test]
+    fn suche_mehrere_stichwoerter_and_und_zeichensetzung() {
+        let db = test_db();
+        {
+            let conn = db.0.lock().unwrap();
+            let rows = [
+                (19u8, 37u16, 10u16, "Gott liebt die Gemeinde."),
+                (19, 37, 11, "Die Gemeinde lobt Gott."),
+                (19, 37, 12, "Gott ist gerecht."),
+            ];
+            for (book, chapter, verse, text) in rows {
+                let fold = crate::notes::fold_text(text);
+                conn.execute(
+                    "INSERT INTO bible_verses (book, chapter, verse, text, text_fold) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![book, chapter, verse, text, fold],
+                )
+                .unwrap();
+            }
+        }
+        let conn = db.0.lock().unwrap();
+        // Wortstellung egal, beide Wörter müssen vorkommen; Satzeichen
+        // zwischen den Wörtern darf die Suche nicht verhindern.
+        let r = search_core(&conn, "Gott, Gemeinde!").unwrap();
+        assert_eq!(r.kind, "keyword");
+        assert_eq!(r.hits.len(), 2);
+        // Genaue Wortfolge zuerst.
+        assert_eq!(r.hits[0].verse, 10);
+        assert_eq!(r.hits[1].verse, 11);
+        // Beide Begriffe werden hervorgehoben.
+        assert!(r.hits[0].highlights.len() >= 2);
+    }
+
+    #[test]
+    fn suche_lange_eingaben_kein_panic() {
+        let db = test_db();
+        seed_real_verses(&db);
+        let conn = db.0.lock().unwrap();
+        for q in [
+            "Psalm 9999999999999999999999999999999999999999:1",
+            "Psalm 37:9999999999999999999999999999999999999999",
+            &"ä".repeat(5000),
+            "%",
+            "_",
+            "\\",
+            "   ",
+        ] {
+            let _ = search_core(&conn, q).unwrap();
+        }
     }
 
     #[test]

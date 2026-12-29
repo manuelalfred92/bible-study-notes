@@ -1,8 +1,9 @@
 /**
  * Notiz-Editor als Komponente (Task-Gruppe 6.2/6.3): Entwurfs-Fluss für
  * Titel und Rich-Text, explizites Speichern (Button/Strg+S), Autosave mit
- * Debounce, Kategorie-Umschalter, Lösierungs-Auslöser und die
- * Werkzeugleisten-Interaktion (Bibelstelle, Formatstatus).
+ * Debounce, Kategorie-Umschalter, Lösierungs-Auslöser, der
+ * Werkzeugleisten-Interaktion (Bibelstelle, Formatstatus) und der
+ * Einzel-Notiz-Export mit Formatwahl (#18).
  *
  * Texteingabe in ProseMirror läuft in jsdom über die Toolbar-Befehle
  * (Bibelstelle einfügen, fett …) — deterministisch und ohne Selection-
@@ -11,8 +12,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import NoteEditorPane from "./NoteEditorPane.svelte";
-import { open } from "@tauri-apps/plugin-dialog";
-import { markdownExport } from "../lib/api";
+import { save } from "@tauri-apps/plugin-dialog";
+import { noteExport } from "../lib/api";
 import { resetBackupFlow } from "../lib/backupFlow.svelte";
 import {
   backend,
@@ -41,7 +42,8 @@ function appStatusSetHasBible(v: boolean): void {
 
 // Task 7.x: Im Test gilt die NWT als importiert — mit synthetischem
 // Versentext (keine echten Publications-Inhalte, Spec-Regel).
-// Task 11.5: Markdown-Export-Befehl simulieren; Dateidialog wählen.
+// #18: Einzel-Notiz-Export-Befehl simulieren; `markdownExport` bleibt in
+// der Mock-Form (backupFlow importiert es für den Sammel-Export).
 vi.mock("../lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/api")>();
   return {
@@ -49,14 +51,15 @@ vi.mock("../lib/api", async (importOriginal) => {
     bibleChapterVerseCount: vi.fn(async () => 12),
     bibleVerseText: vi.fn(async () => "Synthetischer Versentext."),
     markdownExport: vi.fn(),
+    noteExport: vi.fn(),
   };
 });
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(async () => null),
   save: vi.fn(async () => null),
 }));
-// Plattform-Kennung mockbar (add-android-build): der Markdown-Export-
-// Button ist Desktop-only und unter Android unsichtbar.
+// Plattform-Kennung mockbar (add-android-build): der Notiz-Export-Button
+// ist auf beiden Plattformen sichtbar (#18 — Android über URI-Brücke).
 const platformMocks = vi.hoisted(() => ({ kind: "desktop" as "desktop" | "android" }));
 vi.mock("../lib/platform.svelte", () => ({
   platform: () => platformMocks.kind,
@@ -79,8 +82,8 @@ async function waitForBodyText(text: string): Promise<void> {
   });
 }
 
-const mockedOpen = vi.mocked(open);
-const markdownMock = vi.mocked(markdownExport);
+const mockedSave = vi.mocked(save);
+const noteExportMock = vi.mocked(noteExport);
 
 beforeEach(async () => {
   platformMocks.kind = "desktop";
@@ -105,10 +108,10 @@ beforeEach(async () => {
   reading.noteRefs = [];
   reading.noteRefIndex = -1;
   reading.source = "note";
-  // Dialog- und Export-Mocks zurücksetzen (Task 11.5).
-  mockedOpen.mockReset();
-  mockedOpen.mockResolvedValue(null);
-  markdownMock.mockReset();
+  // Dialog- und Export-Mocks zurücksetzen (#18).
+  mockedSave.mockReset();
+  mockedSave.mockResolvedValue(null);
+  noteExportMock.mockReset();
 });
 
 afterEach(() => {
@@ -483,30 +486,62 @@ describe("Statuszeile und Referenz-Aktivierung (Task 8.x)", () => {
   });
 });
 
-describe("Markdown-Export der einzelnen Notiz (11.5)", () => {
-  it("exportiert die gewählte Notiz in das gewählte Verzeichnis", async () => {
+describe("Notiz-Export der einzelnen Notiz (#18)", () => {
+  it("zeigt die Formatwahl mit allen fünf Formaten", async () => {
     const id = await seedNote("Export-test", "Inhalt der Notiz.");
     selectNote(id);
-    markdownMock.mockResolvedValue({ fileCount: 1, dir: "/tmp/md" });
     render(NoteEditorPane);
     await waitForBodyText("Inhalt der Notiz.");
-    mockedOpen.mockResolvedValue("/tmp/md");
 
-    await fireEvent.click(screen.getByTestId("editor-markdown-export"));
-    expect(mockedOpen).toHaveBeenCalledWith(
-      expect.objectContaining({ directory: true }),
+    await fireEvent.click(screen.getByTestId("editor-export-note"));
+    await screen.findByTestId("export-format-dialog");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    for (const fmt of ["txt", "md", "doc", "rtf", "pdf"]) {
+      expect(screen.getByTestId(`export-format-${fmt}`)).toBeTruthy();
+    }
+    // Abbrechen schließt die Auswahl, ohne zu exportieren.
+    await fireEvent.click(screen.getByTestId("export-format-cancel"));
+    expect(screen.queryByTestId("export-format-dialog")).toBeNull();
+    expect(noteExportMock).not.toHaveBeenCalled();
+  });
+
+  it("exportiert in das gewählte Format mit dem Dateinamen aus dem Titel", async () => {
+    const id = await seedNote("Export-test", "Inhalt der Notiz.");
+    selectNote(id);
+    noteExportMock.mockResolvedValue({
+      path: "/tmp/Export-test.pdf",
+      format: "pdf",
+    });
+    mockedSave.mockResolvedValue("/tmp/Export-test.pdf");
+    render(NoteEditorPane);
+    await waitForBodyText("Inhalt der Notiz.");
+
+    await fireEvent.click(screen.getByTestId("editor-export-note"));
+    await fireEvent.click(screen.getByTestId("export-format-pdf"));
+
+    // Speicher-Dialog: Dateiname aus dem Titel + Format-Endung, Filter passt.
+    expect(mockedSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        defaultPath: "Export-test.pdf",
+        filters: [{ name: "PDF", extensions: ["pdf"] }],
+      }),
     );
-    expect(markdownMock).toHaveBeenCalledWith("/tmp/md", id);
+    expect(noteExportMock).toHaveBeenCalledWith(
+      id,
+      "pdf",
+      "/tmp/Export-test.pdf",
+    );
 
     const message = await screen.findByTestId("editor-export-message");
-    expect(message.textContent).toContain("1 Markdown-Datei");
+    expect(message.textContent).toContain("PDF");
+    expect(message.getAttribute("role")).toBe("status");
   });
 
   it("sichert zuerst ungespeicherte Entwurfsänderungen", async () => {
     const id = await seedNote("Alt-Titel", "Inhalt.");
     selectNote(id);
-    markdownMock.mockResolvedValue({ fileCount: 1, dir: "/tmp/md" });
-    mockedOpen.mockResolvedValue("/tmp/md");
+    noteExportMock.mockResolvedValue({ path: "/tmp/x.md", format: "md" });
+    mockedSave.mockResolvedValue("/tmp/x.md");
     render(NoteEditorPane);
     await waitForBodyText("Inhalt.");
 
@@ -516,42 +551,74 @@ describe("Markdown-Export der einzelnen Notiz (11.5)", () => {
     await fireEvent.input(title);
     expect(drafts[id]?.dirty).toBe(true);
 
-    await fireEvent.click(screen.getByTestId("editor-markdown-export"));
+    await fireEvent.click(screen.getByTestId("editor-export-note"));
+    await fireEvent.click(screen.getByTestId("export-format-md"));
     // Export läuft über mehrere Asynchron-Schritte (Speichern → Dialog →
     // Befehl); auf die Meldung warten, dann prüfen.
     const message = await screen.findByTestId("editor-export-message");
-    expect(message.textContent).toContain("1 Markdown-Datei");
-    expect(markdownMock).toHaveBeenCalledWith("/tmp/md", id);
+    expect(message.textContent).toContain("Markdown");
+    expect(noteExportMock).toHaveBeenCalledWith(id, "md", "/tmp/x.md");
+    // Vorgeschlagener Dateiname folgt dem neuen (ungespeicherten) Titel.
+    expect(mockedSave).toHaveBeenCalledWith(
+      expect.objectContaining({ defaultPath: "Neu-Titel.md" }),
+    );
     // Der gespeicherte Stand enthält den neuen Titel.
     const stored = notes.find((n) => n.id === id);
     expect(stored?.title).toBe("Neu-Titel");
   });
 
-  it("Fehler beim Export erscheinen als Fehlermeldung", async () => {
-    const id = await seedNote("Fehler-Export", "Inhalt.");
+  it("Abbruch im Speicher-Dialog exportiert nichts", async () => {
+    const id = await seedNote("Abbruch-Export", "Inhalt.");
     selectNote(id);
-    markdownMock.mockRejectedValue("Das Zielverzeichnis wurde nicht gefunden.");
-    mockedOpen.mockResolvedValue("/tmp/verwehrt");
+    mockedSave.mockResolvedValue(null); // Nutzer hat abgebrochen.
     render(NoteEditorPane);
     await waitForBodyText("Inhalt.");
 
-    await fireEvent.click(screen.getByTestId("editor-markdown-export"));
+    await fireEvent.click(screen.getByTestId("editor-export-note"));
+    await fireEvent.click(screen.getByTestId("export-format-rtf"));
+    await vi.waitFor(() => {
+      expect(mockedSave).toHaveBeenCalled();
+    });
+    expect(noteExportMock).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("editor-export-message")).toBeNull();
+  });
+
+  it("Fehler beim Export erscheinen als Fehlermeldung", async () => {
+    const id = await seedNote("Fehler-Export", "Inhalt.");
+    selectNote(id);
+    noteExportMock.mockRejectedValue("Der Speicherort wurde nicht gefunden.");
+    mockedSave.mockResolvedValue("/tmp/verwehrt");
+    render(NoteEditorPane);
+    await waitForBodyText("Inhalt.");
+
+    await fireEvent.click(screen.getByTestId("editor-export-note"));
+    await fireEvent.click(screen.getByTestId("export-format-txt"));
     const message = await screen.findByTestId("editor-export-message");
     expect(message.textContent).toContain(
-      "Das Zielverzeichnis wurde nicht gefunden.",
+      "Der Speicherort wurde nicht gefunden.",
     );
     expect(message.getAttribute("role")).toBe("alert");
   });
 
-  it("blendet den Export-Button unter Android aus (kein Ordner-Dialog)", async () => {
+  it("ist auch unter Android sichtbar und nutzt die content://-URI", async () => {
     platformMocks.kind = "android";
-    const id = await seedNote("Android-Test", "Inhalt.");
+    const id = await seedNote("Android-Export", "Inhalt.");
     selectNote(id);
+    const uri = "content://com.android.providers.downloads/documents/x.doc";
+    noteExportMock.mockResolvedValue({ path: uri, format: "doc" });
+    mockedSave.mockResolvedValue(uri);
     render(NoteEditorPane);
     await waitForBodyText("Inhalt.");
 
-    // Export-Button fehlt unter Android; Löschen bleibt erhalten.
-    expect(screen.queryByTestId("editor-markdown-export")).toBeNull();
+    // Export-Button ist auf Android sichtbar (Button war früher
+    // Desktop-only); Löschen bleibt erhalten.
+    expect(screen.getByTestId("editor-export-note")).toBeTruthy();
     expect(screen.getByTestId("editor-delete")).toBeTruthy();
+
+    await fireEvent.click(screen.getByTestId("editor-export-note"));
+    await fireEvent.click(screen.getByTestId("export-format-doc"));
+    expect(noteExportMock).toHaveBeenCalledWith(id, "doc", uri);
+    const message = await screen.findByTestId("editor-export-message");
+    expect(message.textContent).toContain("Word-Dokument");
   });
 });

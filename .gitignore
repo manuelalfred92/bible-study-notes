@@ -38,6 +38,9 @@ updater-signing*
 /tmp-test/
 *.tmp
 
+# OpenChamber-Artefakte (Screenshots u. ä.), nicht Quellcode
+/.openchamber/
+
 # OS noise
 .DS_Store
 Thumbs.db

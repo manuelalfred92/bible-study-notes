@@ -19,6 +19,8 @@
   import { bibleChapterVerseCount } from "../lib/api";
   import type { PickerSelection } from "../lib/insertion";
   import { settings } from "../lib/settings.svelte";
+  import { onMount } from "svelte";
+  import { dismissMobileKeyboard } from "../lib/mobileKeyboard";
 
   let {
     /** Getipptes Trigger-Fragment (Buchpräfix); "" = Toolbar-Modus
@@ -141,6 +143,12 @@
     verseFrom = Math.min(a, b);
     verseTo = Math.max(a, b);
   }
+
+  // Beim Öffnen die Soft-Tastatur schließen, damit der Picker auf Mobile
+  // nicht hinter der Tastatur verschwindet (#21).
+  onMount(() => {
+    dismissMobileKeyboard();
+  });
 
   // Versanzahl des offenen Kapitels laden (Cache; ohne NWT → Import-Prompt).
   $effect(() => {
@@ -516,7 +524,7 @@
     flex: 1;
     min-width: 0;
     font-weight: 700;
-    font-size: 14px;
+    font-size: 0.875rem;
     color: var(--text);
     white-space: nowrap;
     overflow: hidden;
@@ -525,7 +533,7 @@
   .picker-back,
   .picker-dismiss {
     width: 44px;
-    height: 44px;
+    min-height: 44px;
     display: grid;
     place-items: center;
     border: 0;
@@ -533,7 +541,7 @@
     background: none;
     color: var(--muted);
     cursor: pointer;
-    font-size: 15px;
+    font-size: 0.9375rem;
   }
   .picker-back:hover,
   .picker-dismiss:hover {
@@ -548,7 +556,7 @@
   }
   .picker-hint {
     color: var(--muted);
-    font-size: 14px;
+    font-size: 0.875rem;
     padding: 8px 4px;
   }
   .picker-filter {
@@ -594,13 +602,13 @@
   }
   .book-chapters {
     color: var(--muted);
-    font-size: 13px;
+    font-size: 0.8125rem;
     white-space: nowrap;
   }
   .book-empty {
     color: var(--muted);
     padding: 10px 12px;
-    font-size: 14px;
+    font-size: 0.875rem;
   }
   /* Raster: 44px-Mindestzelle, umbrechend — kein Überlauf bei Psalm 119. */
   .num-grid {
@@ -616,7 +624,7 @@
     background: var(--bg);
     color: var(--text);
     font: inherit;
-    font-size: 14px;
+    font-size: 0.875rem;
     cursor: pointer;
     touch-action: none; /* Zeiger-Ziehen ohne Scroll-Konflikt */
     user-select: none;
@@ -637,7 +645,7 @@
     gap: 8px;
     margin-top: 10px;
     min-height: 44px;
-    font-size: 14px;
+    font-size: 0.875rem;
     color: var(--text);
     cursor: pointer;
   }
@@ -648,7 +656,7 @@
   }
   .import-prompt {
     padding: 8px 4px;
-    font-size: 14px;
+    font-size: 0.875rem;
     color: var(--muted);
     display: flex;
     flex-direction: column;
@@ -681,7 +689,7 @@
   .picker-summary {
     flex: 1;
     min-width: 0;
-    font-size: 14px;
+    font-size: 0.875rem;
     font-weight: 600;
     color: var(--text);
     white-space: nowrap;
