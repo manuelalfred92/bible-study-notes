@@ -298,6 +298,9 @@
 </div>
 
 <style>
+  /* Issue #29: Die Boxen nutzen Theme-Tokens (--panel-3/--line wie die
+   * anderen Insets); die bisherigen Fallback-Festfarben waren hell und
+   * wurden im Dunkelmodus nicht überschrieben. */
   .update-notes {
     margin: 8px 0;
     padding: 8px 10px;
@@ -306,16 +309,16 @@
     white-space: pre-wrap;
     font-size: 0.75rem;
     line-height: 1.5;
-    border: 1px solid var(--border, #d0d0d0);
+    border: 1px solid var(--line);
     border-radius: 8px;
-    background: var(--bg-soft, #f6f6f6);
+    background: var(--panel-3);
   }
   .update-confirm {
     margin-top: 8px;
     padding: 10px 12px;
-    border: 1px solid var(--border, #d0d0d0);
+    border: 1px solid var(--line);
     border-radius: 8px;
-    background: var(--bg-soft, #f6f6f6);
+    background: var(--panel-3);
   }
   .update-confirm p {
     margin: 0 0 8px;
@@ -331,7 +334,7 @@
     margin-top: 8px;
     height: 6px;
     border-radius: 3px;
-    background: var(--bg-soft, #e4e4e4);
+    background: var(--panel-3);
     overflow: hidden;
   }
   .update-progress i {
