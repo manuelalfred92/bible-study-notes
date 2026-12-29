@@ -17,11 +17,18 @@
     align-items: stretch;
     justify-content: space-around;
     gap: 6px;
-    /* Kein env(safe-area-inset-bottom): unter Android paddet die Native-
-       Seite (MainActivity) die Systemleiste als WebView-Padding an; das
-       Viewport-Meta trägt kein viewport-fit=cover, env() wäre hier 0. */
+    /* Kein env(safe-area-inset-bottom): MainActivity blendet die
+       Systemleisten im Immersive-Modus komplett aus (Nutzer-Entscheid);
+       beim Wischen erscheinen sie als Transient-Leisten über der App,
+       es gibt also keinen dauerhaften Bottom-Inset zu paddern. */
     padding: 6px 4px;
     flex: none;
+  }
+  /* Nur Icons im Einzelpane (Nutzer-Feedback Dez 2026): die Beschriftung
+     bleibt als aria-label/title erhalten (Screenreader, Tooltip), wird
+     visuell aber ausgeblendet. Auf Tablets/Desktop bleibt sie erhalten. */
+  .bottom-nav :global(.nav-label) {
+    display: none;
   }
   :global(.nav-item) {
     min-width: 44px;

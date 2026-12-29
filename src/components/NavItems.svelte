@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ui, setActiveArea, type Area } from "../lib/state.svelte";
+  import { ui, setActiveArea, requestNavUp, type Area } from "../lib/state.svelte";
 
   /** Gemeinsame Navigationsziele für alle Layouts (Task 3.2). */
   export const items: { id: Area; label: string; icon: string }[] = [
@@ -8,6 +8,14 @@
     { id: "import", label: "Import", icon: "import" },
     { id: "einstellungen", label: "Einstellungen", icon: "settings" },
   ];
+
+  /** Nav-Knopf im bereits aktiven Bereich: eine Ebene nach oben statt
+   *  Bereichswechsel (Nutzer-Feedback Dez 2026); ein anderer Knopf wechselt
+   *  den Bereich, der Zustand (offener Editor/Entwurf) bleibt erhalten. */
+  function handleNav(id: Area): void {
+    if (ui.activeArea === id) requestNavUp();
+    else setActiveArea(id);
+  }
 </script>
 
 {#each items as item (item.id)}
@@ -18,7 +26,7 @@
     title={item.label}
     aria-current={ui.activeArea === item.id ? "page" : undefined}
     data-nav={item.id}
-    onclick={() => setActiveArea(item.id)}
+    onclick={() => handleNav(item.id)}
   >
     <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
       {#if item.icon === "note"}

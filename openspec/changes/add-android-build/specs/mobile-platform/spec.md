@@ -89,6 +89,41 @@ the app only when no layer remains to go back to.
 - **WHEN** no dialog, reading surface, or compact editor is open, the notes area is active, and the user presses back
 - **THEN** the app exits
 
+### Requirement: Nav button of the active area goes up one level
+Tapping the nav button of the already active area SHALL move one level up
+inside that area instead of re-switching to it: in the notes area it closes
+the reading surface and then the compact editor, asking the save guard when
+there are unsaved changes; in the Bible area it returns to the books
+overview from the chapter reader, the chapter grid, or the search results;
+in the settings area it closes the phone submenu back to the card list. At
+the topmost level the button has no effect.
+
+#### Scenario: Bible text returns to the overview
+- **WHEN** a chapter is open in the Bible area and the user taps the "Bibel" nav button
+- **THEN** the books overview is shown again and the app stays in the Bible area
+
+#### Scenario: Notes editor closes behind the save guard
+- **WHEN** the compact note editor with unsaved changes is open and the user taps the "Notizen" nav button
+- **THEN** the save guard opens and nothing is lost when the user cancels it
+
+### Requirement: Switching areas keeps every area's state
+Tapping a different area's nav button SHALL switch areas without resetting
+the state of either area: an open note editor stays open, and returning to
+the notes area shows the same note again.
+
+#### Scenario: Open note survives an area switch
+- **WHEN** a note is open in the notes area, the user taps another area's nav button, and then taps "Notizen"
+- **THEN** the same note is open again in the editor
+
+### Requirement: Bottom navigation shows icons only
+The bottom navigation of the compact layout SHALL show icons without text
+labels; every button SHALL keep its area name as accessible label and
+tooltip. The top tab strip and the sidebar keep their labels.
+
+#### Scenario: Bottom bar is icon-only
+- **WHEN** the compact layout is shown on the Pixel 4a
+- **THEN** the bottom navigation shows icons without text labels and each button still announces its area name
+
 ### Requirement: System bars stay out of the way on Android
 On Android the app SHALL hide the status bar and the navigation bar by
 default (immersive mode), re-showing them only transiently while the

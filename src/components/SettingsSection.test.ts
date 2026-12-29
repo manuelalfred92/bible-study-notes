@@ -22,6 +22,7 @@ import {
   notes,
   refreshNotes,
   refreshTags,
+  requestNavUp,
   selectNote,
   setActiveArea,
   setSearchQuery,
@@ -265,6 +266,24 @@ describe("Kompakt-Layout (Task 5.1)", () => {
     expect(screen.queryByTestId("group-bibelstellen")).toBeNull();
     await fireEvent.click(screen.getByTestId("settings-back"));
     expect(ui.activeArea).toBe("notizen");
+  });
+
+  it("Der Nav-Knopf „Einstellungen“ im Untermenü führt zurück zur Kartenliste", async () => {
+    setActiveArea("einstellungen");
+    setViewport(390);
+    render(SettingsSection);
+    await fireEvent.click(screen.getByTestId("phone-head-bibelstellen"));
+    expect(screen.getByTestId("group-bibelstellen")).toBeTruthy();
+    // Nav-Knopf im aktiven Bereich: eine Ebene höher → Kartenliste.
+    requestNavUp();
+    await vi.waitFor(() => {
+      expect(screen.getByTestId("phone-card-bibelstellen")).toBeTruthy();
+      expect(screen.queryByTestId("group-bibelstellen")).toBeNull();
+    });
+    // Kartenliste ist die oberste Ebene: der Knopf bleibt ohne Wirkung.
+    requestNavUp();
+    expect(screen.getByTestId("phone-card-bibelstellen")).toBeTruthy();
+    expect(screen.queryByTestId("group-bibelstellen")).toBeNull();
   });
 
   it("sucht im Kompaktmodus und springt in die Gruppe", async () => {

@@ -197,6 +197,33 @@ Implementation note: AAPT rejects `--` inside XML comments (build error
 in `values*/themes.xml` and `values*/colors.xml` must not quote the CSS
 variable name `--panel` verbatim; they say "the panel color" instead.
 
+### 9. Nav button: one level up in the active area (user feedback)
+
+History: every nav button called `setActiveArea` directly, so tapping the
+button of the already active area did nothing visible while a sub-level
+(open note editor, Bible chapter, settings submenu) was on screen — the
+user expected the same tap to go back up, like an "up" affordance, and
+explicitly asked for the Bible case: with a chapter open, tapping "Bibel"
+must return to the books overview.
+
+`requestNavUp()` in `state.svelte.ts` encodes the levels the store owns
+(notes: reading surface → compact editor behind the save guard → list).
+Bible and settings keep their sub-state inside the component
+(`view`/`searchResults` in `BibleArea`, `phoneGroup`/`phoneSearchOpen` in
+`SettingsSection`), so they register a handler through
+`registerNavUpHandler(area, fn)` — the same registry pattern as
+`registerBackHandler` in `androidBack.svelte.ts`. The handler returns
+`true` when it consumed the tap; the cleanup function unregisters.
+`NavItems.svelte` routes every layout's buttons: active area →
+`requestNavUp()`, other area → `setActiveArea()` (state survives, the
+open note comes back on return — that part already worked and is now
+covered by a test).
+
+The bottom bar shows icons only per user request (Dez 2026):
+`.bottom-nav :global(.nav-label) { display: none }`; `aria-label` and
+`title` keep the area names for screen readers and tooltips. Tab strip and
+sidebar keep their labels.
+
 ## Risks / Trade-offs
 
 - [Bundled `rusqlite` must cross-compile for aarch64] → The `cc`-based

@@ -13,7 +13,7 @@
    * `.book-grid`, `.section-row`, `.verse-actionbar`).
    */
   import { onMount } from "svelte";
-  import { setActiveArea } from "../lib/state.svelte";
+  import { setActiveArea, registerNavUpHandler } from "../lib/state.svelte";
   import { appStatus } from "../lib/status.svelte";
   import {
     BOOKS,
@@ -78,6 +78,21 @@
     window.addEventListener("pointerup", up);
     return () => window.removeEventListener("pointerup", up);
   });
+
+  // Nav-Knopf im aktiven Bereich (Nutzer-Feedback Dez 2026): der
+  // Bereichs-Zustand (Übersicht/Kapitel/Leser) lebt in dieser Komponente —
+  // der registrierte Handler führt den Druck auf die Übersicht zurück.
+  onMount(() =>
+    registerNavUpHandler("bibel", () => {
+      if (view === "overview") {
+        if (searchResults === null) return false;
+        searchResults = null;
+        return true;
+      }
+      gotoOverview();
+      return true;
+    }),
+  );
 
   // Fokus-Vers nach Render in die Mitte scrollen (jsdom: Methode fehlt →
   // optional chaining überspringt).

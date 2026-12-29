@@ -25,6 +25,7 @@
  */
 import type { Note, NoteSummary, SourceKind, Tag } from "./api";
 import { settings } from "./settings.svelte";
+import { reading, closeReader } from "./reading.svelte";
 import {
   bodyTextFromDocJSON,
   docJSONFromText,
@@ -557,6 +558,64 @@ export async function savePendingNav(): Promise<boolean> {
 /** Guard-Entscheidung „Verwerfen“: navigiert ohne zu speichern. */
 export function discardPendingNav(): void {
   finishPendingNav();
+}
+
+// --- Navigation „eine Ebene höher“ (Nav-Knopf im aktiven Bereich) ----------
+
+/**
+ * Komponenteneigener Handler für den Nav-Knopf im eigenen Bereich. Der
+ * Einstellungsbereich registriert sein Kompakt-Untermenü (Kartenliste ↔
+ * Gruppenseite) hier, weil dieser Zustand in der Komponente lebt; die
+ * übrigen Ebenen bedient `requestNavUp` direkt aus dem Store. Der Handler
+ * liefert `true`, wenn er den Druck verbraucht hat; die Rückgabe-Funktion
+ * meldet wieder ab (Muster wie `registerBackHandler` in androidBack).
+ */
+const navUpHandlers: Partial<Record<Area, () => boolean>> = {};
+
+export function registerNavUpHandler(
+  area: Area,
+  handler: () => boolean,
+): () => void {
+  navUpHandlers[area] = handler;
+  return () => {
+    if (navUpHandlers[area] === handler) delete navUpHandlers[area];
+  };
+}
+
+/**
+ * Der Nav-Knopf des bereits aktiven Bereichs wechselt nicht den Bereich,
+ * sondern führt eine Ebene nach oben (Nutzer-Feedback Dez 2026):
+ *
+ * - Notizen: Lesefläche (oberste Ebene), dann Kompakt-Editor →
+ *   Listenübersicht; ungespeicherte Änderungen öffnen den Guard, wie der
+ *   Zurück-Knopf des Editors. Steht die Übersicht an, ist der Knopf ohne
+ *   Wirkung.
+ * - Bibel: der registrierte Handler (Nutzer-Feedback Dez 2026) führt den
+ *   Druck von Kapitel-Leser/Kapitel-Raster/Suche zurück auf die Übersicht
+ *   mit dem Bücher-Raster; steht die Übersicht an, ist der Knopf ohne
+ *   Wirkung.
+ * - Einstellungen: der registrierte Handler schließt das Kompakt-
+ *   Untermenü (Gruppenseite/Suche → Kartenliste); steht die Kartenliste
+ *   an, ist der Knopf ohne Wirkung.
+ * - Import: keine Ebenen — ohne Wirkung.
+ *
+ * Der Bereichswechsel über einen anderen Knopf bleibt unberührt: der
+ * Zustand (offener Editor, Entwurf) überlebt den Wechsel, die aktuelle
+ * Notiz kommt beim Zurückwechseln wieder.
+ */
+export function requestNavUp(): void {
+  const area = ui.activeArea;
+  if (area === "notizen") {
+    if (reading.open) {
+      closeReader();
+      return;
+    }
+    if (ui.compactEditorOpen) {
+      requestCloseCompactEditor();
+    }
+    return;
+  }
+  navUpHandlers[area]?.();
 }
 
 // --- Löschen mit Bestätigung (Task 6.2) -------------------------------------

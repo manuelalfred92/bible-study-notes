@@ -33,6 +33,7 @@ import {
   SIDEBAR_WIDTH_MAX,
 } from "../lib/settings.svelte";
 import { closeReader, openReference, reading } from "../lib/reading.svelte";
+import { appStatus, resetAppStatus } from "../lib/status.svelte";
 import {
   initPanes,
   listWidthPx,
@@ -126,6 +127,9 @@ beforeEach(async () => {
   reading.body = null;
   reading.noteRefs = [];
   reading.noteRefIndex = -1;
+  // Bibel-Stand zurücksetzen (einzelne Tests setzen hasBible für den
+  // Bibel-Bereich; der Standard ist „ohne Import“).
+  resetAppStatus();
 });
 
 afterEach(() => {
@@ -387,6 +391,9 @@ describe("Touch- und Typografie-Regeln (Task 3.4)", () => {
     // Compact/medium: Touch-Ziele ≥ 44×44 px (Task 3.4).
     expectDeclarations(noteListSrc, ".search-box", ["height: 44px"]);
     expectDeclarations(bottomNavSrc, ".nav-item", ["min-width: 44px", "min-height: 44px"]);
+    // Untere Leiste zeigt nur Icons (Nutzer-Feedback Dez 2026); die
+    // Beschriftung bleibt als aria-label/title erhalten.
+    expectDeclarations(bottomNavSrc, ".nav-label", ["display: none"]);
     expectDeclarations(tabStripSrc, ".nav-item", ["min-width: 44px"]);
     expectMediaDeclarations(noteListSrc, ".icon-btn", ["width: 44px", "height: 44px"]);
     expectMediaDeclarations(noteEditorSrc, ".icon-btn", ["width: 44px", "height: 44px"]);
@@ -775,6 +782,88 @@ describe("Lesefläche nur in den Notizen (Tasks 7.2/7.3)", () => {
     expect(
       (await screen.findByTestId("reader-surface")).getAttribute("data-surface"),
     ).toBe("sidebar");
+  });
+});
+
+describe("Nav-Knopf im aktiven Bereich: eine Ebene höher (Nutzer-Feedback Dez 2026)", () => {
+  it("compact: „Notizen“ im offenen Editor führt zurück zur Listenübersicht", async () => {
+    setViewport(390);
+    const id = await seedNote("Testnotiz", "Inhalt");
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId(`note-card-${id}`));
+    expect(screen.getByTestId("note-editor")).toBeTruthy();
+    // Nav-Knopf des aktiven Bereichs: eine Ebene höher → Übersicht.
+    await fireEvent.click(screen.getByLabelText("Notizen"));
+    expect(screen.queryByTestId("note-editor")).toBeNull();
+    expect(screen.getByTestId("note-list")).toBeTruthy();
+    // Übersicht ist die oberste Ebene: der Knopf bleibt ohne Wirkung.
+    await fireEvent.click(screen.getByLabelText("Notizen"));
+    expect(screen.getByTestId("note-list")).toBeTruthy();
+  });
+
+  it("compact: der Knopf schließt nacheinander Lesefläche und Editor", async () => {
+    setViewport(390);
+    const id = await seedNote("Testnotiz", "Inhalt");
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId(`note-card-${id}`));
+    openReference({ book: 19, chapter: 37, from: 10, to: 10 }, { source: "note" });
+    await screen.findByTestId("reader-surface");
+    // Erster Druck: Lesefläche zu, Editor bleibt offen.
+    await fireEvent.click(screen.getByLabelText("Notizen"));
+    expect(screen.queryByTestId("reader-surface")).toBeNull();
+    expect(screen.getByTestId("note-editor")).toBeTruthy();
+    // Zweiter Druck: Editor zu, Übersicht bleibt stehen.
+    await fireEvent.click(screen.getByLabelText("Notizen"));
+    expect(screen.queryByTestId("note-editor")).toBeNull();
+    expect(screen.getByTestId("note-list")).toBeTruthy();
+  });
+
+  it("Bereichswechsel behält den offenen Editor: die aktuelle Notiz kommt zurück", async () => {
+    setViewport(390);
+    const id = await seedNote("Testnotiz", "Inhalt");
+    render(AppShell);
+    await fireEvent.click(screen.getByTestId(`note-card-${id}`));
+    // Anderer Bereichs-Knopf: wechselt den Bereich, ohne den Zustand zu
+    // löschen (Nutzer-Feedback Dez 2026).
+    await fireEvent.click(screen.getByLabelText("Bibel"));
+    expect(ui.activeArea).toBe("bibel");
+    expect(screen.queryByTestId("note-editor")).toBeNull();
+    await fireEvent.click(screen.getByLabelText("Notizen"));
+    expect(screen.getByTestId("note-editor").getAttribute("data-note-id")).toBe(id);
+    expect(screen.queryByTestId("note-list")).toBeNull();
+  });
+
+  it("compact: „Einstellungen“ im Untermenü führt zurück zur Kartenliste", async () => {
+    setViewport(390);
+    render(AppShell);
+    await fireEvent.click(screen.getByLabelText("Einstellungen"));
+    expect(screen.getByTestId("settings-section")).toBeTruthy();
+    await fireEvent.click(screen.getByTestId("phone-head-bibelstellen"));
+    expect(screen.getByTestId("group-bibelstellen")).toBeTruthy();
+    // Nav-Knopf im aktiven Bereich: eine Ebene höher → Kartenliste.
+    await fireEvent.click(screen.getByLabelText("Einstellungen"));
+    expect(screen.getByTestId("phone-card-bibelstellen")).toBeTruthy();
+    expect(screen.queryByTestId("group-bibelstellen")).toBeNull();
+  });
+
+  it("compact: „Bibel“ im geöffneten Kapitel führt zurück zur Übersicht", async () => {
+    setViewport(390);
+    // Ohne NWT-Import zeigt der Leser die Import-Aufforderung; die
+    // Navigationsebenen (Übersicht/Kapitel/Leser) funktionieren trotzdem.
+    appStatus.hasBible = true;
+    render(AppShell);
+    await fireEvent.click(screen.getByLabelText("Bibel"));
+    await fireEvent.click(await screen.findByTestId("book-1"));
+    expect(screen.getByTestId("bible-chapters")).toBeTruthy();
+    await fireEvent.click(screen.getByTestId("chapter-1"));
+    expect(screen.getByTestId("bible-reader")).toBeTruthy();
+    // Nav-Knopf im aktiven Bereich: eine Ebene höher → Übersicht.
+    await fireEvent.click(screen.getByLabelText("Bibel"));
+    expect(screen.getByTestId("bible-overview")).toBeTruthy();
+    expect(screen.queryByTestId("bible-reader")).toBeNull();
+    // Übersicht ist die oberste Ebene: der Knopf bleibt ohne Wirkung.
+    await fireEvent.click(screen.getByLabelText("Bibel"));
+    expect(screen.getByTestId("bible-overview")).toBeTruthy();
   });
 });
 

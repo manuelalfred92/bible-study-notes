@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { tick } from "svelte";
-  import { setActiveArea } from "../lib/state.svelte";
+  import { onMount, tick } from "svelte";
+  import { registerNavUpHandler, setActiveArea } from "../lib/state.svelte";
   import { currentLayout } from "../lib/layout.svelte";
   import {
     groupsBySection,
@@ -152,6 +152,19 @@
     }
     setActiveArea("notizen");
   }
+
+  // Nav-Knopf im aktiven Bereich (Nutzer-Feedback Dez 2026): der Kompakt-
+  // Untermenü-Zustand (Gruppenseite/Suche) lebt in dieser Komponente — der
+  // registrierte Handler führt den Druck auf die Kartenliste zurück.
+  onMount(() =>
+    registerNavUpHandler("einstellungen", () => {
+      if (phoneGroup === null && !phoneSearchOpen && !searching) return false;
+      phoneGroup = null;
+      phoneSearchOpen = false;
+      query = "";
+      return true;
+    }),
+  );
 
   /**
    * Sprung aus einem Suchtreffer: Gruppe öffnen, Suchfeld leeren, Zielzeile
