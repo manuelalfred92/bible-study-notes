@@ -14,6 +14,20 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Persönlicher Release-Signier-Keystore (add-android-build Task 4.1):
+// Pfad, Alias und Passwort kommen aus Umgebungsvariablen, niemals aus dem
+// Repo. Fehlen sie oder zeigt der Pfad ins Leere, fällt der Release-Build
+// auf den Debug-Schlüssel zurück — nur für lokale Test-Builds tauglich,
+// ein echtes Release braucht den persönlichen Schlüssel.
+val releaseKeystorePath = System.getenv("BIBLE_ANDROID_KEYSTORE")
+val releaseKeyAlias = System.getenv("BIBLE_ANDROID_KEY_ALIAS")
+val releaseKeyPassword = System.getenv("BIBLE_ANDROID_KEY_PASSWORD")
+val hasReleaseKeystore =
+    releaseKeystorePath != null &&
+        releaseKeyAlias != null &&
+        releaseKeyPassword != null &&
+        File(releaseKeystorePath).exists()
+
 android {
     compileSdk = 37
     namespace = "de.trstnjmn.biblestudynotes"
@@ -24,6 +38,16 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        create("release") {
+            if (hasReleaseKeystore) {
+                storeFile = File(releaseKeystorePath!!)
+                storePassword = releaseKeyPassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -39,6 +63,11 @@ android {
             }
         }
         getByName("release") {
+            // Echter Schlüssel, wenn die BIBLE_ANDROID_*-Umgebungs-
+            // variablen gesetzt sind (s. o.), sonst Debug-Fallback.
+            signingConfig =
+                if (hasReleaseKeystore) signingConfigs.getByName("release")
+                else signingConfigs.getByName("debug")
             optimization {
                enable = true
             }

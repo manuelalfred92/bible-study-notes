@@ -20,7 +20,7 @@
 
 ## 4. Signierung und Release-APK
 
-- [ ] 4.1 Persönlichen Signier-Keystore mit `keytool` unter `~/.config/bible-study-notes/android-release.keystore` anlegen (außerhalb des Repos) und die Gradle-Signatur-Konfiguration auf Umgebungsvariablen (`BIBLE_ANDROID_KEYSTORE`, `BIBLE_ANDROID_KEY_ALIAS`, `BIBLE_ANDROID_KEY_PASSWORD`) mit Debug-Fallback umstellen; verify: keine Geheimnisse im Repo (`git grep` über die Keystore-Pfade/Passwörter), `apksigner verify` meldet den persönlichen Schlüssel
+- [x] 4.1 Persönlichen Signier-Keystore mit `keytool` unter `~/.config/bible-study-notes/android-release.keystore` anlegen (außerhalb des Repos) und die Gradle-Signatur-Konfiguration auf Umgebungsvariablen (`BIBLE_ANDROID_KEYSTORE`, `BIBLE_ANDROID_KEY_ALIAS`, `BIBLE_ANDROID_KEY_PASSWORD`) mit Debug-Fallback umstellen; verify: keine Geheimnisse im Repo (`git grep` über die Keystore-Pfade/Passwörter), `apksigner verify` meldet den persönlichen Schlüssel — erledigt Dez 2026: Keystore (PKCS12, Alias `bible-study-notes`, RSA 4096, Gültigkeit 10.000 Tage) + Passwortdatei unter `~/.config/bible-study-notes/` (Rechte 600); Universal-Release-APK lokal gebaut, `apksigner verify --print-certs` meldet SHA-256 `d6d256b8…` = Keystore-Zertifikat; GitHub-Secrets (`BIBLE_ANDROID_*`) stehen noch aus (feingranulares PAT ohne Secret-Recht — siehe docs/RELEASE.md)
 - [ ] 4.2 Release-APK bauen und per `adb install -r` über eine bestehende Installation installieren; verify: Notizen und Einstellungen überleben die Neuinstallation
 
 ## 5. Abnahme auf dem Gerät

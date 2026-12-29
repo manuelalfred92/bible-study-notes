@@ -22,8 +22,12 @@ Die Pipeline selbst liegt unter `.github/workflows/release.yml`.
   die Einstellung, gebaut nur ein unsigniertes AppImage ohne `latest.json`
   und `.sig` (der Update-Check findet dann nichts). Mit beiden wird der
   Build signieren; `includeUpdaterJson` lädt zusätzlich `latest.json` hoch.
+- Danach läuft der Job `android` (erst nach dem `release`-Job, damit die
+  Release existiert): er baut das Universal-Release-APK mit den ABIs
+  **aarch64** und **armv7** und hängt es per `gh release upload` an
+  dieselbe Release an.
 - Veröffentlicht wird als GitHub-Release mit allen Artefakten: AppImage,
-  Signaturdatei und `latest.json`.
+  Signaturdatei, `latest.json` und das Android-APK.
 
 ## Update-Endpunkt der App
 
@@ -65,6 +69,74 @@ gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --body "$(cat ~/.config/bible-s
 Wichtig: Das Passwort ohne abschließendes Zeilenende setzen
 (`--body "$(cat …)"` entfernt das Zeilenende, das `echo` anhängt); das
 Tauri-CLI liest beim Signieren eine Zeile ohne Zeilenende.
+
+## Android-Release
+
+Der Android-Zweig der Pipeline (Job `android` in `release.yml`) baut ein
+Universal-Release-APK mit den ABIs `aarch64` und `armv7` — das deckt
+reale Geräte ab, x86/Emulatoren bleiben raus — und hängt es an die
+GitHub-Release, die der `release`-Job zuvor erzeugt hat. Der Build
+erzeugt zusätzlich ein AAB; hochgeladen wird nur das APK (AAB dient der
+Play-Store-Distribution, zum Sideloading unbrauchbar).
+
+### Signierung
+
+Der Release-APK wird mit einem persönlichen Signier-Keystore signiert
+(einmalig erzeugt, lebt außerhalb des Repos — analog zum Desktop-Schlüssel):
+
+```bash
+# Einmalige Erzeugung (schon erfolgt); Passwort per openssl rand -base64 24
+# in android-release-password.txt (Rechte 600) ablegen.
+/usr/lib/jvm/java-17-temurin-jdk/bin/keytool -genkeypair -v \
+  -keystore ~/.config/bible-study-notes/android-release.keystore \
+  -alias bible-study-notes -keyalg RSA -keysize 4096 -validity 10000 \
+  -dname "CN=Bible Study Notes, OU=Personal, O=Personal, C=DE"
+```
+
+Die Gradle-Signatur-Konfiguration (`src-tauri/gen/android/app/build.gradle.kts`)
+liest drei Umgebungsvariablen und fällt auf den Debug-Schlüssel zurück,
+wenn sie fehlen oder der Pfad nicht existiert — der Debug-Fallback ist nur
+für lokale Test-Builds da, ein echtes Release braucht den persönlichen
+Schlüssel (der Android-Job bricht deshalb ohne Secrets ab):
+
+- `BIBLE_ANDROID_KEYSTORE` — Pfad zur Keystore-Datei
+- `BIBLE_ANDROID_KEY_ALIAS` — Key-Alias
+- `BIBLE_ANDROID_KEY_PASSWORD` — Passwort für Store **und** Key (gleiches
+  Passwort beim Erzeugen gesetzt)
+
+GitHub-Secrets hinterlegen (einmalig):
+
+```bash
+base64 -w0 ~/.config/bible-study-notes/android-release.keystore | \
+  gh secret set BIBLE_ANDROID_KEYSTORE_BASE64
+gh secret set BIBLE_ANDROID_KEY_ALIAS --body "bible-study-notes"
+gh secret set BIBLE_ANDROID_KEY_PASSWORD \
+  --body "$(cat ~/.config/bible-study-notes/android-release-password.txt)"
+```
+
+Der Workflow dekodiert `BIBLE_ANDROID_KEYSTORE_BASE64` zur Build-Zeit in
+eine Temp-Datei unter `$RUNNER_TEMP` und setzt `BIBLE_ANDROID_KEYSTORE`
+auf diesen Pfad.
+
+### Wichtig: Signaturwechsel auf Geräten
+
+Ein Release-APK lässt sich **nicht** über eine bestehende Debug-
+Installation installieren (unterschiedliche Signatur): `adb install -r`
+schlägt fehl. Wer vorher Debug-Builds auf dem Gerät hatte, muss die App
+zuerst deinstallieren — dabei gehen Notizen und Einstellungen auf dem
+Gerät verloren. Vorher über den Export (z. B. PDF oder Markdown) sichern!
+
+### Lokaler Android-Build
+
+```bash
+JAVA_HOME=/usr/lib/jvm/java-17-temurin-jdk \
+npx tauri android build --target aarch64 armv7
+```
+
+`npm run tauri …` frisst Kommando-Zeilen-Flags (npm-Config); stattdessen
+`npx tauri` direkt aufrufen. Ohne gesetzte `BIBLE_ANDROID_*`-Variablen
+entsteht ein Debug-signierter Build; das Release-APK liegt unter
+`src-tauri/gen/android/app/build/outputs/apk/universal/release/`.
 
 ## Version angleichen und Release taggen
 

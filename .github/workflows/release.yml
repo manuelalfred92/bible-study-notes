@@ -1,19 +1,31 @@
-# Release-Pipeline (Task 12.5, OpenSpec build-linux-notes-app).
+# Release-Pipeline (Task 12.5, OpenSpec build-linux-notes-app;
+# Android-Job ergänzt für den Release nach add-android-build).
 #
-# Auslöser ist ein Tag der Form v*.*.*. Der Job prüft in dieser Reihenfolge
-# Tests, Inhalts-Reinheit, Versions-Synchronität und die Tag-Passung zur
-# App-Version — schlägt eine Prüfung fehl, wird nicht gebaut und nichts
-# veröffentlicht. Danach baut tauri-action das Linux-x64-AppImage und
-# veröffentlicht die GitHub-Release mit neutralen, nicht-zugehörigkeitshin-
-# weisenden Texten. Die signierten Update-Artefakte (AppImage-Signatur und
-# latest.json) erzeugt der Build nur, wenn `bundle.createUpdaterArtifacts`
-# in tauri.conf.json gesetzt ist UND die privaten Signier-Schlüssel als
-# Umgebungsvariablen hinterlegt sind (includeUpdaterJson lädt latest.json
-# zusätzlich hoch).
+# Auslöser ist ein Tag der Form v*.*.*. Der Job `release` prüft in dieser
+# Reihenfolge Tests, Inhalts-Reinheit, Versions-Synchronität und die
+# Tag-Passung zur App-Version — schlägt eine Prüfung fehl, wird nicht
+# gebaut und nichts veröffentlicht. Danach baut tauri-action das
+# Linux-x64-AppImage und veröffentlicht die GitHub-Release mit neutralen,
+# nicht-zugehörigkeitshinweisenden Texten. Die signierten Update-Artefakte
+# (AppImage-Signatur und latest.json) erzeugt der Build nur, wenn
+# `bundle.createUpdaterArtifacts` in tauri.conf.json gesetzt ist UND die
+# privaten Signier-Schlüssel als Umgebungsvariablen hinterlegt sind
+# (includeUpdaterJson lädt latest.json zusätzlich hoch).
+#
+# Der Job `android` hängt erst nach dem `release`-Job an: er baut das
+# Universal-Release-APK mit den ABIs aarch64 und armv7 (abdeckung realer
+# Geräte; x86/Emulatoren bleiben raus) und hängt es per `gh release
+# upload` an. Ein AAB entsteht dabei auch, wird aber nicht hochgeladen
+# (nur für Play-Store-Distribution relevant).
+# Signiert wird über den persönlichen Keystore aus den BIBLE_ANDROID_*
+# -Secrets; ohne sie bricht der Job ab (kein Debug-signiertes „Release“).
 #
 # Secrets (nur hier abgelegt, niemals im Repo — siehe docs/RELEASE.md):
-#   TAURI_SIGNING_PRIVATE_KEY        Inhalt der privaten Signierdatei
+#   TAURI_SIGNING_PRIVATE_KEY           Inhalt der privaten Signierdatei
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  Passwort der Signierdatei
+#   BIBLE_ANDROID_KEYSTORE_BASE64       Android-Keystore als Base64-Text
+#   BIBLE_ANDROID_KEY_ALIAS             Key-Alias des Keystores
+#   BIBLE_ANDROID_KEY_PASSWORD          Passwort für Store und Key
 name: Release
 
 on:
@@ -102,7 +114,8 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "Bible Study Notes ${{ github.ref_name }}"
           releaseBody: |
-            Persönliche Bibel-Notizen-App für Linux (AppImage, x64).
+            Persönliche Bibel-Notizen-App für Linux (AppImage, x64) und
+            Android (APK für aarch64 und armv7).
 
             Kein offizielles Release eines Verlags und keine Verbindung zu
             einem Verlag oder einer Organisation — ein unabhängiges,
@@ -111,8 +124,85 @@ jobs:
             Publications-Inhalte.
 
             Enthalten: AppImage sowie signierte Update-Artefakte
-            (latest.json mit Signatur) für den automatischen Update-Check.
+            (latest.json mit Signatur) für den automatischen Update-Check
+            (Desktop) und die Release-APKs für Android.
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
           args: --bundles appimage
+
+  android:
+    name: Android-APKs bauen und anhängen
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@v5
+
+      - name: Android-Signier-Secrets prüfen
+        env:
+          KEYSTORE_B64: ${{ secrets.BIBLE_ANDROID_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.BIBLE_ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.BIBLE_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Android-Signier-Secrets fehlen (BIBLE_ANDROID_KEYSTORE_BASE64 / BIBLE_ANDROID_KEY_ALIAS / BIBLE_ANDROID_KEY_PASSWORD)." >&2
+            echo "Bitte in den Repository-Secrets hinterlegen — Anleitung: docs/RELEASE.md." >&2
+            exit 1
+          fi
+          echo "Alle drei Android-Signier-Secrets sind gesetzt."
+
+      - name: Node einrichten
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Java einrichten
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Rust einrichten
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+
+      - name: Android-Plattform prüfen (compileSdk 37)
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -d "$ANDROID_HOME/platforms/android-37" ]; then
+            echo "Plattform android-37 fehlt — werde installiert."
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+            "$SDKMANAGER" "platforms;android-37"
+          fi
+
+      - name: Abhängigkeiten installieren
+        run: npm ci
+
+      - name: Release-Keystore aus Secret schreiben
+        env:
+          KEYSTORE_B64: ${{ secrets.BIBLE_ANDROID_KEYSTORE_BASE64 }}
+        run: echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/bible-android-release.jks"
+
+      - name: Release-APKs bauen (aarch64, armv7)
+        env:
+          BIBLE_ANDROID_KEYSTORE: ${{ runner.temp }}/bible-android-release.jks
+          BIBLE_ANDROID_KEY_ALIAS: ${{ secrets.BIBLE_ANDROID_KEY_ALIAS }}
+          BIBLE_ANDROID_KEY_PASSWORD: ${{ secrets.BIBLE_ANDROID_KEY_PASSWORD }}
+        run: npx tauri android build --target aarch64 armv7
+
+      - name: APK-Signatur prüfen
+        run: |
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$BUILD_TOOLS/apksigner" verify --print-certs \
+            src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+
+      - name: APK an die GitHub-Release anhängen
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" \
+            src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk \
+            --clobber
