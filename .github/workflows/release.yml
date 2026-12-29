@@ -172,10 +172,12 @@ jobs:
       - name: Android-Plattform prüfen (compileSdk 37)
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -d "$ANDROID_HOME/platforms/android-37" ]; then
+          if ! ls -d "$ANDROID_HOME/platforms/android-37"* >/dev/null 2>&1; then
             echo "Plattform android-37 fehlt — werde installiert."
             yes | "$SDKMANAGER" --licenses > /dev/null || true
-            "$SDKMANAGER" "platforms;android-37"
+            # Im Repository ist das Paket mit Minor-Version geführt
+            # (platforms;android-37.0); der Name ohne Minor existiert nicht.
+            "$SDKMANAGER" "platforms;android-37.0" || "$SDKMANAGER" "platforms;android-37"
           fi
 
       - name: Abhängigkeiten installieren
@@ -186,7 +188,7 @@ jobs:
           KEYSTORE_B64: ${{ secrets.BIBLE_ANDROID_KEYSTORE_BASE64 }}
         run: echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/bible-android-release.jks"
 
-      - name: Release-APKs bauen (aarch64, armv7)
+      - name: Release-APK bauen (universal: aarch64, armv7)
         env:
           BIBLE_ANDROID_KEYSTORE: ${{ runner.temp }}/bible-android-release.jks
           BIBLE_ANDROID_KEY_ALIAS: ${{ secrets.BIBLE_ANDROID_KEY_ALIAS }}
