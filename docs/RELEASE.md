@@ -140,6 +140,17 @@ npx tauri android build --target aarch64 armv7
 entsteht ein Debug-signierter Build; das Release-APK liegt unter
 `src-tauri/gen/android/app/build/outputs/apk/universal/release/`.
 
+Für schnelle Kotlin-Compile-Prüfungen ohne Vollbuild: die Gradle-Tasks
+sind flavor-spezifisch — `:app:compileDebugKotlin` ist ambig (Kandidaten
+`compileArmDebugKotlin`, `compileUniversalDebugKotlin` u. a.). Und ohne
+`ANDROID_HOME` (oder `local.properties`) bricht Gradle mit „SDK location
+not found" ab:
+
+```bash
+JAVA_HOME=/usr/lib/jvm/java-17-temurin-jdk ANDROID_HOME=~/Android/Sdk \
+  sh -c 'cd src-tauri/gen/android && ./gradlew :app:compileUniversalDebugKotlin'
+```
+
 ### Launcher-Icon
 
 Die Android-Launcher-Icons liegen unter `src-tauri/icons/android/` — mit
