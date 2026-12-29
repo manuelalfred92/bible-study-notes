@@ -24,8 +24,10 @@ Die Pipeline selbst liegt unter `.github/workflows/release.yml`.
   Build signieren; `includeUpdaterJson` lädt zusätzlich `latest.json` hoch.
 - Danach läuft der Job `android` (erst nach dem `release`-Job, damit die
   Release existiert): er baut das Universal-Release-APK mit den ABIs
-  **aarch64** und **armv7** und hängt es per `gh release upload` an
-  dieselbe Release an.
+  **aarch64** und **armv7** und hängt es per `gh release upload` unter
+  dem Namen `Bible.Study.Notes_<Version>_universal.apk` an dieselbe
+  Release an — analog zum AppImage-Namen des Bundlers, nicht der
+  generische Gradle-Name `app-universal-release.apk`.
 - Veröffentlicht wird als GitHub-Release mit allen Artefakten: AppImage,
   Signaturdatei, `latest.json` und das Android-APK.
 
@@ -138,6 +140,17 @@ npx tauri android build --target aarch64 armv7
 entsteht ein Debug-signierter Build; das Release-APK liegt unter
 `src-tauri/gen/android/app/build/outputs/apk/universal/release/`.
 
+### Launcher-Icon
+
+Die Android-Launcher-Icons liegen unter `src-tauri/icons/android/` — mit
+`tauri icon` aus `src-tauri/icons/icon.png` erzeugt, also dasselbe Motiv
+wie das Linux-AppImage (adaptives Icon über
+`mipmap-anydpi-v26/ic_launcher.xml`, Hintergrundfarbe passgenau zum
+Tile-Grün `#2E7D32`). **Achtung:** `tauri android build` synchronisiert
+diese Ordner **nicht** automatisch nach `gen/android` — nach jeder
+Icon-Änderung die fünf `mipmap-*`-Ordner, `mipmap-anydpi-v26/` und
+`values/ic_launcher_background.xml` manuell dorthin spiegeln.
+
 ## Version angleichen und Release taggen
 
 1. Version in **allen drei** Dateien gleichzeitig angleichen:
@@ -168,8 +181,8 @@ entsteht ein Debug-signierter Build; das Release-APK liegt unter
 2. Ausführbar machen und starten:
 
    ```bash
-   chmod +x Bible-Study-Notes-*.AppImage
-   ./Bible-Study-Notes-*.AppImage
+   chmod +x Bible.Study.Notes_*.AppImage
+   ./Bible.Study.Notes_*.AppImage
    ```
 
 3. Die Bibel-Datenbank entsteht **auf dem Gerät** erst durch den Import

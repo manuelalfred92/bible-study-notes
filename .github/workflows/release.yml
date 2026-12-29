@@ -201,10 +201,17 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --print-certs \
             src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
 
-      - name: APK an die GitHub-Release anhängen
+      - name: "APK benennen und an die GitHub-Release anhängen"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "$GITHUB_REF_NAME" \
-            src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk \
-            --clobber
+          # Name analog zum AppImage des Bundlers (Bible.Study.Notes_<Version>_…):
+          # productName aus der Tauri-Konfiguration ableiten, Leerzeichen
+          # werden zu Punkten, dazu Version (ohne v) und Ziel —
+          # "universal" deckt aarch64 und armv7 ab.
+          APK="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk"
+          PRODUCT="$(node -p "require('./src-tauri/tauri.conf.json').productName")"
+          BASE="${PRODUCT// /.}"
+          ASSET="${BASE}_${GITHUB_REF_NAME#v}_universal.apk"
+          cp "$APK" "$ASSET"
+          gh release upload "$GITHUB_REF_NAME" "$ASSET" --clobber
