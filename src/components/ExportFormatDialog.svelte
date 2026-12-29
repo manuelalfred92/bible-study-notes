@@ -2,7 +2,7 @@
   /**
    * Formatwahl für den Einzel-Notiz-Export (#18, OpenSpec
    * address-feedback-round-2): Klartext, Markdown, Word (.doc),
-   * Rich Text (.rtf) oder PDF. Nach der Wahl öffnet der Aufrufer den
+   * Rich Text (RTF) oder PDF. Nach der Wahl öffnet der Aufrufer den
    * Speicher-Dialog (Desktop-Pfad oder Android-`content://`-URI).
    * Optik nach docs/mockups (Modal-Klassen, Touch-Ziele mobil).
    */
@@ -34,7 +34,7 @@
     },
     {
       id: "rtf",
-      label: "Rich Text (.rtf)",
+      label: "Rich Text (RTF)",
       hint: "Formatierung, z. B. für Apple-Programme",
     },
     {
