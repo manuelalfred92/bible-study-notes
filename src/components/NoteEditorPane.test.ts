@@ -30,7 +30,7 @@ import {
   setIsNewNote,
   ui,
 } from "../lib/state.svelte";
-import { initSettings, resetSettings, setBool } from "../lib/settings.svelte";
+import { initSettings, resetSettings, setBool, setSetting } from "../lib/settings.svelte";
 import { appStatus, resetAppStatus } from "../lib/status.svelte";
 import { closeReader, reading } from "../lib/reading.svelte";
 import { isRichDocJSON } from "../lib/richtext";
@@ -147,6 +147,8 @@ describe("Explizites Speichern (Autosave aus)", () => {
   it("Erstentwurf: Titel + Bibelstelle speichern und Entwurf migrieren", async () => {
     setIsNewNote(true);
     appStatusSetHasBible(true);
+    // Zitat-Pfad explizit: Default ist seit Dez 2026 „Nur Bibelstelle".
+    setSetting("insertDefault", "reference_quote");
     render(NoteEditorPane);
     const title = screen.getByTestId("editor-title") as HTMLInputElement;
     title.value = "Meine Notiz";
@@ -298,6 +300,8 @@ describe("Werkzeugleiste (Task 6.1)", () => {
     setIsNewNote(true);
     appStatusSetHasBible(true);
     setBool("autosave", false);
+    // Zitat-Pfad explizit: Default ist seit Dez 2026 „Nur Bibelstelle".
+    setSetting("insertDefault", "reference_quote");
     render(NoteEditorPane);
     await fireEvent.click(screen.getByTestId("insert-bible-quote"));
     // Toolbar-Modus ohne Trigger: volle Buchliste (Test-ID 1 = 1. Mose).

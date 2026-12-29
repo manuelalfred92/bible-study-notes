@@ -77,6 +77,10 @@ describe("sanitize (Task 5.6)", () => {
 });
 
 describe("initSettings (Task 5.6)", () => {
+  it("Default beim Einfügen ist „Nur Bibelstelle“ (Nutzer-Wunsch Dez 2026)", () => {
+    expect(SETTINGS_DEFAULTS.insertDefault).toBe("reference");
+  });
+
   it("fällt bei beschädigten Werten sicher auf die Defaults zurück", async () => {
     const { adapter } = memoryAdapter({
       readerSidebarWidth: 999,

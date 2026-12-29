@@ -51,7 +51,9 @@ export const SETTINGS_DEFAULTS: SettingsState = {
   readerSidebarWidth: 312,
   highlightReferences: true,
   directOnUniqueMatch: true,
-  insertDefault: "reference_quote",
+  // Nutzer-Wunsch Dez 2026: frische Installationen starten mit „Nur
+  // Bibelstelle"; Zitate nur per Picker-Checkbox erzwungen.
+  insertDefault: "reference",
   quoteStyle: "block",
   referenceFormat: "kurz",
   typoSuggestions: true,

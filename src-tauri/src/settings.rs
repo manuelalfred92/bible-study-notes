@@ -161,7 +161,7 @@ fn registry() -> BTreeMap<&'static str, SettingSpec> {
     m.insert(
         "insertDefault",
         SettingSpec {
-            default: "\"reference_quote\"",
+            default: "\"reference\"",
             validate: one_of(
                 &["reference", "reference_quote", "ask"],
                 "Standard beim Einfügen",
@@ -428,7 +428,7 @@ mod tests {
         assert_eq!(obj["readerSidebarWidth"], 312);
         assert_eq!(obj["highlightReferences"], true);
         assert_eq!(obj["directOnUniqueMatch"], true);
-        assert_eq!(obj["insertDefault"], "reference_quote");
+        assert_eq!(obj["insertDefault"], "reference");
         assert_eq!(obj["quoteStyle"], "block");
         assert_eq!(obj["referenceFormat"], "kurz");
         assert_eq!(obj["typoSuggestions"], true);

@@ -141,6 +141,9 @@ describe("Vers-Raster und Zusammenfassung", () => {
   });
 
   it("Kapitel-only: Zusammenfassung „ganzes Kapitel“, Einfügen geht ohne NWT", async () => {
+    // Override-Weitergabe unter „Stelle + Zitat" prüfen; Default ist seit
+    // Dez 2026 „Nur Bibelstelle", hier explizit gesetzt.
+    setSetting("insertDefault", "reference_quote");
     const onInsert = vi.fn();
     renderPicker({ query: "ps", verseCountLoader: async () => null, onInsert });
     // Direkt im Kapitel-Raster (ohne Vers-Raster/NWT) ist „Kapitel einfügen"
@@ -151,7 +154,7 @@ describe("Vers-Raster und Zusammenfassung", () => {
     expect(onInsert).toHaveBeenCalledWith({
       book: 19,
       body: { chapter: 1, chapterEnd: 1, verseSegments: null },
-      quoteOverride: true, // Standard „Stelle + Zitat“, Checkbox unberührt.
+      quoteOverride: true, // „Stelle + Zitat", Checkbox unberührt.
     });
   });
 
@@ -165,6 +168,9 @@ describe("Vers-Raster und Zusammenfassung", () => {
   });
 
   it("Bestätigung liefert Buch, Vers-Segment und Override", async () => {
+    // Override-Weitergabe unter „Stelle + Zitat" prüfen; Default ist seit
+    // Dez 2026 „Nur Bibelstelle", hier explizit gesetzt.
+    setSetting("insertDefault", "reference_quote");
     const onInsert = vi.fn();
     renderPicker({ query: "ps", verseCountLoader: async () => 31, onInsert });
     await fireEvent.click(await screen.findByTestId("picker-chapter-37"));

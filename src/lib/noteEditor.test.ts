@@ -26,7 +26,7 @@ import {
   startNewNote,
   ui,
 } from "./state.svelte";
-import { initSettings, resetSettings } from "./settings.svelte";
+import { initSettings, resetSettings, setSetting } from "./settings.svelte";
 import { resetAppStatus } from "./status.svelte";
 import { bodyTextFromDocJSON } from "./richtext";
 import type { InsertionOptions, InsertionResult, ReferenceTarget } from "./insertion";
@@ -87,6 +87,9 @@ describe("Pfad 1: gemounteter Editor", () => {
 
 describe("Pfad 2: vorhandener Entwurf", () => {
   it("schreibt die Referenz in den Entwurf zurück (ohne neue Notiz)", async () => {
+    // Test deckt den Zitat-Pfad (fehlende NWT → Import-Prompt) ab; der
+    // Default ist seit Dez 2026 „Nur Bibelstelle", hier explizit gesetzt.
+    setSetting("insertDefault", "reference_quote");
     startNewNote(); // Erstentwurf „neu" ist der aktuelle Entwurfsschlüssel.
     const result = await insertBibleReference(TARGET);
     expect(result.ok).toBe(true);
