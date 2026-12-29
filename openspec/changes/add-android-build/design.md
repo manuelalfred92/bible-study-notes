@@ -155,29 +155,42 @@ skips a layer. Unit tests cover the order and the guard loop.
 is a single-page UI without meaningful history entries, and the Tauri
 template already disables it.
 
-### 8. System bars: native insets as WebView padding (user feedback)
+### 8. System bars: immersive mode (user decision)
 
-`enableEdgeToEdge()` (already in the generated `MainActivity`) extends
-the window under status and navigation bars, but nothing reclaimed that
-space: the WebView filled the whole window and content drew under the
-bars — the editor's "back to list" button hid behind the status bar
-(Pixel 4a screenshot). CSS `env(safe-area-inset-*)` is not an option
-here: the viewport meta has no `viewport-fit=cover`, so the WebView
-viewport never extends into the safe area and `env()` reports 0.
+History: `enableEdgeToEdge()` (already in the generated `MainActivity`)
+extends the window under status and navigation bars, but nothing
+reclaimed that space: the WebView filled the whole window and content
+drew under the bars — the editor's "back to list" button hid behind the
+status bar (Pixel 4a screenshot). CSS `env(safe-area-inset-*)` is not
+an option here: the viewport meta has no `viewport-fit=cover`, so the
+WebView viewport never extends into the safe area and `env()` reports 0.
 
-`MainActivity.onWebViewCreate` now applies `systemBars()` +
-`displayCutout()` insets as WebView padding and makes the WebView
-background transparent; the freed strip shows the theme window
-background, pinned to the app's `--panel` colors in `themes.xml`
-(light/dark via `values`/`values-night`). Left/right insets also cover
-cutouts and gesture navigation in landscape (tablet). `BottomNav`'s
-`env(safe-area-inset-bottom)` was removed to avoid double padding.
+First fix attempt applied the `systemBars()` + `displayCutout()` insets
+as WebView padding. Rejected on device: **WebView ignores `setPadding`
+for its web content**, so no strip was ever inset (second Pixel 4a
+screenshot). The user then chose, of the two remaining options, the
+media-app style: hide the bars entirely instead of keeping them visible
+and shifting the content between them.
 
-Trade-off: the window background follows the *system* day/night mode.
-If the app theme is set manually against the system (e.g. dark app on
-a light system), the thin strip under the bars keeps the system color.
-Accepted: the default theme mode is `system`, and the strip is only a
-few dp tall.
+Current behavior (`MainActivity.applyImmersive()`):
+`WindowInsetsController.hide(systemBars())` with
+`BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE` — bars hidden by default,
+reappearing only transiently on an edge swipe. Icon appearance follows
+the system night mode (dark icons on light mode) so the transient bars
+stay readable; it is re-applied in `onWindowFocusChanged` after
+permission dialogs. Content occupies the full screen in every
+orientation; no insets or cutout strips are needed anywhere.
+
+The theme `windowBackground` (pinned to the app's panel colors in
+`themes.xml`, light/dark via `values`/`values-night`) is kept as the
+launch background only; the transparent WebView background avoids a
+white flash while loading. `BottomNav`'s `env(safe-area-inset-bottom)`
+was removed: `env()` reports 0 without `viewport-fit=cover`, and
+immersive mode reserves no strip at all.
+
+Trade-off: clock, battery and the 3-button navigation keys are hidden
+while reading; transient bars float over the content when they appear.
+Accepted per user decision (Dez 2026).
 
 Implementation note: AAPT rejects `--` inside XML comments (build error
 `Zeichenfolge "--" ist in Kommentaren nicht zulässig`), so the comments

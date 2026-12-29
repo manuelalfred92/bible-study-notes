@@ -7,10 +7,10 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
-    <!-- Fensterhintergrund hinter den transparenten Systemleisten
+    <!-- Fensterhintergrund hinter den Systemleisten
          (add-android-build, Nutzer-Feedback): angleichen an die
          Panel-Farbe aus src/app.css (Helles Theme). Die WebView ist
-         transparent; der Padding-Streifen unter Status- und
-         Navigationsleiste zeigt diese Farbe. -->
+         transparent; sichtbar ist der Hintergrund in der Ladephase,
+         da die Immersion die Leisten ausblendet. -->
     <color name="window_background">#fffefa</color>
 </resources>

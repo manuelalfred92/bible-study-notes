@@ -1,7 +1,7 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
     <!-- Base application theme. -->
     <style name="Theme.bible_study_notes" parent="Theme.Material3.DayNight.NoActionBar">
-        <!-- Fensterhintergrund hinter den transparenten Systemleisten
+        <!-- Fensterhintergrund hinter den Systemleisten
              (add-android-build): Dunkelvariante, an die dunkle
              Panel-Farbe (.dark) aus src/app.css angeglichen. -->
         <item name="android:windowBackground">@color/window_background</item>
