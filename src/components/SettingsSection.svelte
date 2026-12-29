@@ -127,9 +127,13 @@
     return "";
   }
 
-  /** Die ersten drei Katalogzeilen einer Gruppe als Karten-Vorschau. */
+  /** Die ersten drei Katalogzeilen einer Gruppe als Karten-Vorschau.
+   *  Desktop-only Zeilen (Markdown-Export) fallen unter Android weg —
+   *  dieselbe Regel wie in searchSettings (add-android-build Task 2.3). */
   function previewEntries(group: GroupId): CatalogEntry[] {
-    return SETTINGS_CATALOG.filter((e) => e.group === group).slice(0, 3);
+    return SETTINGS_CATALOG.filter(
+      (e) => e.group === group && (platform() === "desktop" || !e.desktopOnly),
+    ).slice(0, 3);
   }
 
   function openGroup(id: GroupId): void {

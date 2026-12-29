@@ -19,6 +19,7 @@ mod references;
 mod settings;
 mod status;
 mod tags;
+mod uri_bridge;
 
 use tauri::Manager;
 use thiserror::Error;
@@ -70,12 +71,25 @@ pub fn run() {
             .plugin(tauri_plugin_process::init());
     }
 
+    // URI-Brücke für `content://`-Dateien aus dem Android-Systempicker —
+    // nur Mobil: Der Desktop-Picker liefert Dateipfade, die Brücke wird
+    // dort nicht registriert (die Passthrough-Funktionen in `uri_bridge`
+    // kompilieren überall mit und werden von den Import-/Backup-Befehlen
+    // genutzt).
+    #[cfg(mobile)]
+    {
+        builder = builder.plugin(uri_bridge::init());
+    }
+
     builder
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let db = Db::open(&dir.join("bible-study-notes.db"))?;
             app.manage(db);
+            // Alte Import-Kopien aus dem Cache entfernen (add-android-build
+            // Task 3): der App-Start ist der sicherste Aufräumzeitpunkt.
+            uri_bridge::clean_import_cache(app);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

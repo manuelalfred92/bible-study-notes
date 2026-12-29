@@ -279,12 +279,31 @@ fn backup_export_core(conn: &rusqlite::Connection, path: &Path) -> Result<usize,
     Ok(backup_notes.len())
 }
 
+/// Async, damit die blockierende URI-Brücke (Android-`content://`-Ziel)
+/// nicht auf dem UI-Thread läuft — derselbe Grund wie beim Dialog-Plugin.
 #[tauri::command]
-pub fn backup_export(db: tauri::State<Db>, path: String) -> Result<BackupExportResult, AppError> {
+pub async fn backup_export(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, Db>,
+    path: String,
+) -> Result<BackupExportResult, AppError> {
     if path.trim().is_empty() {
         return Err(invalid("Kein Zieldateipfad übergeben.".into()));
     }
     let conn = db.0.lock().map_err(|_| AppError::Locked)?;
+    // Android: der Speichern-Dialog liefert eine `content://`-URI. Erst in
+    // den app-eigenen Cache schreiben, dann über die URI-Brücke auf das Ziel
+    // übertragen; die Temp-Datei wird in jedem Fall entfernt. Desktop
+    // schreibt direkt an den gewählten Pfad.
+    if crate::uri_bridge::is_content_uri(&path) {
+        let tmp = crate::uri_bridge::cache_temp_path(&app, "bnotes")?;
+        let result = backup_export_core(&conn, &tmp).and_then(|note_count| {
+            crate::uri_bridge::write_from_cache(&app, &tmp, &path).map(|()| note_count)
+        });
+        let _ = std::fs::remove_file(&tmp);
+        let note_count = result?;
+        return Ok(BackupExportResult { note_count, path });
+    }
     let note_count = backup_export_core(&conn, Path::new(&path))?;
     Ok(BackupExportResult { note_count, path })
 }
@@ -623,14 +642,17 @@ pub(crate) fn backup_preview_core(
 }
 
 #[tauri::command]
-pub fn backup_import_preview(
-    db: tauri::State<Db>,
+pub async fn backup_import_preview(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, Db>,
     path: String,
 ) -> Result<BackupImportPreview, AppError> {
     if path.trim().is_empty() {
         return Err(invalid("Kein Dateipfad übergeben.".into()));
     }
-    let bytes = std::fs::read(&path)
+    // Android: `content://`-URIs über die URI-Brücke in den Cache kopieren.
+    let resolved = crate::uri_bridge::resolve_input_path(&app, &path)?;
+    let bytes = std::fs::read(&resolved)
         .map_err(|e| invalid(format!("Datei konnte nicht gelesen werden: {e}")))?;
     let conn = db.0.lock().map_err(|_| AppError::Locked)?;
     backup_preview_core(&conn, &bytes)
@@ -959,13 +981,17 @@ fn backup_replace(
 
 #[tauri::command]
 pub fn backup_import_commit(
+    app: tauri::AppHandle,
     db: tauri::State<Db>,
     preview_id: String,
     mode: String,
 ) -> Result<BackupCommitResult, AppError> {
     let staged = stage_take(&preview_id)?;
     let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
-    backup_import_commit_core(&mut conn, staged, &mode)
+    let result = backup_import_commit_core(&mut conn, staged, &mode)?;
+    // Import-Kopie im Cache ist nach dem Commit nicht mehr nötig.
+    crate::uri_bridge::clean_import_cache(&app);
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------

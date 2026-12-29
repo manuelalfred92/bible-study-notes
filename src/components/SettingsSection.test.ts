@@ -666,7 +666,7 @@ describe("Über (Task 5.5)", () => {
     expect(noticeText).toContain("Jehovas Zeugen");
   });
 });
-describe("Plattform-Gating des Update-Bereichs (add-android-build Task 2.3)", () => {
+describe("Plattform-Gating von Gruppen und Zeilen (add-android-build Task 2.3)", () => {
   it("zeigt unter Desktop alle sieben Gruppen", () => {
     setViewport(1440);
     render(SettingsSection);
@@ -712,5 +712,34 @@ describe("Plattform-Gating des Update-Bereichs (add-android-build Task 2.3)", ()
     await fireEvent.input(desktopSearch);
     expect(screen.getByTestId("search-result-autoUpdateCheck")).toBeTruthy();
     expect(screen.getByTestId("search-result-manualUpdateCheck")).toBeTruthy();
+  });
+
+  it("zeigt in der Compact-Kartenvorschau unter Android die Löschen-Zeile statt des Markdown-Exports", () => {
+    platformMocks.kind = "android";
+    setViewport(390);
+    render(SettingsSection);
+    const card = screen.getByTestId("phone-card-daten");
+    // Die Markdown-Export-Zeile ist Desktop-only (kein Ordner-Dialog unter
+    // Android); die dritte Vorschau-Zeile rückt dafür auf.
+    expect(card.textContent).not.toContain("Notizen als Markdown exportieren");
+    expect(card.textContent).toContain("Alle lokalen Daten löschen");
+    cleanup();
+    // Unter Desktop bleibt die Reihenfolge unverändert (Export als dritte Zeile).
+    platformMocks.kind = "desktop";
+    setViewport(390);
+    render(SettingsSection);
+    expect(screen.getByTestId("phone-card-daten").textContent).toContain(
+      "Notizen als Markdown exportieren",
+    );
+  });
+
+  it("findet unter Android keine Markdown-Export-Zeile in der Suche", async () => {
+    platformMocks.kind = "android";
+    setViewport(1440);
+    render(SettingsSection);
+    const search = screen.getByTestId("settings-search") as HTMLInputElement;
+    search.value = "Markdown";
+    await fireEvent.input(search);
+    expect(screen.getByTestId("settings-search-empty")).toBeTruthy();
   });
 });

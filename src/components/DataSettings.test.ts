@@ -40,6 +40,12 @@ vi.mock("../lib/api", async (importOriginal) => {
     markdownExport: vi.fn(),
   };
 });
+// Plattform-Kennung mockbar (add-android-build): der Markdown-Export-
+// Eintrag ist Desktop-only und unter Android unsichtbar.
+const platformMocks = vi.hoisted(() => ({ kind: "desktop" as "desktop" | "android" }));
+vi.mock("../lib/platform.svelte", () => ({
+  platform: () => platformMocks.kind,
+}));
 
 const mockedOpen = vi.mocked(open);
 const mockedSave = vi.mocked(save);
@@ -83,6 +89,7 @@ beforeEach(async () => {
   localStorage.clear();
   resetBackupFlow();
   resetAppStatus();
+  platformMocks.kind = "desktop";
   await backend.resetAll();
   await refreshNotes();
   mockedOpen.mockReset();
@@ -293,5 +300,17 @@ describe("Markdown-Export (11.5)", () => {
       "Das Zielverzeichnis wurde nicht gefunden.",
     );
     expect(message.getAttribute("role")).toBe("alert");
+  });
+
+  it("blendet die Zeile unter Android aus (kein Ordner-Dialog)", async () => {
+    platformMocks.kind = "android";
+    await mountGroup();
+
+    // Weder Zeile noch Button vorhanden — Backup exportieren/importieren
+    // bleiben unter Android erhalten (add-android-build).
+    expect(screen.queryByTestId("setting-row-markdownExport")).toBeNull();
+    expect(screen.queryByTestId("markdown-export")).toBeNull();
+    expect(screen.getByTestId("backup-export")).toBeTruthy();
+    expect(screen.getByTestId("backup-import")).toBeTruthy();
   });
 });

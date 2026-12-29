@@ -61,6 +61,12 @@ export interface CatalogEntry {
   keywords: string[];
   /** Wahr für reine Aktions-/Anzeigezeilen (kein Settings-Setter). */
   action?: boolean;
+  /**
+   * Wahr für Zeilen, die nur unter Desktop existieren (add-android-build):
+   * der Markdown-Export braucht den Ordner-Dialog, den es unter Android
+   * nicht gibt — die Zeile bleibt verborgen, statt einen Fehler zu zeigen.
+   */
+  desktopOnly?: boolean;
 }
 
 export const SETTINGS_CATALOG: CatalogEntry[] = [
@@ -306,6 +312,9 @@ export const SETTINGS_CATALOG: CatalogEntry[] = [
     desc: "Exportiert Notizen als Markdown-Dateien.",
     keywords: ["Markdown", "exportieren", "Notizen", "MD"],
     action: true,
+    // Ordner-Dialog gibt es unter Android nicht (design.md: „no folder
+    // picker") — Zeile wird dort ausgeblendet, nicht falsch gemeldet.
+    desktopOnly: true,
   },
   {
     group: "daten",
@@ -375,7 +384,8 @@ export function groupLabel(id: GroupId): string {
  * Durchsucht Titel, Beschreibung, Schlagworte und Gruppenname. Leere Anfrage
  * liefert keine Treffer (UI zeigt dann den Inhalt, nicht die Trefferliste).
  * `platform` blendet Zeilen desktop-only Gruppen unter Android aus
- * (add-android-build Task 2.3).
+ * (add-android-build Task 2.3) und Zeilen, die selbst `desktopOnly` sind
+ * (Markdown-Export braucht den Ordner-Dialog, der unter Android fehlt).
  */
 export function searchSettings(
   query: string,
@@ -384,6 +394,7 @@ export function searchSettings(
   const q = fold(query.trim());
   if (!q) return [];
   return SETTINGS_CATALOG.filter((entry) => {
+    if (platform !== "desktop" && entry.desktopOnly) return false;
     const group = SETTINGS_GROUPS.find((g) => g.id === entry.group);
     if (platform !== "desktop" && group?.desktopOnly) return false;
     const haystack = fold(

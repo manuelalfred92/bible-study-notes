@@ -55,6 +55,12 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: vi.fn(async () => null),
   save: vi.fn(async () => null),
 }));
+// Plattform-Kennung mockbar (add-android-build): der Markdown-Export-
+// Button ist Desktop-only und unter Android unsichtbar.
+const platformMocks = vi.hoisted(() => ({ kind: "desktop" as "desktop" | "android" }));
+vi.mock("../lib/platform.svelte", () => ({
+  platform: () => platformMocks.kind,
+}));
 
 async function seedNote(title: string, body: string): Promise<string> {
   const note = await backend.createNote({
@@ -77,6 +83,7 @@ const mockedOpen = vi.mocked(open);
 const markdownMock = vi.mocked(markdownExport);
 
 beforeEach(async () => {
+  platformMocks.kind = "desktop";
   setActiveArea("notizen");
   ui.activeTagId = null;
   clearTagsState();
@@ -534,5 +541,17 @@ describe("Markdown-Export der einzelnen Notiz (11.5)", () => {
       "Das Zielverzeichnis wurde nicht gefunden.",
     );
     expect(message.getAttribute("role")).toBe("alert");
+  });
+
+  it("blendet den Export-Button unter Android aus (kein Ordner-Dialog)", async () => {
+    platformMocks.kind = "android";
+    const id = await seedNote("Android-Test", "Inhalt.");
+    selectNote(id);
+    render(NoteEditorPane);
+    await waitForBodyText("Inhalt.");
+
+    // Export-Button fehlt unter Android; Löschen bleibt erhalten.
+    expect(screen.queryByTestId("editor-markdown-export")).toBeNull();
+    expect(screen.getByTestId("editor-delete")).toBeTruthy();
   });
 });

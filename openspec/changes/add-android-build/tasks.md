@@ -13,9 +13,9 @@
 
 ## 3. URI-Brücke für `content://`-Dateien
 
-- [ ] 3.1 Kotlin-Plugin-Klasse `UriBridgePlugin` in `gen/android` und Rust-Modul `uri_bridge` mit den Methoden `copyToCache` (ContentResolver → app-eigener Cache) und `writeFromCache` (Cache → `content://`-Ziel) anlegen; nur unter Android registriert; verify: Android-Build kompiliert, Desktop-Build ignoriert die Brücke vollständig
-- [ ] 3.2 Hilfsfunction `resolve_input_path` in die EPUB-Befehle (NWT/MWB/allgemeiner Import: Preview + Commit) und den Backup-Import einhängen: `content://…` wird über die Brücke kopiert, alles andere unverändert durchgereicht; Cache `imports/` wird beim App-Start und nach erfolgreichem Commit aufgeräumt; verify: Rust-Tests für die Erkennungslogik ( copie vs. Durchreichen, Fehlerfall mit deutscher Meldung ohne Datenänderung), bestehende Import-Tests bleiben grün
-- [ ] 3.3 `backup_export` schreibt bei `content://`-Ziel über `writeFromCache` statt `std::fs`; verify: Rust-Test für Ziel-Erkennung und den Fehlerfall (schreibbarer Zielort verweigert → deutscher Fehler, kein Dateienteil bleibt zurück)
+- [x] 3.1 Kotlin-Plugin-Klasse `UriBridgePlugin` in `gen/android` und Rust-Modul `uri_bridge` mit den Methoden `copyToCache` (ContentResolver → app-eigener Cache) und `writeFromCache` (Cache → `content://`-Ziel) anlegen; nur unter Android registriert; verify: Android-Build kompiliert, Desktop-Build ignoriert die Brücke vollständig
+- [x] 3.2 Hilfsfunction `resolve_input_path` in die EPUB-Befehle (NWT/MWB/allgemeiner Import: Preview + Commit) und den Backup-Import einhängen: `content://…` wird über die Brücke kopiert, alles andere unverändert durchgereicht; Cache `imports/` wird beim App-Start und nach erfolgreichem Commit aufgeräumt; verify: Rust-Tests für die Erkennungslogik ( copie vs. Durchreichen, Fehlerfall mit deutscher Meldung ohne Datenänderung), bestehende Import-Tests bleiben grün
+- [x] 3.3 `backup_export` schreibt bei `content://`-Ziel über `writeFromCache` statt `std::fs`; verify: Rust-Test für Ziel-Erkennung und den Fehlerfall (schreibbarer Zielort verweigert → deutscher Fehler, kein Dateienteil bleibt zurück)
 - [ ] 3.4 Gerätetests auf dem Pixel 4a: NWT-EPUB über den System-Picker importieren, MWB-Import, Backup-Export in einen gewählten Ordner; verify: Vorschau + Commit funktionieren wie auf Desktop, Originaldatei bleibt unverändert, Cache-Kopien werden beseitigt, abgebrochener Picker ergibt keinen Fehler
 
 ## 4. Signierung und Release-APK

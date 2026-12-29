@@ -100,6 +100,18 @@ describe("searchSettings", () => {
     // die Über-Gruppe weiter auffindbar ist).
     expect(searchSettings("Repository", "android").map((h) => h.key)).toContain("repository");
   });
+
+  it("blendet unter Android die Markdown-Export-Zeile aus (desktopOnly-Zeile)", () => {
+    // Auf Desktop findet das Stichwort „Markdown“ genau die Export-Zeile.
+    const desktop = searchSettings("Markdown").map((h) => h.key);
+    expect(desktop).toContain("markdownExport");
+    // Unter Android fehlt die Zeile (kein Ordner-Dialog) — die übrigen
+    // Daten-Zeilen bleiben auffindbar.
+    const android = searchSettings("Markdown", "android").map((h) => h.key);
+    expect(android).not.toContain("markdownExport");
+    expect(searchSettings("Backup", "android").map((h) => h.key)).toContain("backupExport");
+    expect(searchSettings("Backup", "android").map((h) => h.key)).toContain("backupImport");
+  });
 });
 
 describe("fold", () => {

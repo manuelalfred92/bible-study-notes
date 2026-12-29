@@ -11,6 +11,7 @@
   } from "../lib/state.svelte";
   import { resetSettings } from "../lib/settings.svelte";
   import { appStatus, refreshAppStatus, resetAppStatus } from "../lib/status.svelte";
+  import { platform } from "../lib/platform.svelte";
   import {
     backupFlow,
     startBackupExport,
@@ -32,6 +33,8 @@
    * Zusammenfassung und Zusammenführen/Ersetzen), Markdown-Export,
    * Privacy-Zusammenfassung und das Löschen aller lokalen Daten mit
    * Bestätigung. Alle Flüsse laufen über backupFlow (Dialoge + Commit).
+   * Der Markdown-Export ist Desktop-only (kein Ordner-Dialog unter Android,
+   * add-android-build) und dort ausgeblendet.
    */
 
   let confirming = $state(false);
@@ -196,7 +199,10 @@
       </button>
     </div>
 
-    <div class="set-row" data-testid="setting-row-backupImport">
+    <div
+      class={["set-row", platform() === "desktop" ? "" : "last"]}
+      data-testid="setting-row-backupImport"
+    >
       <div class="set-row-main">
         <div class="set-row-title">Backup importieren</div>
         <div class="set-row-desc">Stellt Notizen aus einer .bnotes-Datei wieder her. Die Datei wird zuerst geprüft — vorhandene Daten bleiben bis zu deiner Entscheidung unverändert.</div>
@@ -255,21 +261,25 @@
       </div>
     {/if}
 
-    <div class="set-row last" data-testid="setting-row-markdownExport">
-      <div class="set-row-main">
-        <div class="set-row-title">Notizen als Markdown exportieren</div>
-        <div class="set-row-desc">Exportiert alle Notizen als Markdown-Dateien mit Titeln, Kategorien und Formatierung.</div>
+    {#if platform() === "desktop"}
+      <!-- Markdown-Export braucht den Ordner-Dialog; unter Android gibt es
+           keinen (add-android-build), die Zeile bleibt versteckt. -->
+      <div class="set-row last" data-testid="setting-row-markdownExport">
+        <div class="set-row-main">
+          <div class="set-row-title">Notizen als Markdown exportieren</div>
+          <div class="set-row-desc">Exportiert alle Notizen als Markdown-Dateien mit Titeln, Kategorien und Formatierung.</div>
+        </div>
+        <button
+          type="button"
+          class="btn btn-outline btn-sm"
+          data-testid="markdown-export"
+          disabled={backupFlow.busy}
+          onclick={() => startMarkdownExport()}
+        >
+          Exportieren
+        </button>
       </div>
-      <button
-        type="button"
-        class="btn btn-outline btn-sm"
-        data-testid="markdown-export"
-        disabled={backupFlow.busy}
-        onclick={() => startMarkdownExport()}
-      >
-        Exportieren
-      </button>
-    </div>
+    {/if}
   </div>
 
   {#if backupFlow.error}

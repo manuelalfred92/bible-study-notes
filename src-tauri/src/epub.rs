@@ -883,20 +883,35 @@ pub(crate) fn nwt_commit_core(
     })
 }
 
+/// Async, damit die eventuelle blockierende URI-Brücke (Android) nicht auf
+/// dem UI-Thread läuft — derselbe Grund, warum der Dialog-Plugin-Befehl
+/// async ist. Der Rumpf selbst ist durchgehend synchron.
 #[tauri::command]
-pub fn nwt_import_preview(db: tauri::State<Db>, path: String) -> Result<NwtPreview, AppError> {
-    let bytes = read_epub_file(&path)?;
+pub async fn nwt_import_preview(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, Db>,
+    path: String,
+) -> Result<NwtPreview, AppError> {
+    // Android: `content://`-URIs werden über die URI-Brücke in den Cache
+    // kopiert; Desktop-Pfade gehen unverändert durch.
+    let resolved = crate::uri_bridge::resolve_input_path(&app, &path)?;
+    let bytes = read_epub_file(&resolved.to_string_lossy())?;
     let conn = db.0.lock().map_err(|_| AppError::Locked)?;
     nwt_preview_core(&conn, &bytes)
 }
 
 #[tauri::command]
 pub fn nwt_import_commit(
+    app: tauri::AppHandle,
     db: tauri::State<Db>,
     preview_id: String,
 ) -> Result<NwtCommitResult, AppError> {
     let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
-    nwt_commit_core(&mut conn, &preview_id)
+    let result = nwt_commit_core(&mut conn, &preview_id)?;
+    // Import-Kopien im Cache sind nach dem Commit nicht mehr nötig (das
+    // Staging hält den geparsten Inhalt); Originale bleiben unberührt.
+    crate::uri_bridge::clean_import_cache(&app);
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -1593,23 +1608,28 @@ pub(crate) fn mwb_commit_core(
 }
 
 #[tauri::command]
-pub fn mwb_import_preview(
-    db: tauri::State<Db>,
+pub async fn mwb_import_preview(
+    app: tauri::AppHandle,
+    db: tauri::State<'_, Db>,
     path: String,
 ) -> Result<MwbPreview, AppError> {
-    let bytes = read_epub_file(&path)?;
+    let resolved = crate::uri_bridge::resolve_input_path(&app, &path)?;
+    let bytes = read_epub_file(&resolved.to_string_lossy())?;
     let conn = db.0.lock().map_err(|_| AppError::Locked)?;
     mwb_preview_core(&conn, &bytes)
 }
 
 #[tauri::command]
 pub fn mwb_import_commit(
+    app: tauri::AppHandle,
     db: tauri::State<Db>,
     preview_id: String,
     weeks: Vec<MwbWeekCommit>,
 ) -> Result<MwbCommitResult, AppError> {
     let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
-    mwb_commit_core(&mut conn, &preview_id, &weeks)
+    let result = mwb_commit_core(&mut conn, &preview_id, &weeks)?;
+    crate::uri_bridge::clean_import_cache(&app);
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -1818,25 +1838,32 @@ pub(crate) fn generic_commit_core(
 }
 
 #[tauri::command]
-pub fn generic_import_preview(path: String) -> Result<GenericPreview, AppError> {
-    let bytes = read_epub_file(&path)?;
+pub async fn generic_import_preview(
+    app: tauri::AppHandle,
+    path: String,
+) -> Result<GenericPreview, AppError> {
+    let resolved = crate::uri_bridge::resolve_input_path(&app, &path)?;
+    let bytes = read_epub_file(&resolved.to_string_lossy())?;
     generic_preview_core(&bytes)
 }
 
 #[tauri::command]
 pub fn generic_import_commit(
+    app: tauri::AppHandle,
     db: tauri::State<Db>,
     preview_id: String,
     docs: Vec<GenericDocCommit>,
     tag_ids: Option<Vec<String>>,
 ) -> Result<GenericCommitResult, AppError> {
     let mut conn = db.0.lock().map_err(|_| AppError::Locked)?;
-    generic_commit_core(
+    let result = generic_commit_core(
         &mut conn,
         &preview_id,
         &docs,
         &tag_ids.unwrap_or_default(),
-    )
+    )?;
+    crate::uri_bridge::clean_import_cache(&app);
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------

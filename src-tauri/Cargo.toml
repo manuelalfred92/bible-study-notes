@@ -33,6 +33,11 @@ tauri-plugin-dialog = "2.7.3"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 
+[dev-dependencies]
+# `tauri::test::mock_app` für die URI-Brücken-Tests (add-android-build
+# Task 3); das `test`-Feature gilt nur für Test-Ziele.
+tauri = { version = "2", features = ["test"] }
+
 [profile.release]
 panic = "abort"
 codegen-units = 1
