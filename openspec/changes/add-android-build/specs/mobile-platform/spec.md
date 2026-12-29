@@ -115,6 +115,15 @@ the notes area shows the same note again.
 - **WHEN** a note is open in the notes area, the user taps another area's nav button, and then taps "Notizen"
 - **THEN** the same note is open again in the editor
 
+### Requirement: Tap feedback uses a muted accent color
+On touch devices, pressing a tap target SHALL briefly show a muted version
+of the current accent color instead of the platform default tap highlight,
+which flashes blue on Android.
+
+#### Scenario: Pressing a button on Android
+- **WHEN** the user presses a button in the Android app
+- **THEN** the button shows a translucent tint of the current accent color, not the default blue highlight
+
 ### Requirement: Bottom navigation shows icons only
 The bottom navigation of the compact layout SHALL show icons without text
 labels; every button SHALL keep its area name as accessible label and

@@ -403,6 +403,12 @@ describe("Touch- und Typografie-Regeln (Task 3.4)", () => {
     expect(appCss).toContain("--font-size: 16px");
     expect(appCss).toContain("overflow-wrap: anywhere");
     expect(appCss).toMatch(/:focus-visible\s*\{[^}]*outline/);
+    // Tap-Feedback auf Touch-Geräten: abgeschwächte Akzentfarbe statt des
+    // blauen WebView-Standard-Highlights (Nutzer-Feedback Dez 2026).
+    expectDeclarations(appCss, "* {", [
+      "-webkit-tap-highlight-color: transparent;",
+      "color-mix(in srgb, var(--accent) 20%, transparent)",
+    ]);
     // Task 4.4: Im Kompaktmodus bleibt der Notiztext niemals unter 16px
     // (Regel liegt in editor.css, weil ProseMirror außerhalb des
     // Svelte-Scopings rendert).

@@ -84,6 +84,14 @@
 
 * {
   box-sizing: border-box;
+  /* Tap-Feedback auf Touch-Geräten: Der Android-WebView blendet den
+     Standard-Tap-Highlight bei jedem Antippen blau ein (Nutzer-Feedback
+     Dez 2026). Statt dessen zeigt er eine abgeschwächte Version der
+     aktuellen Akzentfarbe (20 % Deckkraft); die Eigenschaft wirkt auf
+     Nicht-Touch-Geräten nicht. Browser ohne color-mix()-Unterstützung
+     behalten den transparenten Fallback: kein Blinzeln, kein Färben. */
+  -webkit-tap-highlight-color: transparent;
+  -webkit-tap-highlight-color: color-mix(in srgb, var(--accent) 20%, transparent);
 }
 
 html,
