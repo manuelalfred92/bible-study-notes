@@ -112,6 +112,13 @@ export function settingsSet(
   return invoke("settings_set", { key, value });
 }
 
+/** Plattform-Kennung aus dem Rust-Kern (add-android-build Task 2.2). */
+export type PlatformKind = "desktop" | "android";
+
+export function platformKind(): Promise<PlatformKind> {
+  return invoke("platform_kind");
+}
+
 export function notesList(params: NotesListParams): Promise<NoteSummary[]> {
   return invoke("notes_list", {
     query: params.query ?? null,

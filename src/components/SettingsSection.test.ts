@@ -62,6 +62,13 @@ vi.mock("../lib/api", async (importOriginal) => {
   };
 });
 
+// Plattform-Kennung (add-android-build Task 2.3): pro Test steuerbar,
+// Standard „desktop“ — alle bestehenden Tests bleiben unverändert.
+const platformMocks = vi.hoisted(() => ({ kind: "desktop" as "desktop" | "android" }));
+vi.mock("../lib/platform.svelte", () => ({
+  platform: () => platformMocks.kind,
+}));
+
 const mockedSave = vi.mocked(dialogSave);
 const backupExportMock = vi.mocked(backupExport);
 
@@ -129,6 +136,8 @@ beforeEach(async () => {
   await initSettings();
   resetAppStatus();
   setUpdatesAdapter(null);
+  // Plattform-Kennung auf Standard zurücksetzen (add-android-build).
+  platformMocks.kind = "desktop";
   // Backup-Dialog/-Befehle zurücksetzen (Task 11).
   resetBackupFlow();
   mockedSave.mockReset();
@@ -655,5 +664,53 @@ describe("Über (Task 5.5)", () => {
     const noticeText = (screen.getByTestId("non-affiliation-notice").textContent ?? "").replace(/\s+/g, " ");
     expect(noticeText).toContain("nicht mit dem Watch Tower Bible and Tract Society");
     expect(noticeText).toContain("Jehovas Zeugen");
+  });
+});
+describe("Plattform-Gating des Update-Bereichs (add-android-build Task 2.3)", () => {
+  it("zeigt unter Desktop alle sieben Gruppen", () => {
+    setViewport(1440);
+    render(SettingsSection);
+    for (const id of GROUP_IDS) {
+      expect(screen.getByTestId(`side-${id}`)).toBeTruthy();
+    }
+  });
+
+  it("blendet unter Android die Updates-Gruppe in der Seitennavigation aus", () => {
+    platformMocks.kind = "android";
+    setViewport(1440);
+    render(SettingsSection);
+    expect(screen.queryByTestId("side-updates")).toBeNull();
+    // Alle übrigen Gruppen bleiben sichtbar.
+    for (const id of GROUP_IDS.filter((g) => g !== "updates")) {
+      expect(screen.getByTestId(`side-${id}`)).toBeTruthy();
+    }
+  });
+
+  it("blendet unter Android die Updates-Karte im Compact-Layout aus", () => {
+    platformMocks.kind = "android";
+    setViewport(390);
+    render(SettingsSection);
+    expect(screen.queryByTestId("phone-card-updates")).toBeNull();
+    expect(screen.getByTestId("phone-card-daten")).toBeTruthy();
+  });
+
+  it("findet unter Android keine Update-Zeile in der Suche", async () => {
+    platformMocks.kind = "android";
+    setViewport(1440);
+    render(SettingsSection);
+    const search = screen.getByTestId("settings-search") as HTMLInputElement;
+    search.value = "Updates";
+    await fireEvent.input(search);
+    expect(screen.getByTestId("settings-search-empty")).toBeTruthy();
+    // Unter Desktop findet dieselbe Anfrage beide Update-Zeilen.
+    cleanup();
+    platformMocks.kind = "desktop";
+    setViewport(1440);
+    render(SettingsSection);
+    const desktopSearch = screen.getByTestId("settings-search") as HTMLInputElement;
+    desktopSearch.value = "Updates";
+    await fireEvent.input(desktopSearch);
+    expect(screen.getByTestId("search-result-autoUpdateCheck")).toBeTruthy();
+    expect(screen.getByTestId("search-result-manualUpdateCheck")).toBeTruthy();
   });
 });

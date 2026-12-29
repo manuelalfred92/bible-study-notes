@@ -19,6 +19,13 @@ export type GroupId =
   | "daten"
   | "ueber";
 
+/**
+ * Plattform für die Sichtbarkeit von Gruppen (add-android-build): der
+ * Update-Bereich existiert nur unter Desktop, weil updater/process-Plugin
+ * dort nicht registriert sind. Spiegel der Rust-Kennung `platform_kind`.
+ */
+export type SettingsPlatform = "desktop" | "android";
+
 /** Abschnitts-Gruppierung der Seitennavigation (Mockup side-labels). */
 export type GroupSection = "Darstellung" | "Inhalte" | "App";
 
@@ -29,6 +36,8 @@ export interface SettingsGroup {
   /** Kurzer Name für enge Schalterflächen (compact). */
   shortLabel: string;
   section: GroupSection;
+  /** Wahr für Gruppen, die nur unter Desktop existieren (Updates). */
+  desktopOnly?: boolean;
 }
 
 /** Die sieben Gruppen in Navigationsschritten (Spec: genau diese sieben). */
@@ -37,7 +46,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
   { id: "bibelstellen", label: "Bibelstellen", shortLabel: "Bibel", section: "Inhalte" },
   { id: "notizen-editor", label: "Notizen & Editor", shortLabel: "Notizen", section: "Inhalte" },
   { id: "import", label: "Import", shortLabel: "Import", section: "Inhalte" },
-  { id: "updates", label: "Updates", shortLabel: "Updates", section: "App" },
+  { id: "updates", label: "Updates", shortLabel: "Updates", section: "App", desktopOnly: true },
   { id: "daten", label: "Daten & Datenschutz", shortLabel: "Daten", section: "App" },
   { id: "ueber", label: "Über", shortLabel: "Über", section: "App" },
 ];
@@ -343,12 +352,18 @@ export function fold(s: string): string {
     .replaceAll("ß", "ss");
 }
 
-/** groupsBySection: Gruppen sortiert nach Abschnitts-Gruppierung (Nav-Reihenfolge). */
-export function groupsBySection(): { name: GroupSection; groups: SettingsGroup[] }[] {
+/** groupsBySection: Gruppen sortiert nach Abschnitts-Gruppierung (Nav-Reihenfolge).
+ *  `platform` filtert die Desktop-Gruppen („Updates") unter Android heraus
+ *  (add-android-build Task 2.3); Standard ist „desktop". */
+export function groupsBySection(
+  platform: SettingsPlatform = "desktop",
+): { name: GroupSection; groups: SettingsGroup[] }[] {
   const order: GroupSection[] = ["Darstellung", "Inhalte", "App"];
   return order.map((name) => ({
     name,
-    groups: SETTINGS_GROUPS.filter((g) => g.section === name),
+    groups: SETTINGS_GROUPS.filter(
+      (g) => g.section === name && (platform === "desktop" || !g.desktopOnly),
+    ),
   }));
 }
 
@@ -359,11 +374,18 @@ export function groupLabel(id: GroupId): string {
 /**
  * Durchsucht Titel, Beschreibung, Schlagworte und Gruppenname. Leere Anfrage
  * liefert keine Treffer (UI zeigt dann den Inhalt, nicht die Trefferliste).
+ * `platform` blendet Zeilen desktop-only Gruppen unter Android aus
+ * (add-android-build Task 2.3).
  */
-export function searchSettings(query: string): CatalogEntry[] {
+export function searchSettings(
+  query: string,
+  platform: SettingsPlatform = "desktop",
+): CatalogEntry[] {
   const q = fold(query.trim());
   if (!q) return [];
   return SETTINGS_CATALOG.filter((entry) => {
+    const group = SETTINGS_GROUPS.find((g) => g.id === entry.group);
+    if (platform !== "desktop" && group?.desktopOnly) return false;
     const haystack = fold(
       [entry.title, entry.desc, ...entry.keywords, groupLabel(entry.group)].join(" "),
     );

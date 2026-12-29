@@ -13,6 +13,7 @@
   } from "../lib/settingsCatalog";
   import { settings } from "../lib/settings.svelte";
   import { appearance } from "../lib/theme.svelte";
+  import { platform } from "../lib/platform.svelte";
   import { APP_VERSION } from "../lib/version";
   import AppearanceSection from "./AppearanceSection.svelte";
   import BibleSettings from "./BibleSettings.svelte";
@@ -42,9 +43,15 @@
   let phoneSearchOpen = $state(false);
   let query = $state("");
 
-  const sections = $derived(groupsBySection());
+  const sections = $derived(groupsBySection(platform()));
   const searching = $derived(query.trim().length > 0);
-  const results = $derived(searching ? searchSettings(query) : []);
+  const results = $derived(searching ? searchSettings(query, platform()) : []);
+
+  /** Kartenliste im Compact-Layout: Desktop-Gruppen unter Android ausblenden
+   *  (add-android-build Task 2.3); dieselbe Regel wie in groupsBySection. */
+  const visibleGroups = $derived(
+    SETTINGS_GROUPS.filter((g) => platform() === "desktop" || !g.desktopOnly),
+  );
 
   /** Schmalere Side-Labels laut Mockup (Katalog-Namen sind länger). */
   const SIDE_LABELS: Record<GroupId, string> = {
@@ -262,7 +269,7 @@
           <AboutSection />
         {/if}
       {:else}
-        {#each SETTINGS_GROUPS as group (group.id)}
+        {#each visibleGroups as group (group.id)}
           <div class="ms-card" data-testid={`phone-card-${group.id}`}>
             <button type="button" class="ms-head ms-head-btn" data-testid={`phone-head-${group.id}`} onclick={() => openGroup(group.id)}>
               {group.label}

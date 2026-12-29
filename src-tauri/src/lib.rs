@@ -14,6 +14,7 @@ mod epub;
 mod external;
 mod model;
 mod notes;
+mod platform;
 mod references;
 mod settings;
 mod status;
@@ -47,12 +48,29 @@ impl serde::Serialize for AppError {
     }
 }
 
+/// App-Start. Unter Mobile (Android) erzeugt `mobile_entry_point` die von
+/// der Plattform erwarteten JNI-Entry-Symbole; unter Desktop bleibt der
+/// Aufruf unverändert.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init());
+
+    // Auto-Update und Neustart sind Desktop-only: beide Plugins haben
+    // unter Android keinen Support („none"). Die Android-App installiert
+    // APKs von Hand (Sideloading), deshalb werden sie dort nicht
+    // registriert. Das `plugins.updater`-Konfigurationsfeld in
+    // tauri.conf.json bleibt stehen — nicht registrierte Plugins lesen
+    // ihre Konfiguration nicht.
+    #[cfg(desktop)]
+    {
+        builder = builder
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .plugin(tauri_plugin_process::init());
+    }
+
+    builder
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -77,6 +95,7 @@ pub fn run() {
             settings::settings_set,
             data::data_reset_all,
             status::app_status,
+            platform::platform_kind,
             references::books_catalog,
             references::books_prefix,
             references::references_parse,
