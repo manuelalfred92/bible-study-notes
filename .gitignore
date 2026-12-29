@@ -4,7 +4,11 @@ dist/
 
 # Rust / Tauri
 src-tauri/target/
-src-tauri/gen/
+# Nur das maschinell erzeugte Schema-Verzeichnis ignorieren; das Android-
+# Projekt gen/android wird eingecheckt (add-android-build Task 1.1) —
+# Tauri Regeneriert daraus tauri.settings.gradle, das die eigene
+# .gitignore aussortiert.
+src-tauri/gen/schemas/
 
 # Machine-local build toolchain config (see scripts/setup-linux-deps.sh)
 src-tauri/.cargo/config.toml
