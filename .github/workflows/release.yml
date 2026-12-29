@@ -188,7 +188,7 @@ jobs:
           KEYSTORE_B64: ${{ secrets.BIBLE_ANDROID_KEYSTORE_BASE64 }}
         run: echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/bible-android-release.jks"
 
-      - name: Release-APK bauen (universal: aarch64, armv7)
+      - name: "Release-APK bauen (universal: aarch64, armv7)"
         env:
           BIBLE_ANDROID_KEYSTORE: ${{ runner.temp }}/bible-android-release.jks
           BIBLE_ANDROID_KEY_ALIAS: ${{ secrets.BIBLE_ANDROID_KEY_ALIAS }}
