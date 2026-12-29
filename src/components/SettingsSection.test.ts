@@ -165,8 +165,6 @@ describe("Navigation und Struktur (Tasks 5.1, 5.2)", () => {
       expect(screen.getByTestId(`side-${id}`), `side-${id}`).toBeTruthy();
     }
     expect(screen.getByTestId("side-darstellung").getAttribute("aria-current")).toBe("page");
-    // Offline-Hinweis der Mockup-Seitenleiste.
-    expect(document.querySelector(".offline-card")?.textContent).toContain("Alles lokal");
   });
 
   it("schaltet über die Seitennavigation alle sieben Gruppenseiten", async () => {

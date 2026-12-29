@@ -265,41 +265,6 @@
   box-shadow: var(--accent-shadow);
 }
 
-.sidebar-bottom {
-  margin-top: auto;
-  padding-top: 14px;
-}
-.offline-card {
-  background: rgba(255, 255, 255, 0.62);
-  border: 1px solid rgba(214, 210, 198, 0.8);
-  border-radius: 13px;
-  padding: 9px 10px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.offline-card .dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #4e9a73;
-  box-shadow: 0 0 0 3px rgba(78, 154, 115, 0.15);
-  flex: none;
-}
-.offline-title {
-  font-size: 0.75rem;
-  font-weight: 700;
-}
-.offline-sub {
-  font-size: 0.65625rem;
-  color: var(--muted);
-  margin-top: 1px;
-}
-.dark .offline-card {
-  background: rgba(255, 255, 255, 0.035);
-  border-color: var(--line);
-}
-
 .settings-main {
   display: flex;
   flex-direction: column;

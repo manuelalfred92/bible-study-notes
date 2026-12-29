@@ -14,7 +14,6 @@
   import { settings } from "../lib/settings.svelte";
   import { appearance } from "../lib/theme.svelte";
   import { platform } from "../lib/platform.svelte";
-  import { APP_VERSION } from "../lib/version";
   import AppearanceSection from "./AppearanceSection.svelte";
   import BibleSettings from "./BibleSettings.svelte";
   import EditorSettings from "./EditorSettings.svelte";
@@ -328,15 +327,6 @@
           </div>
         {/each}
 
-        <div class="sidebar-bottom">
-          <div class="offline-card">
-            <span class="dot" aria-hidden="true"></span>
-            <div>
-              <div class="offline-title">Version {APP_VERSION}</div>
-              <div class="offline-sub">Alles lokal · keine Cloud</div>
-            </div>
-          </div>
-        </div>
       </aside>
 
       <main class="settings-main">
