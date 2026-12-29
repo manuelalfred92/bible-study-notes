@@ -4,6 +4,10 @@
 # Apple-Signatur (macOS: ad hoc) und keine Updater-Signatur. Vor dem
 # Hochladen startet jede App einmal: macOS direkt auf dem Runner, iOS im
 # Simulator (Screenshots als Artefakt).
+#
+# Gebaut wird auf Intel-Runnern: ARM-Runner sind knapp, Jobs brachen dort
+# nach 15 Minuten ohne Runner ab. Die ARM-App kann auf Intel nicht starten;
+# das prüft der Job `start-arm`, sobald ein ARM-Runner frei ist.
 name: Apple-Pakete (unsigniert)
 
 on:
@@ -18,7 +22,7 @@ permissions:
 jobs:
   macos:
     name: macOS ${{ matrix.arch }}
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     strategy:
       fail-fast: false
       matrix:
@@ -47,16 +51,15 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
           BIN="$APP/Contents/MacOS/$(defaults read "$APP/Contents/Info" CFBundleExecutable)"
           file "$BIN"
-          if [ "${{ matrix.arch }}" = x64 ] && ! arch -x86_64 /usr/bin/true; then
-            softwareupdate --install-rosetta --agree-to-license
+          if [ "${{ matrix.arch }}" = x64 ]; then
+            "$BIN" > /tmp/app.log 2>&1 &
+            PID=$!
+            sleep 20
+            cat /tmp/app.log
+            kill -0 "$PID"
+            screencapture -x shot-macos-x64.png || true
+            kill "$PID"
           fi
-          "$BIN" > /tmp/app.log 2>&1 &
-          PID=$!
-          sleep 20
-          cat /tmp/app.log
-          kill -0 "$PID"
-          screencapture -x shot-macos-${{ matrix.arch }}.png || true
-          kill "$PID"
           mkdir -p out
           cp "$DIR"/dmg/*.dmg out/
       - uses: actions/upload-artifact@v4
@@ -70,9 +73,32 @@ jobs:
           name: shots-macos-${{ matrix.arch }}
           path: shot-*.png
 
+  start-arm:
+    name: Startprobe Apple Silicon
+    needs: macos
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: paket-macos-aarch64
+      - run: |
+          hdiutil attach "$(ls *.dmg)" -mountpoint /tmp/dmg -nobrowse
+          APP="/tmp/dmg/Bible Study Notes.app"
+          "$APP/Contents/MacOS/$(defaults read "$APP/Contents/Info" CFBundleExecutable)" &
+          PID=$!
+          sleep 20
+          kill -0 "$PID"
+          screencapture -x shot-macos-aarch64.png || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-start-arm
+          path: shot-*.png
+
   ios:
     name: iOS
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -81,7 +107,7 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          targets: aarch64-apple-ios,x86_64-apple-ios
       - run: npm ci
       - name: Xcode-Projekt erzeugen
         run: |
@@ -107,7 +133,7 @@ jobs:
           if-no-files-found: error
       - name: Startprobe im Simulator
         run: |
-          npx tauri ios build --ci --target aarch64-sim --no-sign --debug
+          npx tauri ios build --ci --target x86_64 --no-sign --debug
           APP="$(find src-tauri/gen/apple/build -maxdepth 3 -name '*.app' -not -path '*.xcarchive*' | head -1)"
           ID="$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")"
           for KIND in iPhone iPad; do
