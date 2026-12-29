@@ -15,21 +15,29 @@ Die Pipeline selbst liegt unter `.github/workflows/release.yml`.
   Inhalts-Reinheits-Prüfung, Versions-Synchronität, Übereinstimmung von Tag
   und App-Version, Rust-Tests. Schlügt eine Prüfung fehl, wird **nicht**
   gebaut und **nichts** veröffentlicht.
-- Danach baut `tauri-action` das Linux-x64-AppImage. **Wichtig:** Die
-  Update-Artefakte werden nur erzeugt, wenn **beides** gesetzt ist —
-  `bundle.createUpdaterArtifacts: true` in `src-tauri/tauri.conf.json`
-  **und** die privaten Signier-Schlüssel als Umgebungsvariablen. Fehlt
-  die Einstellung, gebaut nur ein unsigniertes AppImage ohne `latest.json`
-  und `.sig` (der Update-Check findet dann nichts). Mit beiden wird der
-  Build signieren; `includeUpdaterJson` lädt zusätzlich `latest.json` hoch.
-- Danach läuft der Job `android` (erst nach dem `release`-Job, damit die
-  Release existiert): er baut das Universal-Release-APK mit den ABIs
-  **aarch64** und **armv7** und hängt es per `gh release upload` unter
-  dem Namen `Bible.Study.Notes_<Version>_universal.apk` an dieselbe
-  Release an — analog zum AppImage-Namen des Bundlers, nicht der
-  generische Gradle-Name `app-universal-release.apk`.
+- Danach baut `tauri-action` das Linux-x64-AppImage und veröffentlicht die
+  GitHub-Release. Die Signatur des AppImage (`.sig`) entsteht aus den
+  privaten Signier-Schlüsseln als Umgebungsvariablen.
+- Vier Jobs hängen anschließend Artefakte an dieselbe Release (erst nach
+  dem `release`-Job, damit die Release existiert):
+  - `windows`: NSIS-Installer (x64),
+  - `macos`: `.app`/`.dmg` für **aarch64** und **x86_64**,
+  - `android`: Universal-Release-APK (**aarch64**, **armv7**) als
+    `Bible.Study.Notes_<Version>_universal.apk`,
+  - `ios`: unsignierter iOS-Build als `…_ios_unsigned.zip` (eigener
+    Abschnitt weiter unten).
+- `latest.json` für den Update-Check baut **kein** tauri-Action-Job
+  (`includeUpdaterJson: false` — jeder Job würde nur seine eigenen
+  Artefakte kennen und sich sonst gegenseitig überschreiben). Stattdessen
+  sammelt der Job `updater-json` die signierten Desktop-Artefakte
+  (AppImage, NSIS-Zip, `.app.tar.gz` samt `.sig`) per
+  `scripts/updater-json.mjs` und hängt die vollständige Datei an die
+  Release. Linux, Windows und macOS empfangen so alle automatische
+  Updates. Fehlt eine `.sig`, bricht das Skript ab, statt eine unsignierte
+  `latest.json` zu veröffentlichen.
 - Veröffentlicht wird als GitHub-Release mit allen Artefakten: AppImage,
-  Signaturdatei, `latest.json` und das Android-APK.
+  Windows-Installer, macOS-Pakete, Android-APK, iOS-Zip, Signaturdateien
+  und `latest.json`.
 
 ## Update-Endpunkt der App
 
@@ -161,6 +169,32 @@ Tile-Grün `#2E7D32`). **Achtung:** `tauri android build` synchronisiert
 diese Ordner **nicht** automatisch nach `gen/android` — nach jeder
 Icon-Änderung die fünf `mipmap-*`-Ordner, `mipmap-anydpi-v26/` und
 `values/ic_launcher_background.xml` manuell dorthin spiegeln.
+
+## Windows- und macOS-Release
+
+Der Job `windows` baut auf `windows-latest` den NSIS-Installer (x64), der
+Job `macos` auf `macos-latest` die `.app`/`.dmg`-Pakete für **beide**
+Architekturen (`aarch64-apple-darwin`, `x86_64-apple-darwin`). Beide
+signieren ihre Update-Artefakte mit demselben Tauri-Schlüsselpaar wie
+Linux (`.sig`-Dateien liegen neben den Artefakten); `latest.json`
+übernimmt der Merge-Job `updater-json` (siehe Überblick), damit der
+Update-Check auf allen drei Desktop-Plattformen funktioniert.
+
+## iOS-Release (unsigniert)
+
+Das Tauri-CLI-Kommando `tauri ios` ist **nur auf macOS-HOSTS** verfügbar —
+das Xcode-Projekt (`src-tauri/gen/apple`) liegt deshalb nicht im Repo und
+wird im iOS-Job des Runners per `npx tauri ios init --ci` erzeugt. Der
+Build läuft dort ohne Apple-Signierung
+(`CODE_SIGNING_ALLOWED=NO`); hochgeladen wird das unsignierte
+`.app`-Bundle als `Bible.Study.Notes_<Version>_ios_unsigned.zip`.
+
+**Installation auf echten Geräten:** unsignierte Builds lassen sich nicht
+direkt installieren. Später in eigenem Xcode (mit Apple-ID, kostenlos
+gentug) oder per Sideloading-Tool erneut signieren: auf dem Mac einmalig
+`npx tauri ios init` ausführen, Projekt in Xcode öffnen und mit dem
+persönlichen Team bauen. Mit einem Apple-Developer-Account wäre auch ein
+signierter CI-Build möglich (Zertifikate dann als GitHub-Secrets).
 
 ## Version angleichen und Release taggen
 

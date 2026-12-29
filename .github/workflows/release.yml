@@ -1,24 +1,32 @@
 # Release-Pipeline (Task 12.5, OpenSpec build-linux-notes-app;
-# Android-Job ergänzt für den Release nach add-android-build).
+# Android-Job ergänzt für den Release nach add-android-build;
+# Windows-/macOS-/iOS-Jobs und zentraler latest.json-Merge für den
+# Release nach dem Plattform-Ausbau, Dez 2026).
 #
 # Auslöser ist ein Tag der Form v*.*.*. Der Job `release` prüft in dieser
 # Reihenfolge Tests, Inhalts-Reinheit, Versions-Synchronität und die
 # Tag-Passung zur App-Version — schlägt eine Prüfung fehl, wird nicht
 # gebaut und nichts veröffentlicht. Danach baut tauri-action das
-# Linux-x64-AppImage und veröffentlicht die GitHub-Release mit neutralen,
-# nicht-zugehörigkeitshinweisenden Texten. Die signierten Update-Artefakte
-# (AppImage-Signatur und latest.json) erzeugt der Build nur, wenn
-# `bundle.createUpdaterArtifacts` in tauri.conf.json gesetzt ist UND die
-# privaten Signier-Schlüssel als Umgebungsvariablen hinterlegt sind
-# (includeUpdaterJson lädt latest.json zusätzlich hoch).
+# Linux-x64-AppImage und veröffentlicht die GitHub-Release.
 #
-# Der Job `android` hängt erst nach dem `release`-Job an: er baut das
-# Universal-Release-APK mit den ABIs aarch64 und armv7 (abdeckung realer
-# Geräte; x86/Emulatoren bleiben raus) und hängt es per `gh release
-# upload` an. Ein AAB entsteht dabei auch, wird aber nicht hochgeladen
-# (nur für Play-Store-Distribution relevant).
-# Signiert wird über den persönlichen Keystore aus den BIBLE_ANDROID_*
-# -Secrets; ohne sie bricht der Job ab (kein Debug-signiertes „Release“).
+# Die Jobs `windows`, `macos`, `android` und `ios` laufen NACH `release`
+# (damit die Release existiert) und hängen ihre Artefakte an dieselbe
+# Release:
+#   - windows: NSIS-Installer (x64)
+#   - macos:   .app + .dmg für aarch64 und x86_64
+#   - android: Universal-Release-APK (aarch64, armv7)
+#   - ios:     unsignierter iOS-Build — das Xcode-Projekt wird im Runner
+#              per `tauri ios init` erzeugt (das CLI-Kommando `tauri ios`
+#              ist nur auf macOS-HOSTS verfügbar), gebaut wird ohne
+#              Apple-Signierung; die Installation auf echten Geräten
+#              erfordert später das erneute Signieren (Xcode/Sideloading).
+#
+# `latest.json` erzeugt KEINER der tauri-Action-Jobs (includeUpdaterJson:
+# false), weil jeder Job nur seine eigenen Artefakte kennt — sonst
+# überschriebe sich die Datei pro Job. Stattdessen sammelt der Job
+# `updater-json` die signierten Desktop-Artefakte aus der Release und baut
+# daraus einmal die vollständige Plattform-Map (scripts/updater-json.mjs):
+# Linux, Windows und macOS empfangen so alle automatische Updates.
 #
 # Secrets (nur hier abgelegt, niemals im Repo — siehe docs/RELEASE.md):
 #   TAURI_SIGNING_PRIVATE_KEY           Inhalt der privaten Signierdatei
@@ -104,7 +112,7 @@ jobs:
         working-directory: src-tauri
         run: cargo test
 
-      - name: AppImage bauen, Update-Artefakte signieren, Release veröffentlichen
+      - name: AppImage bauen und Release veröffentlichen
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -114,8 +122,10 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "Bible Study Notes ${{ github.ref_name }}"
           releaseBody: |
-            Persönliche Bibel-Notizen-App für Linux (AppImage, x64) und
-            Android (APK für aarch64 und armv7).
+            Persönliche Bibel-Notizen-App für Linux (AppImage, x64),
+            Windows (NSIS-Installer, x64), macOS (.app/.dmg für Apple
+            Silicon und Intel), Android (APK für aarch64 und armv7) und
+            iOS (unsignierter Build).
 
             Kein offizielles Release eines Verlags und keine Verbindung zu
             einem Verlag oder einer Organisation — ein unabhängiges,
@@ -123,13 +133,84 @@ jobs:
             lokal auf dem Gerät; keine Telemetrie, keine gebündelten
             Publications-Inhalte.
 
-            Enthalten: AppImage sowie signierte Update-Artefakte
-            (latest.json mit Signatur) für den automatischen Update-Check
-            (Desktop) und die Release-APKs für Android.
+            Enthalten: AppImage, Windows-Installer, macOS-Pakete,
+            Android-APK, iOS-Build (unsigniert) sowie `latest.json` mit
+            den Signaturen für den automatischen Update-Check der
+            Desktop-Apps (Linux, Windows, macOS).
           releaseDraft: false
           prerelease: false
-          includeUpdaterJson: true
+          includeUpdaterJson: false
           args: --bundles appimage
+
+  windows:
+    name: Windows-Installer bauen
+    needs: release
+    runs-on: windows-latest
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@v5
+
+      - name: Node einrichten
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Rust einrichten
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Abhängigkeiten installieren
+        run: npm ci
+
+      - name: NSIS-Installer bauen und anhängen
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Bible Study Notes ${{ github.ref_name }}"
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: false
+          args: --bundles nsis
+
+  macos:
+    name: macOS-Pakete bauen (aarch64 + x86_64)
+    needs: release
+    runs-on: macos-latest
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@v5
+
+      - name: Node einrichten
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Rust einrichten
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Abhängigkeiten installieren
+        run: npm ci
+
+      - name: .app/.dmg bauen und anhängen
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "Bible Study Notes ${{ github.ref_name }}"
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: false
+          args: --target aarch64-apple-darwin,x86_64-apple-darwin --bundles app,dmg
 
   android:
     name: Android-APKs bauen und anhängen
@@ -215,3 +296,86 @@ jobs:
           ASSET="${BASE}_${GITHUB_REF_NAME#v}_universal.apk"
           cp "$APK" "$ASSET"
           gh release upload "$GITHUB_REF_NAME" "$ASSET" --clobber
+
+  ios:
+    name: iOS-Build (unsigniert)
+    needs: release
+    runs-on: macos-latest
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@v5
+
+      - name: Node einrichten
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Rust einrichten
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Abhängigkeiten installieren
+        run: npm ci
+
+      - name: Xcode-Projekt erzeugen
+        # `tauri ios` ist nur auf macOS-HOSTS verfügbar; das Projekt
+        # entsteht daher hier im Runner und wird nicht committet (auf dem
+        # eigenen Mac einmalig `npx tauri ios init` ausführen).
+        run: npx tauri ios init --ci
+
+      - name: Unsignierte iOS-App bauen
+        # Ohne Apple-Signierung: CODE_SIGNING_ALLOWED=NO erzeugt einen
+        # unsignierten Release-Build für echte Geräte; die Installation
+        # erfordert später das erneute Signieren (Xcode/Sideloading).
+        run: |
+          PROJECT="$(ls -d src-tauri/gen/apple/*.xcodeproj | head -1)"
+          SCHEME="$(node -p "require('./src-tauri/tauri.conf.json').productName")"
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -derivedDataPath build/ios \
+            -destination "generic/platform=iOS" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: App packen und an die GitHub-Release anhängen
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PRODUCT="$(node -p "require('./src-tauri/tauri.conf.json').productName")"
+          BASE="${PRODUCT// /.}"
+          ASSET="${BASE}_${GITHUB_REF_NAME#v}_ios_unsigned.zip"
+          APPDIR="build/ios/Build/Products/Release-iphoneos"
+          APP="$(find "$APPDIR" -maxdepth 1 -name '*.app' | head -1)"
+          if [ -z "$APP" ]; then
+            echo "Keine .app im Build-Verlauf gefunden." >&2
+            exit 1
+          fi
+          (cd "$APPDIR" && zip -qry "$GITHUB_WORKSPACE/$ASSET" "$(basename "$APP")")
+          gh release upload "$GITHUB_REF_NAME" "$ASSET" --clobber
+
+  updater-json:
+    name: latest.json für Update-Check bauen
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Code auschecken
+        uses: actions/checkout@v5
+
+      - name: Release-Artefakte laden
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download "$GITHUB_REF_NAME" --dir assets --pattern "*"
+
+      - name: latest.json aus signierten Artefakten zusammensetzen
+        run: node scripts/updater-json.mjs assets
+
+      - name: latest.json an die Release anhängen
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$GITHUB_REF_NAME" latest.json --clobber
