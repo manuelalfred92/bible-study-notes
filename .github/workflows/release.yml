@@ -210,7 +210,10 @@ jobs:
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: false
-          args: --target aarch64-apple-darwin,x86_64-apple-darwin --bundles app,dmg
+          # Targets Leerzeichen-getrennt übergeben — tauri-action splittet
+          # `args` an Leerzeichen, ein kommagetrennter Triple-String wird
+          # als EIN Target interpretiert ("Invalid target triple").
+          args: --target aarch64-apple-darwin x86_64-apple-darwin --bundles app,dmg
 
   android:
     name: Android-APKs bauen und anhängen
@@ -299,7 +302,9 @@ jobs:
 
   ios:
     name: iOS-Build (unsigniert)
-    needs: release
+    # Nach `macos` gereiht: macOS-arm64-Runner sind knapp, zwei gleichzeitige
+    # Jobs riskieren "job was not acquired by runner" (Pass 1 von v0.3.1).
+    needs: [release, macos]
     runs-on: macos-latest
     steps:
       - name: Code auschecken
